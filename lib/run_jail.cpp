@@ -262,16 +262,28 @@ void removeJail(const JailInfo &info) {
               << rang::style::reset << std::endl;
   }
 
+  // 1.1.80: a jail that is already gone is removed. `crate stop` (or
+  // `jail -r`) from another terminal takes it away under a foreground
+  // `crate run`, whose teardown then failed here with "failed to remove
+  // jail: Invalid argument" — thrown from a cleanup, so it also printed
+  // "EXCEPTION while another error is in progress".
+  auto gone = [&info]() { return !JailQuery::getJailByJid(info.jid); };
 #ifdef JAIL_OWN_DESC
   if (info.jailFd >= 0) {
-    if (::jail_remove_jd(info.jailFd) == -1)
-      ERR("failed to remove jail: " << strerror(errno))
+    if (::jail_remove_jd(info.jailFd) == -1) {
+      const int e = errno;
+      if (!gone())
+        ERR("failed to remove jail: " << strerror(e))
+    }
     ::close(info.jailFd);
     return;
   }
 #endif
-  if (::jail_remove(info.jid) == -1)
-    ERR("failed to remove jail: " << strerror(errno))
+  if (::jail_remove(info.jid) == -1) {
+    const int e = errno;
+    if (!gone())
+      ERR("failed to remove jail: " << strerror(e))
+  }
 }
 
 RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {
@@ -668,7 +680,13 @@ void createUserInJail(const Spec &spec, const std::string &jailPath, int jid,
 
   if (logProgress)
     std::cerr << rang::fg::gray << "verify user " << user << " group membership" << rang::style::reset << std::endl;
-  execInJail({"/usr/bin/id", user}, "verify user group membership");
+  // 1.1.80: with pw(8), which `crate create` keeps in every crate for
+  // the lines above. This ran /usr/bin/id, which it does not keep: in a
+  // crate whose spec did not list it the check itself failed (status
+  // 127) and stopped every run of a non-root operator.
+  // (through sh for the redirect: usershow prints the passwd line)
+  execInJail({CRATE_PATH_SH, "-c", "/usr/sbin/pw usershow \"$1\" >/dev/null", "sh", user},
+             "verify user group membership");
 
   // "video" option (or the 1.1.62 `devices/video` class) requires the
   // corresponding user/group

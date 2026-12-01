@@ -876,6 +876,14 @@ ATF_TEST_CASE_BODY(signal_jail_minimal) {
     ATF_REQUIRE_EQ(validateSignalJail(r), std::string());
   }
 
+  // 1.1.80: their numbers, for the handler's kill(2)
+  ATF_REQUIRE_EQ(PrivOpsPure::signalNumber("TERM"), 15);
+  ATF_REQUIRE_EQ(PrivOpsPure::signalNumber("KILL"), 9);
+  ATF_REQUIRE_EQ(PrivOpsPure::signalNumber("HUP"), 1);
+  ATF_REQUIRE_EQ(PrivOpsPure::signalNumber("INT"), 2);
+  for (const char *bad : {"", "STOP", "9", "term", "SIGTERM", "USR1"})
+    ATF_REQUIRE_EQ(PrivOpsPure::signalNumber(bad), 0);
+
   // jid=0 — invalid.
   r.jid = 0;
   r.signal = "TERM";

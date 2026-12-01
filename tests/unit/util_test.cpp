@@ -260,8 +260,13 @@ ATF_TEST_CASE_BODY(fileExists_dirExists_reject_socket)
 	ATF_REQUIRE_EQ(::bind(fd, (struct sockaddr *)&sa, sizeof sa), 0);
 	ATF_REQUIRE(!Util::Fs::fileExists(sockPath));
 	ATF_REQUIRE(!Util::Fs::dirExists(sockPath));
+	// 1.1.80: and the question the GUI code meant to ask. It kept calling
+	// fileExists() for the host's Wayland / PipeWire / PulseAudio / seatd
+	// sockets, which says "no" to every one of them since 1.1.46.
+	ATF_REQUIRE(Util::Fs::socketExists(sockPath));
 	::close(fd);
 	::unlink(sockPath);
+	ATF_REQUIRE(!Util::Fs::socketExists(sockPath));
 
 	// and the plain cases keep working
 	ATF_REQUIRE_EQ(::mkdir("adir", 0700), 0);
@@ -274,6 +279,9 @@ ATF_TEST_CASE_BODY(fileExists_dirExists_reject_socket)
 	ATF_REQUIRE(!Util::Fs::dirExists("afile"));
 	ATF_REQUIRE(!Util::Fs::fileExists("missing"));
 	ATF_REQUIRE(!Util::Fs::dirExists("missing"));
+	ATF_REQUIRE(!Util::Fs::socketExists("adir"));
+	ATF_REQUIRE(!Util::Fs::socketExists("afile"));
+	ATF_REQUIRE(!Util::Fs::socketExists("missing"));
 }
 
 ATF_INIT_TEST_CASES(tcs)

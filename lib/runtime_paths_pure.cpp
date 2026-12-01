@@ -32,6 +32,12 @@ std::string perUserRoot(uint32_t uid) {
   return std::string(kLegacyRoot) + "/" + uidStr(uid);
 }
 
+std::string guiRegistryFile(uint32_t euid) {
+  if (euid == 0)
+    return std::string(kLegacyRoot) + "/ctx-gui-registry";
+  return perUserRoot(euid) + "/ctx-gui-registry";
+}
+
 std::string rootJailsRoot() {
   return perUserRoot(0);
 }

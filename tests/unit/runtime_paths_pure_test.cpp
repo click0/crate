@@ -184,6 +184,17 @@ ATF_TEST_CASE_BODY(crate_jail_owner_uid) {
   ATF_REQUIRE_EQ(crateJailOwnerUid(""), (int64_t)-1);
 }
 
+// 1.1.80: root's GUI registry stays where it was; a user's is in the
+// directory crated gives that user
+ATF_TEST_CASE_WITHOUT_HEAD(gui_registry_file);
+ATF_TEST_CASE_BODY(gui_registry_file) {
+  using RuntimePathsPure::guiRegistryFile;
+  ATF_REQUIRE_EQ(guiRegistryFile(0), std::string("/var/run/crate/ctx-gui-registry"));
+  ATF_REQUIRE_EQ(guiRegistryFile(1002), std::string("/var/run/crate/1002/ctx-gui-registry"));
+  ATF_REQUIRE_EQ(guiRegistryFile(65534), std::string("/var/run/crate/65534/ctx-gui-registry"));
+  ATF_REQUIRE(guiRegistryFile(1002) != guiRegistryFile(1003));
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, root_jails_root_and_runtime_mode);
   ATF_ADD_TEST_CASE(tcs, crate_jail_path_both_layouts);
@@ -200,4 +211,5 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, per_user_paths_no_traversal_segments);
   ATF_ADD_TEST_CASE(tcs, crate_jail_owner_uid);
   ATF_ADD_TEST_CASE(tcs, crate_jail_root_of);
+  ATF_ADD_TEST_CASE(tcs, gui_registry_file);
 }

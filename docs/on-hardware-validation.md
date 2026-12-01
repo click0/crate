@@ -22,7 +22,8 @@ service crated start
 
 # 0.2 verify version
 crate --version           # expect 1.1.16+
-crated --version 2>&1     # same
+crated --version 2>&1     # same — from 1.1.80 on. An older crated has no such flag and
+                          # STARTS A SECOND DAEMON instead, which takes the sockets over
 
 # 0.3 (optional, enables the 1.1.15 gate). Since 1.1.39 a rootless
 # `crate run` puts jail directories under /var/run/crate/<uid>/ (crated
@@ -44,6 +45,72 @@ cat /tmp/onhw-report.txt
 A clean run prints `PASSED=N FAILED=0 SKIPPED=M`. `SKIP` is normal for
 optional components (wayvnc, seatd, GPU). `FAIL` is a real defect — keep
 the output and file a regression.
+
+---
+
+## 0a. No hardware at hand: FreeBSD in QEMU
+
+Most of this runbook needs a jail, ZFS and a network stack, not a
+particular machine: a FreeBSD guest under QEMU is enough, also without
+KVM (plain emulation, TCG) — a Linux container or a CI runner will do.
+It is slow (a `crate create` takes minutes, a full build of `crate`
+about half an hour on 4 cores) but it is a real kernel. 1.1.80 is what
+the first such run found. What a guest cannot show: a GPU (`gui/mode:
+gpu`, the `drm` backend, seatd) and real sound hardware.
+
+```sh
+# on the Linux side
+apt-get install -y qemu-system-x86 qemu-utils genisoimage openssh-client
+V=14.5   # a release listed under https://download.freebsd.org/releases/VM-IMAGES/
+curl -LO https://download.freebsd.org/releases/VM-IMAGES/$V-RELEASE/amd64/Latest/FreeBSD-$V-RELEASE-amd64-BASIC-CLOUDINIT-zfs.qcow2.xz
+xz -d FreeBSD-*.qcow2.xz && mv FreeBSD-*.qcow2 fbsd.qcow2 && qemu-img resize fbsd.qcow2 24G
+ssh-keygen -q -t ed25519 -N "" -f id
+
+# the cloud-init seed: the key for root, sshd on
+mkdir cidata && printf 'instance-id: crate-vm\nlocal-hostname: cratevm\n' > cidata/meta-data
+{ echo '#cloud-config'; echo 'runcmd:'
+  echo '  - mkdir -p /root/.ssh'
+  echo "  - echo '$(cat id.pub)' > /root/.ssh/authorized_keys"
+  echo '  - chmod 700 /root/.ssh'
+  echo "  - echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config"
+  echo "  - echo 'UseDNS no' >> /etc/ssh/sshd_config"
+  echo '  - sysrc sshd_enable=YES'
+  echo '  - service sshd restart'; } > cidata/user-data
+genisoimage -quiet -output cidata.iso -volid cidata -joliet -rock cidata/user-data cidata/meta-data
+
+qemu-system-x86_64 -accel tcg,thread=multi -cpu Nehalem -smp 4 -m 6G \
+  -drive file=fbsd.qcow2,if=virtio,cache=unsafe -drive file=cidata.iso,media=cdrom,readonly=on \
+  -netdev user,id=n0,ipv4=on,ipv6=on,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n0 \
+  -display none -serial file:serial.log -daemonize
+ssh -i id -p 2222 -o ConnectTimeout=90 root@127.0.0.1   # a minute or two after the start
+```
+
+What cost time the first time:
+
+- `-cpu Nehalem` (no AVX). With `-cpu max` or a Haswell model the
+  kernel panics a second into the boot, in the SIMD code the ZFS module
+  tries out — an emulation fault, not a FreeBSD one. With KVM
+  (`-accel kvm -cpu host`) none of this applies.
+- `ipv4=on,ipv6=on` together: `ipv6=on` alone turns IPv4 off in QEMU's
+  user network, and the guest then gets no DHCP lease.
+- The plain VM image has its console on the screen only; the
+  `BASIC-CLOUDINIT` one has a serial console and takes the seed above.
+- Behind a TLS-inspecting proxy `pkg` and `fetch` in the guest do not
+  trust the certificate. Point pkg at plain HTTP — the packages are
+  signed — with a `/usr/local/etc/pkg/repos/FreeBSD.conf` holding
+  `FreeBSD: { url: "http://pkg.FreeBSD.org/${ABI}/quarterly", mirror_type: "none" }`,
+  and put `base.txz` of the guest's release into
+  `/var/cache/crate/$(sysctl -n kern.osrelease)/base.txz` yourself. A
+  spec with `pkg/install` still needs HTTPS from inside the jail.
+
+In the guest: `pkg install pkgconf yaml-cpp rang gmake cpp-httplib sqlite3`
+and build, or unpack a release tarball (`pkg install yaml-cpp` is all
+its `crate` needs). For the GUI sections: `xorg-vfbserver x11vnc xauth
+xdpyinfo novnc py312-websockify sway wayland-utils`. A host display for
+the `x11` shared mode is `Xvfb :1 -auth ~/.Xauthority`; a host
+compositor for `gui: auto` / `wayland` is sway on its headless backend
+(`XDG_RUNTIME_DIR` a 0700 directory):
+`WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman LIBSEAT_BACKEND=noop sway`.
 
 ---
 
@@ -1325,7 +1392,10 @@ no longer fires for a Wayland-only run.
 
 Everything here was checked on Linux stand-ins only (Xvfb with the
 generated cookie file, websockify's listen argument, the security
-context against sway 1.9); none of it has run on FreeBSD.
+context against sway 1.9). On 2026-12-01 the X cookie, the shared X11
+socket, the hooks' display variables and the security context ran on
+FreeBSD 14.5 in a QEMU guest (§4v) — the Wayland part only once 1.1.80
+had made the socket reach the jail at all. Not run: `nested`, `gpu`.
 
 ```sh
 # the X servers crate starts want a cookie
@@ -1433,6 +1503,56 @@ Pass criteria: with both keys unset nothing of the run listens on
 IPv6 and nothing on a wildcard address; `gui/vnc_bind6` adds exactly
 that address for VNC and noVNC; the desktop is still reachable on
 `gui/vnc_bind`.
+
+---
+
+## 4v. 1.1.80 — what the first run on FreeBSD 14.5 found
+
+In a guest (§0a) or on a host. Every block failed before 1.1.80.
+
+```sh
+# crate create on a release whose base.txz has no /usr/share/pc-sysinstall (14.5)
+crate create -s firefox-headless.yml -o fh.crate        # was: "remove directory: cannot stat '…/pc-sysinstall'"
+
+# rootless, end to end (crated with privops_socket; alice in its group)
+su -l alice -c 'crate run -f fh.crate' &                 # was: "create_jail returned ok but … found no jail", the jail left behind
+su -l alice -c 'crate gui list; crate gui url fh'        # the session, by container name; the registry is /var/run/crate/<uid>/ctx-gui-registry
+su -l alice -c 'crate stop fh'                           # a second or two; audit.log: signal_jail 200, destroy_jail 200
+jls                                                      # nothing left
+
+# crate stop sends the signal without /bin/kill in the jail
+crate run -f fh.crate & sleep 20; time crate stop fh     # no "execvp: /bin/kill"; the run's log ends without "EXCEPTION"
+
+# noVNC serves its page
+ps ax | grep websockify                                  # … --web=/usr/local/libexec/novnc …
+fetch -qo - http://127.0.0.1:60NN/vnc.html | head -1     # <!DOCTYPE html> (was 405)
+
+# Wayland: the socket reaches the jail (host compositor: sway 1.9+; XDG_RUNTIME_DIR 0700)
+crate run -f foot.crate &                                # gui: {mode: wayland}
+jexec <jid> ls -la /tmp/wayland                          # .crate-wl (ro mount), wayland-N -> .crate-wl/wayland-N; with PipeWire / Pulse on the host: .crate-audio, pipewire-0, pulse/native
+ls -d $XDG_RUNTIME_DIR/crate-wl-* $XDG_RUNTIME_DIR/crate-au-*   # the host side; gone after the run
+#   a client in the jail opens a window; wayland-info on the restricted socket lists no virtual keyboard / screencopy / data-control
+#   gui/wayland_security_context: off -> $XDG_RUNTIME_DIR/crate-wlraw-* with a hard link; crate audit says "host Wayland compositor socket"
+#   chmod 755 $XDG_RUNTIME_DIR -> "is accessible to other users … not handed to a jail"
+
+# crate audit on a stripped crate
+crate audit fh                                           # "[WARN] not-checked  mount(8) not in the jail …", no "awk: not found"
+
+# crated
+crated --version                                         # "crated 1.1.80", and exits
+crated --bogus; echo $?                                  # "unknown argument", 2
+```
+
+Not covered by the 2026-12-01 guest run, still to do on a machine with a
+GPU and sound: the `drm` backend with seatd (the socket goes in as
+`<dir>/.crate-seatd` + a symlink now), `gui/mode: gpu` and `nested`,
+real PipeWire / PulseAudio clients, Wayland and sound under rootless.
+
+Pass criteria: a crate is created on the newest release; a non-root
+operator runs, lists and stops a GUI crate through crated and nothing
+is left behind; a stop is quick and quiet; `/tmp/wayland` in the jail
+holds working links to the restricted Wayland socket and the sound
+sockets.
 
 ---
 

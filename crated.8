@@ -20,6 +20,8 @@
 .Nm
 .Op Fl f
 .Op Fl c Ar config
+.Nm
+.Fl V
 .Sh DESCRIPTION
 .Nm
 exposes the read and write halves of the
@@ -109,6 +111,14 @@ or systemd-style supervisors.
 .It Fl c Ar config , Fl Fl config Ar config
 Path to the YAML configuration file. Default
 .Pa /usr/local/etc/crated.conf .
+.It Fl V , Fl Fl version
+Print the version and exit
+.Pq since 1.1.80 .
+An argument
+.Nm
+does not know is an error; before 1.1.80 it was skipped, so
+.Ql crated --version
+started a second daemon.
 .El
 .Sh ENDPOINTS
 .Bl -tag -width "DELETE /api/v1/exports/:filename                 "

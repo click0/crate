@@ -373,6 +373,31 @@ ATF_TEST_CASE_BODY(choose_container) {
 	ATF_REQUIRE_EQ(chooseContainer(jails, "web_pid200", 0, true).index, 1);
 }
 
+// 1.1.80: the jls(8) fallback reads `jls -n jid name path …`
+ATF_TEST_CASE_WITHOUT_HEAD(jls_field);
+ATF_TEST_CASE_BODY(jls_field)
+{
+	using RunPure::jlsField;
+	const std::string named =
+	    "jid=11 name=vnc_pid12987 path=/var/run/crate/1002/jail-vnc-5306927b host.hostname=cratevm ip4.addr=";
+	ATF_REQUIRE_EQ(jlsField(named, "jid"), "11");
+	ATF_REQUIRE_EQ(jlsField(named, "name"), "vnc_pid12987");
+	ATF_REQUIRE_EQ(jlsField(named, "path"), "/var/run/crate/1002/jail-vnc-5306927b");
+	ATF_REQUIRE_EQ(jlsField(named, "host.hostname"), "cratevm");
+	ATF_REQUIRE_EQ(jlsField(named, "ip4.addr"), "");
+	ATF_REQUIRE_EQ(jlsField(named, "nosuch"), "");
+	// an unnamed jail: the name is its jid
+	ATF_REQUIRE_EQ(jlsField("jid=5 name=5 path=/var/run/crate/0/jail-gh-2d247edb", "name"), "5");
+	// a quoted value, an empty one, a key that is a prefix of another
+	const std::string odd = "jid=7 name=web path=\"/jails/my web\" host.hostname=\"\" ip4.addr=10.0.0.2,10.0.0.3";
+	ATF_REQUIRE_EQ(jlsField(odd, "path"), "/jails/my web");
+	ATF_REQUIRE_EQ(jlsField(odd, "host.hostname"), "");
+	ATF_REQUIRE_EQ(jlsField(odd, "ip4.addr"), "10.0.0.2,10.0.0.3");
+	ATF_REQUIRE_EQ(jlsField(odd, "host"), "");
+	ATF_REQUIRE_EQ(jlsField("", "jid"), "");
+	ATF_REQUIRE_EQ(jlsField("garbage without equals", "jid"), "");
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
 	ATF_ADD_TEST_CASE(tcs, argsToString_empty);
@@ -396,4 +421,5 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, netgraph_names);
 	ATF_ADD_TEST_CASE(tcs, jail_xname_pid);
 	ATF_ADD_TEST_CASE(tcs, choose_container);
+	ATF_ADD_TEST_CASE(tcs, jls_field);
 }

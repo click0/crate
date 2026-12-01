@@ -534,6 +534,49 @@ ATF_TEST_CASE_BODY(vnc_bind6)
 	ATF_REQUIRE(!vncBindKeyError("wayland", "127.0.0.1").empty());
 }
 
+// 1.1.80: the FreeBSD package's directory is looked at, and first
+ATF_TEST_CASE_WITHOUT_HEAD(novnc_web_dirs);
+ATF_TEST_CASE_BODY(novnc_web_dirs)
+{
+	const auto dirs = RunGuiPure::novncWebDirCandidates();
+	ATF_REQUIRE(dirs.size() >= 3);
+	ATF_REQUIRE_EQ(dirs[0], "/usr/local/libexec/novnc");
+	bool share = false, shareCaps = false;
+	for (const auto &d : dirs) {
+		ATF_REQUIRE(!d.empty() && d[0] == '/' && d.back() != '/');
+		if (d == "/usr/local/share/novnc") share = true;
+		if (d == "/usr/local/share/noVNC") shareCaps = true;
+	}
+	ATF_REQUIRE(share && shareCaps);
+}
+
+// 1.1.80: a host socket reaches the jail as a mounted directory and a
+// symlink — nullfs does not mount a socket over a file
+ATF_TEST_CASE_WITHOUT_HEAD(host_socket_dirs);
+ATF_TEST_CASE_BODY(host_socket_dirs)
+{
+	using namespace RunGuiPure;
+	const std::string xdg = "/var/run/user/1001";
+	ATF_REQUIRE_EQ(waylandRawDirTemplate(xdg), xdg + "/crate-wlraw-XXXXXXXX");
+	ATF_REQUIRE_EQ(audioSocketDirTemplate(xdg), xdg + "/crate-au-XXXXXXXX");
+	// crate audit tells the restricted socket by its directory: neither
+	// of the two may read as one
+	ATF_REQUIRE(isWaylandContextDir(xdg + "/crate-wl-AbCdEfGh"));
+	ATF_REQUIRE(!isWaylandContextDir(xdg + "/crate-wlraw-AbCdEfGh"));
+	ATF_REQUIRE(!isWaylandContextDir(xdg + "/crate-au-AbCdEfGh"));
+	ATF_REQUIRE(waylandRawDirTemplate(xdg).find("/crate-wl-") == std::string::npos);
+
+	ATF_REQUIRE_EQ(flatSocketLeaf("wayland-1"), "wayland-1");
+	ATF_REQUIRE_EQ(flatSocketLeaf("pulse/native"), "pulse-native");
+	// the symlink at /tmp/wayland/<rel>
+	ATF_REQUIRE_EQ(jailSocketLinkTarget(kJailWaylandMount, "wayland-1"), ".crate-wl/wayland-1");
+	ATF_REQUIRE_EQ(jailSocketLinkTarget(kJailAudioMount, "pipewire-0"), ".crate-audio/pipewire-0");
+	ATF_REQUIRE_EQ(jailSocketLinkTarget(kJailAudioMount, "pulse/native"), "../.crate-audio/pulse-native");
+	// the mount points are dot-named entries of the jail's runtime dir
+	ATF_REQUIRE(kJailWaylandMount[0] == '.' && kJailAudioMount[0] == '.');
+	ATF_REQUIRE(std::string(kJailWaylandMount) != kJailAudioMount);
+}
+
 ATF_TEST_CASE_WITHOUT_HEAD(x11vnc_listen_args);
 ATF_TEST_CASE_BODY(x11vnc_listen_args)
 {
@@ -692,6 +735,8 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, websockify_args);
 	ATF_ADD_TEST_CASE(tcs, vnc_bind6);
 	ATF_ADD_TEST_CASE(tcs, x11vnc_listen_args);
+	ATF_ADD_TEST_CASE(tcs, novnc_web_dirs);
+	ATF_ADD_TEST_CASE(tcs, host_socket_dirs);
 	ATF_ADD_TEST_CASE(tcs, wayland_context_policy);
 	ATF_ADD_TEST_CASE(tcs, shared_display_warnings);
 }

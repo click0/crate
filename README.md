@@ -414,6 +414,13 @@ withholds its privileged protocols — virtual keyboard and pointer,
 screen capture, clipboard managers, the list of other windows.
 `crate doctor` reports whether the compositor can do it.
 
+Until 1.1.80 neither mode put any Wayland socket in the jail (nor the
+PipeWire / PulseAudio sockets): a check that only accepts regular files
+skipped them all since 1.1.46. They arrive now as a read-only directory
+mounted inside the jail's `XDG_RUNTIME_DIR` (`/tmp/wayland`) with a
+symlink at the usual name; the operator's own `XDG_RUNTIME_DIR` has to
+be mode 0700.
+
 ```yaml
 gui:
     mode: wayland

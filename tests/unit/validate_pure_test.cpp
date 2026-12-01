@@ -252,6 +252,19 @@ ATF_TEST_CASE_BODY(x11_option_implicit_shared_warns)
 	s.options["x11"] = std::make_shared<Spec::NetOptDetails>();  // any OptDetails works
 	auto w = gatherWarnings(s);
 	ATF_REQUIRE(hasMatch(w, "defaults to 'shared'"));
+
+	// 1.1.80: gui/mode picks the display and wins over x11/mode — a
+	// headless spec was told to "set gui/mode=headless"
+	for (const char *mode : {"headless", "nested", "gpu", "compositor", "wayland"}) {
+		s.guiOptions = std::make_unique<Spec::GuiOptions>();
+		s.guiOptions->mode = mode;
+		ATF_REQUIRE(!hasMatch(gatherWarnings(s), "defaults to 'shared'"));
+	}
+	// auto may still resolve to the shared display
+	s.guiOptions->mode = "auto";
+	ATF_REQUIRE(hasMatch(gatherWarnings(s), "defaults to 'shared'"));
+	s.guiOptions->mode = "";
+	ATF_REQUIRE(hasMatch(gatherWarnings(s), "defaults to 'shared'"));
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(clipboard_isolated_without_nested_warns);

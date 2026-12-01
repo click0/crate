@@ -90,6 +90,17 @@ void execInJailChecked(int jid, const std::vector<std::string> &argv,
 // command's environment, the rootless one in the exec_in_jail request.
 void setJailDisplayVar(const std::string &name, const std::string &value);
 
+// 1.1.80: send `sig` to every process of the jail: a child attaches to
+// it (jail_attach) and calls kill(-1, sig), which inside a jail reaches
+// the jail's processes and no others. Nothing of the jail is executed.
+// `crate stop` and crated's signal_jail ran `jexec <jid> /bin/kill`: a
+// crate's base is stripped down to what its command needs, /bin/kill is
+// rarely in it, so the SIGTERM was never sent — every stop waited out
+// its timeout and then killed the jail. Needs root. false when the jail
+// could not be attached to or signalled; a jail with no process left is
+// not a failure.
+bool signalAll(int jid, int sig);
+
 // 1.1.41: deliver `sig` (pdkill) to every in-jail command this process
 // is currently waiting on through the exec_in_jail path. Those
 // commands are crated's children, so a terminal SIGINT does not reach

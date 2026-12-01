@@ -79,6 +79,14 @@ bool isLegacyJailTreeName(const std::string &entryName);
 // (typically 0700 root:<user-group>).
 std::string perUserRoot(uint32_t uid);
 
+// 1.1.80: the GUI registry (display numbers, VNC ports, X cookies of
+// running GUI sessions). root keeps "/var/run/crate/ctx-gui-registry";
+// anyone else gets "/var/run/crate/<uid>/ctx-gui-registry" — the shared
+// file is root's (0600, in a directory users cannot write), so every
+// rootless run with a `gui:` died on "failed to open file
+// /var/run/crate/ctx-gui-registry: Permission denied".
+std::string guiRegistryFile(uint32_t euid);
+
 // "/var/run/crate/<uid>/leases" — directory holding per-jail
 // IP lease files. Today these all sit in
 // /var/run/crate/network-leases.txt (single file); the migration

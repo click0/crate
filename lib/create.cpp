@@ -333,37 +333,52 @@ static void removeRedundantJailParts(const std::string &jailPath, const Spec &sp
   }
 
   // remove items
-  Fs::rmdirFlatExcept(J("/bin"), except);
-  Fs::rmdirHier(J("/boot"));
-  Fs::rmdirHier(J("/etc/periodic"));
-  Fs::unlink(J("/usr/lib/include"));
-  Fs::rmdirHierExcept(J("/lib"), except);
-  Fs::rmdirHierExcept(J("/usr/lib"), except);
-  Fs::rmdirHier(J("/usr/lib32"));
-  Fs::rmdirHier(J("/usr/include"));
-  Fs::rmdirHierExcept(J("/sbin"), except);
-  Fs::rmdirHierExcept(J("/usr/bin"), except);
-  Fs::rmdirHierExcept(J("/usr/sbin"), except);
-  Fs::rmdirHierExcept(J("/usr/libexec"), except);
-  Fs::rmdirHier(J("/usr/share/dtrace"));
-  Fs::rmdirHier(J("/usr/share/doc"));
-  Fs::rmdirHier(J("/usr/share/examples"));
-  Fs::rmdirHier(J("/usr/share/bsdconfig"));
-  Fs::rmdirHier(J("/usr/share/games"));
-  Fs::rmdirHier(J("/usr/share/i18n"));
-  Fs::rmdirHier(J("/usr/share/man"));
-  Fs::rmdirHier(J("/usr/share/misc"));
-  Fs::rmdirHier(J("/usr/share/pc-sysinstall"));
-  Fs::rmdirHier(J("/usr/share/openssl"));
-  Fs::rmdirHier(J("/usr/tests"));
-  Fs::rmdir    (J("/usr/src"));
-  Fs::rmdir    (J("/usr/obj"));
-  Fs::rmdirHier(J("/var/db/etcupdate"));
-  Fs::rmdirFlat(J("/rescue"));
+  // 1.1.80: only what this base has. The list names directories of the
+  // base of some release; the helpers below fail on a path that does not
+  // exist, so the first directory a newer base dropped stopped every
+  // `crate create` — /usr/share/pc-sysinstall is not in base.txz of
+  // FreeBSD 14.5. A pkgbase bootstrap need not have them all either.
+  auto absent = [](const std::string &path) {
+    struct stat st;
+    return ::lstat(path.c_str(), &st) != 0 && errno == ENOENT;
+  };
+  auto rmTree = [&](const char *sub) { if (auto p = J(sub); !absent(p)) Fs::rmdirHier(p); };
+  auto rmTreeExcept = [&](const char *sub) { if (auto p = J(sub); !absent(p)) Fs::rmdirHierExcept(p, except); };
+  auto rmFlat = [&](const char *sub) { if (auto p = J(sub); !absent(p)) Fs::rmdirFlat(p); };
+  auto rmEmptyDir = [&](const char *sub) { if (auto p = J(sub); !absent(p)) Fs::rmdir(p); };
+  if (!absent(J("/bin")))
+    Fs::rmdirFlatExcept(J("/bin"), except);
+  rmTree("/boot");
+  rmTree("/etc/periodic");
+  if (!absent(J("/usr/lib/include")))
+    Fs::unlink(J("/usr/lib/include"));
+  rmTreeExcept("/lib");
+  rmTreeExcept("/usr/lib");
+  rmTree("/usr/lib32");
+  rmTree("/usr/include");
+  rmTreeExcept("/sbin");
+  rmTreeExcept("/usr/bin");
+  rmTreeExcept("/usr/sbin");
+  rmTreeExcept("/usr/libexec");
+  rmTree("/usr/share/dtrace");
+  rmTree("/usr/share/doc");
+  rmTree("/usr/share/examples");
+  rmTree("/usr/share/bsdconfig");
+  rmTree("/usr/share/games");
+  rmTree("/usr/share/i18n");
+  rmTree("/usr/share/man");
+  rmTree("/usr/share/misc");
+  rmTree("/usr/share/pc-sysinstall");
+  rmTree("/usr/share/openssl");
+  rmTree("/usr/tests");
+  rmEmptyDir("/usr/src");
+  rmEmptyDir("/usr/obj");
+  rmTree("/var/db/etcupdate");
+  rmFlat("/rescue");
   if (!spec.pkgInstall.empty() || !spec.pkgAdd.empty()) {
-    Fs::rmdirFlat(J("/var/cache/pkg"));
+    rmFlat("/var/cache/pkg");
     if (!spec.pkgKeepPkg)
-      Fs::rmdirFlat(J("/var/db/pkg"));   // 1.1.69: the package database stays with pkg/keep-pkg (default)
+      rmFlat("/var/db/pkg");   // 1.1.69: the package database stays with pkg/keep-pkg (default)
   }
 
   // remove static libs if not requested to keep them

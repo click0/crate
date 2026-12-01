@@ -168,6 +168,11 @@ bool interfaceExists(const std::string &ifaceName);
 namespace Fs {
 
 bool fileExists(const std::string &path);
+// 1.1.80: a Unix socket is there. fileExists() has meant "a regular
+// file" since 1.1.46, and the checks for the host's Wayland, PipeWire,
+// PulseAudio and seatd sockets still used it: none of them was ever
+// found, so `gui: auto` / `gui.mode: wayland` bound no Wayland socket.
+bool socketExists(const std::string &path);
 bool dirExists(const std::string &path);
 std::vector<std::string> readFileLines(int fd);
 size_t getFileSize(int fd);

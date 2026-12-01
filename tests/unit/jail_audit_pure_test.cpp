@@ -138,6 +138,10 @@ ATF_TEST_CASE_BODY(probe_script_shape) {
   ATF_REQUIRE(s.find("nc -v -z -w 3") != std::string::npos);   // 1.1.71: -v, else a refusal prints nothing
   // base-system paths only, no /usr/local
   ATF_REQUIRE(s.find("/usr/local") == std::string::npos);
+  // 1.1.80: says which tools the jail lacks, and needs no awk(1) itself
+  ATF_REQUIRE(s.find("@@missing") != std::string::npos);
+  ATF_REQUIRE(s.find("command -v") != std::string::npos);
+  ATF_REQUIRE(s.find("awk") == std::string::npos);
 
   auto off = probeScript(true, "www.freebsd.org");
   ATF_REQUIRE(off.find("@@connect") == std::string::npos);
@@ -524,6 +528,52 @@ ATF_TEST_CASE_BODY(wayland_context_socket) {
   ATF_REQUIRE(c->detail.find("host Wayland compositor socket") != std::string::npos);
 }
 
+// 1.1.80: a stripped jail. "sh: mount: not found" was parsed as a mount
+// table with nothing writable (PASS), no sockstat as "no listeners" (PASS).
+ATF_TEST_CASE_WITHOUT_HEAD(report_missing_tools);
+ATF_TEST_CASE_BODY(report_missing_tools) {
+  HostContext ctx;
+  ctx.offline = true;
+  const std::string probe =
+    "@@missing mount netstat sockstat ps\n"
+    "@@id\nuid=0(root) gid=0(wheel)\n"
+    "@@sysctl\nsecurity.jail.jailed=1\nkern.securelevel=-1\n"
+    "@@mount\nsh: mount: not found\n"
+    "@@ifconfig\nlo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> metric 0 mtu 16384\n"
+    "@@routes\n"
+    "@@dev\nnull\nzero\nrandom\n"
+    "@@sockets\nsh: sockstat: not found\n"
+    "@@fssockets\n"
+    "@@ps\nsh: ps: not found\n"
+    "@@resolv\n"
+    "@@gw \n";
+  auto r = buildReport(probe, ctx);
+  for (const char *group : {"mounts", "interfaces", "sockets", "processes"}) {
+    const Check *c = find(r, group, "not-checked");
+    ATF_REQUIRE(c != nullptr);
+    ATF_REQUIRE(c->severity == Severity::Warn);
+    ATF_REQUIRE(c->detail.find("not in the jail") != std::string::npos);
+    // and nothing else is claimed about that group
+    for (const auto &other : r.checks)
+      if (other.category == group)
+        ATF_REQUIRE_EQ(other.name, "not-checked");
+  }
+  ATF_REQUIRE(find(r, "mounts", "not-checked")->detail.find("mount(8)") != std::string::npos);
+  ATF_REQUIRE(find(r, "interfaces", "not-checked")->detail.find("netstat(1)") != std::string::npos);
+  ATF_REQUIRE(find(r, "interfaces", "not-checked")->detail.find("ifconfig") == std::string::npos);
+  // what the jail does have is still read
+  ATF_REQUIRE(find(r, "jail", "jailed")->severity == Severity::Pass);
+  ATF_REQUIRE(find(r, "devfs", "entries") != nullptr);
+  ATF_REQUIRE(find(r, "devfs", "not-checked") == nullptr);
+  ATF_REQUIRE_EQ(DoctorPure::exitCodeFor(r), 1);   // warnings, no failure
+
+  // a jail with every tool: the line is there and empty, nothing is skipped
+  auto full = buildReport(std::string("@@missing\n") + kDesktopProbe, ctx);
+  for (const char *group : {"mounts", "interfaces", "sockets", "processes", "devfs", "jail"})
+    ATF_REQUIRE(find(full, group, "not-checked") == nullptr);
+  ATF_REQUIRE(find(full, "mounts", "/") != nullptr);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, own_x_socket_dir);
   ATF_ADD_TEST_CASE(tcs, wayland_context_socket);
@@ -535,4 +585,5 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, classify_nc_devices_paths);
   ATF_ADD_TEST_CASE(tcs, report_desktop_jail);
   ATF_ADD_TEST_CASE(tcs, report_edge_cases);
+  ATF_ADD_TEST_CASE(tcs, report_missing_tools);
 }

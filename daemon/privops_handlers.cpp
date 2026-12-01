@@ -779,16 +779,16 @@ DispatchResult handleApplyDevfsRules(const PrivOpsPure::ApplyDevfsRulesReq &r) {
 // --- handleSignalJail (1.1.11) ---
 
 DispatchResult handleSignalJail(const PrivOpsPure::SignalJailReq &r) {
-  // `jexec <jid> /bin/kill -<signal> -1` — signal every process
-  // in the jail. The signal name is whitelisted by the validator.
-  try {
-    Util::execCommand(
-      {CRATE_PATH_JEXEC, std::to_string(r.jid),
-       "/bin/kill", "-" + r.signal, "-1"},
-      "privops signal_jail");
-  } catch (const std::exception &e) {
-    return {500, PrivOpsWirePure::formatHandlerError("jexec_failed", e.what())};
-  }
+  // Signal every process in the jail. The signal name is whitelisted
+  // by the validator.
+  // 1.1.80: from a child attached to the jail (JailExec::signalAll); it
+  // was `jexec <jid> /bin/kill -<signal> -1`, and a crate's stripped
+  // base rarely has /bin/kill — the handler answered 500 and the caller,
+  // which sends this best-effort, waited out its stop timeout.
+  const int sig = PrivOpsPure::signalNumber(r.signal);
+  if (sig == 0 || !JailExec::signalAll((int)r.jid, sig))
+    return {500, PrivOpsWirePure::formatHandlerError("signal_failed",
+                   "could not signal the processes of jail " + std::to_string(r.jid))};
   return {200, PrivOpsWirePure::formatSignalJailSuccess(r.jid, r.signal)};
 }
 

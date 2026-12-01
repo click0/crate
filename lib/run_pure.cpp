@@ -70,6 +70,35 @@ bool jailXnameHasPid(const std::string &jailName, long pid) {
   return jailName.compare(jailName.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+std::string jlsField(const std::string &line, const std::string &key) {
+  size_t i = 0;
+  const size_t n = line.size();
+  while (i < n) {
+    while (i < n && (line[i] == ' ' || line[i] == '\t')) i++;
+    const size_t ks = i;
+    while (i < n && line[i] != '=' && line[i] != ' ' && line[i] != '\t') i++;
+    const std::string k = line.substr(ks, i - ks);
+    std::string v;
+    if (i < n && line[i] == '=') {
+      i++;
+      if (i < n && line[i] == '"') {
+        i++;
+        while (i < n && line[i] != '"') {
+          if (line[i] == '\\' && i + 1 < n) i++;
+          v += line[i++];
+        }
+        if (i < n) i++;
+      } else {
+        const size_t vs = i;
+        while (i < n && line[i] != ' ' && line[i] != '\t') i++;
+        v = line.substr(vs, i - vs);
+      }
+    }
+    if (k == key) return v;
+  }
+  return "";
+}
+
 std::string containerNameOf(const std::string &jailName) {
   static const std::string kTag = "_pid";
   const size_t at = jailName.rfind(kTag);

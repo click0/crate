@@ -92,7 +92,11 @@ std::vector<std::string> gatherWarnings(const Spec &spec) {
   } else {
     // No x11Options block at all: when GUI is implied, default mode is "shared".
     // Only warn when the spec actually pulls in something that triggers GUI.
-    if (spec.optionExists("x11"))
+    // 1.1.80: not when gui/mode picks the display — it wins over x11/mode
+    // (a `gui: {mode: headless}` spec was told to set gui/mode=headless).
+    const bool guiPicks = spec.guiOptions && !spec.guiOptions->mode.empty()
+                          && spec.guiOptions->mode != "auto";
+    if (spec.optionExists("x11") && !guiPicks)
       w.push_back("x11 option without an explicit x11/mode defaults to 'shared', which "
                   "provides NO display isolation; set x11/mode=nested or gui/mode=headless "
                   "for security-sensitive workloads");

@@ -801,6 +801,14 @@ std::string validateSignalJail(const SignalJailReq &r) {
   return "";
 }
 
+int signalNumber(const std::string &name) {
+  if (name == "TERM") return 15;
+  if (name == "KILL") return 9;
+  if (name == "HUP")  return 1;
+  if (name == "INT")  return 2;
+  return 0;
+}
+
 // devfs(8) `path` glob: alnum + dot + slash + hyphen + underscore +
 // asterisk. Leading slash NOT allowed (devfs paths are relative to the
 // mount, e.g. "dri/*", not "/dev/dri/*"). Shell metas explicitly

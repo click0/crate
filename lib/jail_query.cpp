@@ -103,8 +103,21 @@ static std::optional<JailInfo> queryOneJail(
     const std::string &filterName, const std::string &filterValue) {
 
   // Parameters we want to retrieve
-  std::vector<std::string> names = {
-    filterName, "jid", "name", "path", "host.hostname", "ip4.addr", "dying"
+  // 1.1.80: the key once. The list was {filterName, "jid", "name", …}, so
+  // the key ("jid" or "name") was in it twice, the second time without a
+  // value — and libjail takes the LAST "jid" / "name" as the key:
+  // jailparam_get() answered "no jail specified" for every lookup, root
+  // or not, on every FreeBSD. Everything went through the jls(8)
+  // fallback below, which could not find a jail by name: a rootless
+  // `crate run` stopped right after create_jail.
+  std::vector<std::string> names = {filterName};
+  for (const char *n : {"jid", "name", "path", "host.hostname", "ip4.addr", "dying"})
+    if (filterName != n)
+      names.push_back(n);
+  auto at = [&names](const char *n) {
+    for (size_t i = 0; i < names.size(); i++)
+      if (names[i] == n) return (int)i;
+    return 0;
   };
 
   JailParamSet ps;
@@ -120,41 +133,44 @@ static std::optional<JailInfo> queryOneJail(
     return std::nullopt;
 
   JailInfo info;
-  info.jid      = ps.getInt(1);
-  info.name     = ps.getString(2);
-  info.path     = ps.getString(3);
-  info.hostname = ps.getString(4);
-  info.ip4      = ps.getString(5);
-  info.dying    = (ps.getString(6) == "true" || ps.getString(6) == "1");
+  info.jid      = ps.getInt(at("jid"));
+  info.name     = ps.getString(at("name"));
+  info.path     = ps.getString(at("path"));
+  info.hostname = ps.getString(at("host.hostname"));
+  info.ip4      = ps.getString(at("ip4.addr"));
+  info.dying    = (ps.getString(at("dying")) == "true" || ps.getString(at("dying")) == "1");
   return info;
 }
 
-// Fallback: parse jls -N output.
+// Fallback: parse jls(8) output.
+// 1.1.80: `jls -n` with the parameters named (RunPure::jlsField) — `jls
+// -N` puts the jail's name in the first column, which was read as the
+// jid, and the name was guessed from the path.
 static std::vector<JailInfo> fallbackGetAllJails() {
   std::vector<JailInfo> result;
   std::string output;
   try {
     output = Util::execCommandGetOutput(
-      {CRATE_PATH_JLS, "-N"}, "list jails (fallback)");
+      {CRATE_PATH_JLS, "-n", "jid", "name", "path", "host.hostname", "ip4.addr"},
+      "list jails (fallback)");
   } catch (...) {
     return result;
   }
 
   std::istringstream is(output);
   std::string line;
-  bool header = true;
   while (std::getline(is, line)) {
-    if (header) { header = false; continue; }
     if (line.empty()) continue;
-    std::istringstream ls(line);
     JailInfo info;
-    std::string ipStr;
-    ls >> info.jid >> ipStr >> info.hostname >> info.path;
-    info.ip4 = (ipStr == "-") ? "" : ipStr;
-    // Derive name from path (last component)
-    auto pos = info.path.rfind('/');
-    if (pos != std::string::npos)
-      info.name = info.path.substr(pos + 1);
+    try {
+      info.jid = std::stoi(RunPure::jlsField(line, "jid"));
+    } catch (...) {
+      continue;
+    }
+    info.name = RunPure::jlsField(line, "name");
+    info.path = RunPure::jlsField(line, "path");
+    info.hostname = RunPure::jlsField(line, "host.hostname");
+    info.ip4 = RunPure::jlsField(line, "ip4.addr");
     result.push_back(info);
   }
   return result;
@@ -426,6 +442,25 @@ void unregisterActivePd(int slot) {
   if (slot >= 0) g_activePds[slot].store(0);
 }
 } // anon
+
+bool signalAll(int jid, int sig) {
+  pid_t pid = ::fork();
+  if (pid == -1)
+    return false;
+  if (pid == 0) {
+    if (::jail_attach(jid) == -1)
+      ::_exit(126);
+    // every process this one may signal, itself excluded: the jail's
+    if (::kill(-1, sig) == -1 && errno != ESRCH)
+      ::_exit(125);
+    ::_exit(0);
+  }
+  int status = 0;
+  while (::waitpid(pid, &status, 0) == -1)
+    if (errno != EINTR)
+      return false;
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
 
 void forwardSignalToPrivopsChildren(int sig) {
   for (int i = 0; i < kMaxActivePds; i++) {

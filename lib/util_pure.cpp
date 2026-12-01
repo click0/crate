@@ -203,6 +203,11 @@ bool fileExists(const std::string &path) {
   return ::stat(path.c_str(), &sb) == 0 && S_ISREG(sb.st_mode);
 }
 
+bool socketExists(const std::string &path) {
+  struct stat sb;
+  return ::stat(path.c_str(), &sb) == 0 && S_ISSOCK(sb.st_mode);
+}
+
 bool dirExists(const std::string &path) {
   struct stat sb;
   return ::stat(path.c_str(), &sb) == 0 && S_ISDIR(sb.st_mode);

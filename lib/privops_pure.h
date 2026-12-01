@@ -554,6 +554,9 @@ struct SignalJailReq {
   unsigned    jid = 0;
   std::string signal;          // "TERM", "KILL", "HUP", "INT"
 };
+// 1.1.80: the number of a signal validateSignalJail accepts (the same on
+// FreeBSD and Linux: 15, 9, 1, 2); 0 for any other name.
+int signalNumber(const std::string &name);
 
 // 1.1.40: exec_in_jail. `argv[0]` is the absolute path of the program
 // INSIDE the jail (no PATH search — the daemon execve()s it after

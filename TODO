@@ -443,16 +443,52 @@ The bhyve/VM track is in TODO2.
   run_gui.cpp setupX11) are one shared bus still — a jail client can
   record other tenants' streams; PipeWire has a security-context
   extension of its own, Pulse would need a per-jail socket.
-* (MED, plausible, found in 1.1.78) GUI under rootless: the GUI
-  registry is /var/run/crate/ctx-gui-registry (locs.cpp:15), opened
-  O_RDWR|O_CREAT 0600 by whoever runs first (gui_registry.cpp:36). An
-  unprivileged crate cannot create a file in the root-owned 0711
-  /var/run/crate nor open root's 0600 one, so GuiRegistry::lock() —
-  called by every gui mode, shared included — should fail the run.
-  Display numbers are host-wide, so a per-user registry alone is not
-  enough: allocateDisplay must also skip an X<N> / .X<N>-lock that
-  exists. Check on hardware (on-hardware-validation §4t under an
-  unprivileged user).
+* (MED, found by 1.1.80) nothing in CI runs `crate create` or `crate
+  run` on FreeBSD: freebsd-build-lite compiles and runs the unit suite,
+  the full workflow is manual. 1.1.80's findings — create failing on
+  14.5, the jail lookup that never worked, rootless stopping at
+  create_jail, no Wayland socket in any jail — all passed it for
+  months. A FreeBSD guest under plain QEMU (no KVM) is enough
+  (docs/on-hardware-validation.md §0a: -cpu Nehalem, ipv4=on,ipv6=on,
+  the BASIC-CLOUDINIT image): a smoke job that builds, creates a
+  minimal crate, runs and stops it as root and as a user through
+  crated, on the newest release, would have caught every one. Slow
+  (tens of minutes) — nightly or on a label rather than per push.
+* (LOW, left open by 1.1.80) rootless Wayland / sound: the nullfs
+  source is a directory under the operator's XDG_RUNTIME_DIR
+  (crate-wl-* / crate-wlraw-* / crate-au-*), which has to pass crated's
+  path gate for mount_nullfs. Not tried; the X11 modes under rootless
+  were (they pass: the source is under /tmp/.X11-unix).
+* (LOW, left open by 1.1.80) `kill -9` of a `crate run` leaves its jail
+  running (persist) and, for gui: auto / wayland, the crate-wl-* /
+  crate-au-* directories in XDG_RUNTIME_DIR; `crate clean` removes
+  neither. The compositor does stop serving the restricted socket.
+  Reap in `crate clean`: a jail whose `_pid<N>` owner is gone, socket
+  directories no mount refers to.
+* (LOW, left open by 1.1.80) the seatd socket of the `drm` backend goes
+  into the jail as a mounted directory and a symlink now (run_gui.cpp
+  setupCompositor) — written by analogy with the Wayland socket, never
+  run: it needs a GPU.
+* (LOW, found by 1.1.80) `crate gui url` prints vnc://localhost and
+  http://localhost whatever gui/vnc_bind / gui/vnc_bind6 are (gui.cpp);
+  the registry does not record the addresses. root's `crate gui list`,
+  crated's metrics and /api routes read root's registry only — a
+  user's sessions are in /var/run/crate/<uid>/ctx-gui-registry.
+* (LOW, found by 1.1.80) the root path creates its jails without a
+  name (run_jail.cpp: no "name" in jail_setv), so the kernel name is
+  the jid: `crate list` shows "16" in the NAME column and `crate stop`
+  says "Container 16 stopped". The rootless path names them
+  <name>_pid<N>. Name root's the same way (1.1.77's chooseContainer
+  already handles both).
+* (LOW, left open by 1.1.80) `crate audit` looks from inside with the
+  jail's own tools and reports "not-checked" for a missing one — most
+  of the report, for a stripped crate. ifconfig -j, netstat -j,
+  sockstat -j, ps -J and the host's mount table filtered by the jail's
+  root give the same answers from outside with the host's tools.
+* (LOW, found by 1.1.80) a second crated started by hand takes the
+  listening sockets over from the first (it unlinks and re-binds them)
+  and removes them when it exits. Unknown arguments no longer start
+  one; a pidfile lock (pidfile_open(3)) would refuse it outright.
 * (LOW, left open by 1.1.78) the clipboard proxy (run_gui.cpp
   setupClipboard) is a shell loop around `jexec <jid> xclip`: root
   only, and the in-jail xclip inherits crate's environment — the HOST's

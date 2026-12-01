@@ -416,13 +416,9 @@ bool stopCrate(const Args &args) {
           PrivOpsClient::buildSignalJail((unsigned)jail->jid, "TERM"));
       (void)resp;  // best-effort
     } else {
-      try {
-        Util::execCommand({CRATE_PATH_JEXEC, std::to_string(jail->jid),
-                           "/bin/kill", "-TERM", "-1"},
-          "send SIGTERM to jail processes");
-      } catch (...) {
-        // Jail might have no processes
-      }
+      // 1.1.80: was `jexec <jid> /bin/kill -TERM -1`, which needs a
+      // /bin/kill the jail rarely has (JailExec::signalAll)
+      (void)JailExec::signalAll(jail->jid, SIGTERM);   // best-effort
     }
   }
 
@@ -446,11 +442,7 @@ bool stopCrate(const Args &args) {
           PrivOpsClient::buildSignalJail((unsigned)jail->jid, "KILL"));
       (void)resp;  // best-effort
     } else {
-      try {
-        Util::execCommand({CRATE_PATH_JEXEC, std::to_string(jail->jid),
-                           "/bin/kill", "-KILL", "-1"},
-          "send SIGKILL to jail processes");
-      } catch (...) {}
+      (void)JailExec::signalAll(jail->jid, SIGKILL);   // 1.1.80
     }
   }
 

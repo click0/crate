@@ -59,6 +59,14 @@ bool jailXnameHasPid(const std::string &jailName, long pid);
 // returned unchanged.
 std::string containerNameOf(const std::string &jailName);
 
+// 1.1.80: one line of `jls -n jid name path host.hostname ip4.addr` —
+// space-separated key=value pairs, a value with spaces in double quotes
+// — into the value of `key` ("" when the line has no such key). The
+// jls(8) fallback of JailQuery read `jls -N`, whose first column is the
+// jail's NAME: a named jail (every rootless one) parsed as jid 0 and
+// was never found.
+std::string jlsField(const std::string &line, const std::string &key);
+
 // 1.1.72: the <N> of "<name>_pid<N>" (the last well-formed _pid suffix,
 // as containerNameOf strips it); false when there is none. A pf anchor
 // crate/<name>_pid<N> belongs to the `crate run` with pid N — on the

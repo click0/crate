@@ -180,6 +180,12 @@ int localDisplayNumber(const std::string &display);
 std::string websockifyListenArg(const std::string &bind, unsigned wsPort);
 std::string websockifyTargetArg(const std::string &bind, unsigned vncPort);
 
+// 1.1.80: where noVNC's files (vnc.html) may be, in the order tried. The
+// FreeBSD package www/novnc installs /usr/local/libexec/novnc; the two
+// share/ spellings are what the code looked at before and what a manual
+// install uses.
+std::vector<std::string> novncWebDirCandidates();
+
 // 1.1.78: gui/wayland_security_context — what `gui: auto` and
 // `gui.mode: wayland` put in the jail as the Wayland socket.
 //   auto     (default) a socket the compositor restricts
@@ -202,6 +208,31 @@ WaylandBind waylandBindDecision(WaylandContextMode mode, bool contextMade);
 // host path lies in such a directory (crate audit).
 std::string waylandContextDirTemplate(const std::string &xdgRuntimeDir);
 bool isWaylandContextDir(const std::string &hostPath);
+// 1.1.80: how a host socket gets into the jail's XDG_RUNTIME_DIR
+// (/tmp/wayland). nullfs mounts a directory or a regular file — a
+// socket is refused ("must be either a file or directory"), so the
+// socket-over-an-empty-file mount this code did never worked. Instead a
+// private host directory that holds the socket (the security context's
+// own directory) or a hard link to it (the raw compositor socket; the
+// PipeWire / PulseAudio sockets) is mounted read-only at a dot-named
+// directory of /tmp/wayland, and a symlink at the socket's usual name
+// points into it — the arrangement the X11 socket has had since 1.1.74.
+//   waylandRawDirTemplate / audioSocketDirTemplate — mkdtemp(3)
+//     templates of those host directories, under XDG_RUNTIME_DIR
+//     ("crate-wlraw-" must not read as "crate-wl-": crate audit tells
+//     the restricted socket from the raw one by its directory)
+//   kJailWaylandMount / kJailAudioMount — the mount points' names
+//   flatSocketLeaf — the link's name in the host directory for a socket
+//     at `rel` below XDG_RUNTIME_DIR ("pulse/native" -> "pulse-native")
+//   jailSocketLinkTarget — what the symlink at /tmp/wayland/<rel> holds:
+//     "<mount>/<leaf>", with one "../" per directory level of rel
+std::string waylandRawDirTemplate(const std::string &xdgRuntimeDir);
+std::string audioSocketDirTemplate(const std::string &xdgRuntimeDir);
+extern const char *const kJailWaylandMount;
+extern const char *const kJailAudioMount;
+std::string flatSocketLeaf(const std::string &rel);
+std::string jailSocketLinkTarget(const std::string &mountName, const std::string &rel);
+
 // Spec validation, "" when fine. The key only means something where a
 // host Wayland socket can be bound (gui/mode auto or wayland).
 std::string waylandContextKeyError(const std::string &guiMode, const std::string &value);

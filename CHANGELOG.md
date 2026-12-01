@@ -6,6 +6,172 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.80] — 2026-12-01
+
+**The first run of crate on a real FreeBSD kernel since the functional
+tests stopped gating — 14.5-RELEASE in a QEMU guest
+(docs/on-hardware-validation.md §0a) — and what it found: `crate
+create` did not work on 14.5 at all; a rootless `crate run` had never
+got past creating its jail, on any FreeBSD; a `gui:` under rootless
+died on the registry; and no Wayland, PipeWire, PulseAudio or seatd
+socket ever reached a jail. All of that is fixed and was run there, as
+root and as an unprivileged user. 1.1.79's IPv6 fix and most of 1.1.78
+were confirmed on the way.**
+
+#### Changed behaviour — read before upgrading
+
+- **`gui: auto` on a Wayland host and `gui.mode: wayland` now do what
+  they say.** Since 1.1.46 they bound nothing (below); the jail gets the
+  restricted Wayland socket of 1.1.78 again — and the host's PipeWire
+  and PulseAudio sockets, which are one shared bus (TODO §7).
+  `gui.mode: wayland` with no socket at `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`
+  is an error now, not a jail without a display.
+- **`XDG_RUNTIME_DIR` must be mode 0700** for any of those sockets to be
+  handed over (it is, wherever a login manager made it).
+- **The GUI registry is per user.** root's stays
+  `/var/run/crate/ctx-gui-registry`; a user's is
+  `/var/run/crate/<uid>/ctx-gui-registry`, and `crate gui list` shows
+  the caller's sessions.
+- **`crate audit` says WARN `not-checked`** for what it could not look
+  at, where it said PASS — its exit status is 1 for such a jail.
+- **`crated` refuses arguments it does not know** and has `-V` /
+  `--version`.
+
+#### Fixed
+
+- **`crate create` failed on FreeBSD 14.5** (`lib/create.cpp`):
+  "remove directory: cannot stat '…/usr/share/pc-sysinstall'". The list
+  of base directories a crate does not need named one that base.txz no
+  longer has, and the removal helpers fail on a missing path. Every
+  entry is now removed only if it is there.
+- **No jail lookup by jid or name ever worked**
+  (`lib/jail_query.cpp`). The parameter list of the query held its key
+  twice — `{"name", "jid", "name", …}` — the second time without a
+  value, and libjail takes the last one as the key: `jailparam_get()`
+  answered "no jail specified" every time. Everything fell back to
+  parsing `jls -N`, whose first column is the jail's NAME: fine for
+  root's jails, which have none, and useless for a rootless one. So a
+  rootless `crate run` stopped right after `create_jail` ("returned ok
+  but … found no jail"), crated recorded no owner for the jail and
+  answered 403 to every verb that followed, and the jail was left
+  behind. The key is in the list once; the fallback reads
+  `jls -n jid name path host.hostname ip4.addr` (`RunPure::jlsField`).
+- **A non-root operator's run failed on `/usr/bin/id`**
+  (`lib/run_jail.cpp`). After `pw useradd` the mirrored account was
+  checked with id(1), which `crate create` does not keep in a crate
+  (pw(8) it does): status 127. The check uses `pw usershow`.
+- **GUI under rootless** (`lib/gui_registry.cpp`,
+  `lib/runtime_paths_pure.cpp`): "gui registry: failed to open file
+  /var/run/crate/ctx-gui-registry: Permission denied" — the file is
+  root's, in a directory users cannot write. Per user now; and since
+  display numbers are host-wide while the registries no longer are, a
+  number whose `/tmp/.X11-unix/X<N>` or `/tmp/.X<N>-lock` exists is
+  skipped.
+- **No host socket was ever bound into a jail's XDG_RUNTIME_DIR**
+  (`lib/run_gui.cpp`, `lib/util_pure.cpp`). Two faults, one behind the
+  other. `Util::Fs::fileExists()` has meant "a regular file" since
+  1.1.46, and the checks for the Wayland, PipeWire, PulseAudio and seatd
+  sockets used it — none was found, silently unless progress logging
+  was on. And behind that, the mount itself: nullfs mounts a directory
+  or a regular file, and refuses a socket ("must be either a file or
+  directory"). New `Util::Fs::socketExists()`; and the sockets get into
+  the jail the way the X11 socket has since 1.1.74 — a private host
+  directory holding the socket (the security context's own directory)
+  or a hard link to it (the raw compositor socket; the sound sockets),
+  mounted read-only at a dot-named directory of `/tmp/wayland`, with a
+  symlink at the socket's usual name. `WAYLAND_DISPLAY` and
+  `XDG_RUNTIME_DIR` in the jail are what they were. The same for the
+  seatd socket of the `drm` backend (not run: it needs a GPU). So the
+  1.1.77 warning and the 1.1.78 security context guarded a path that
+  bound nothing — and the raw compositor socket was not exposed either,
+  between 1.1.46 and now.
+- **`crate stop` never sent SIGTERM** to a jail without `/bin/kill`
+  (`lib/lifecycle.cpp`, `lib/jail_query.cpp`,
+  `daemon/privops_handlers.cpp`) — which is most crates: it ran
+  `jexec <jid> /bin/kill -TERM -1`, printed "execvp: /bin/kill: No such
+  file or directory", waited out its timeout and killed the jail; under
+  rootless crated's `signal_jail` answered 500 for the same reason.
+  `JailExec::signalAll` signals from a child attached to the jail
+  (`kill(-1, sig)`); nothing of the jail is executed. A stop takes a
+  second or two.
+- **A foreground `crate run` whose jail was stopped from elsewhere**
+  ended with "EXCEPTION while another error is in progress: jail:
+  failed to remove jail: Invalid argument" (`lib/run_jail.cpp`). A jail
+  that is already gone counts as removed.
+- **noVNC's page was not served on FreeBSD** (`lib/run_gui.cpp`): the
+  www/novnc package installs `/usr/local/libexec/novnc`, the code
+  looked in two `share/` directories, websockify ran without `--web`
+  and answered `vnc.html` with 405. The first directory that holds
+  `vnc.html` is used, and a missing one is said.
+- **`crate gui url NAME`** (and `focus`, `screenshot`, …) found no
+  session by container name (`lib/gui_registry.cpp`): the registry
+  holds the jail name `NAME_pid<N>`, the lookup still expected the
+  older `jail-NAME-<hex>`.
+- **`crate audit` passed what it had not looked at**
+  (`lib/jail_audit_pure.cpp`). Its probe runs mount(8), sockstat(1),
+  netstat(1), ps(1) … inside the jail, and a crate's base rarely has
+  them: "sh: mount: not found" was read as a mount table with nothing
+  writable in it, no sockstat as no listener. The probe now reports
+  which tools the jail lacks and each such section is a WARN; it no
+  longer needs awk(1); sound sockets are told from the Wayland one.
+- **`crated --version` started a second daemon** (`daemon/main.cpp`) —
+  the flag did not exist and unknown arguments were skipped — which
+  took the listening sockets over from the running one and removed
+  them when it stopped. The validation runbook told operators to type
+  exactly that.
+- `crate validate`: a spec with `gui/mode: headless` was told to "set
+  gui/mode=headless" (the `x11` option's warning ignored `gui/mode`).
+  The websockify hint named `py311-websockify`; the package follows the
+  default Python (`py312-` now).
+
+#### Checked on FreeBSD 14.5 (QEMU guest; x11vnc 0.9.17, libvncserver 0.9.15, sway 1.12)
+
+- 1.1.79: release 1.1.78 has x11vnc on `tcp6 *:5900` and `*:<port>` and
+  answers "RFB 003.008" on the guest's global IPv6 address; 1.1.79 has
+  it on `127.0.0.1:<port>` alone; `gui/vnc_bind6: "::1"` adds
+  `[::1]:<port>` for x11vnc and a second websockify, nothing on the
+  global address; the three spec refusals.
+- 1.1.78: Xvfb with `-auth` — no cookie: "Authorization required", with
+  it: fine; the cookie in the jail 0600, the jail's `/tmp/.X11-unix`
+  with one socket; hooks see `DISPLAY` and `XAUTHORITY`; the `x11`
+  shared mode shows the jail the one socket `DISPLAY` names, read-only;
+  the security context against sway: 35 of 55 globals on the restricted
+  socket (withheld: virtual keyboard and pointer, screencopy and image
+  capture, data-control, foreign-toplevel, layer-shell, session-lock,
+  input-method, output management, the manager itself, …), clients in
+  the jail connect through the symlink, `kill -9` of the run makes the
+  compositor refuse the socket.
+- 1.1.75: hooks from `run:after-create-jail` on run in the jail (its
+  interfaces, uid 0); `run:begin` in a throw-away jail; rootless
+  refuses a spec with `run:begin`.
+- Rootless, through crated's privops socket: `crate run` of a headless
+  GUI crate, `crate gui list`, `crate stop`.
+- Not run there: the `drm` backend and seatd, `gui/mode: gpu` and
+  `nested`, real PipeWire / PulseAudio (stand-in sockets), warm
+  templates, §4r and §4s, the network modes, a spec with `pkg/install`.
+
+#### Tests
+
+- `run_pure_test: jls_field`; `runtime_paths_pure_test:
+  gui_registry_file`; `util_test`: `socketExists` next to the
+  `fileExists` case that pinned the socket rejection;
+  `run_gui_pure_test`: `host_socket_dirs`, `novnc_web_dirs`;
+  `jail_audit_pure_test: report_missing_tools`; `privops_pure_test`:
+  `signalNumber`; `validate_pure_test`: the `x11` warning under
+  `gui/mode`.
+
+#### Left open (TODO)
+
+- CI runs no `crate create` / `crate run` on any FreeBSD: every item
+  above passed it.
+- Root's jails have no kernel name (`crate list` and `crate stop` show
+  the jid); `crate audit` still needs the jail's own tools; `crate gui
+  url` prints `localhost` whatever `gui/vnc_bind` is; `kill -9` of a
+  run leaves its jail and its socket directories; rootless Wayland
+  (crated's path gate for a source under XDG_RUNTIME_DIR) was not tried.
+
+---
+
 ## [1.1.79] — 2026-11-24
 
 **A VNC server crate starts no longer listens on IPv6 behind the
