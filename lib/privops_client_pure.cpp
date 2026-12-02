@@ -366,11 +366,13 @@ PrivOpsNvPure::FieldMap buildDeleteIpfwNat(unsigned number) {
   };
 }
 
-PrivOpsNvPure::FieldMap buildCreateBridge(const std::string &name) {
-  return {
+PrivOpsNvPure::FieldMap buildCreateBridge(const std::string &name, bool poolGateway) {
+  PrivOpsNvPure::FieldMap m = {
     {"verb", "create_bridge"},
     {"name", name},
   };
+  if (poolGateway) m["pool_gateway"] = "true";   // 1.1.82
+  return m;
 }
 
 // --- 1.1.57 ---

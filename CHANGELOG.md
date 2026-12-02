@@ -6,6 +6,178 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.82] — 2026-12-02
+
+**The network modes that had never been run — bridge, auto, netgraph,
+passthrough — and the pf backend, on FreeBSD 14.5 (the QEMU guest, two
+spare NICs). Most of them did not start: `ip: dhcp` called dhclient with
+an option FreeBSD's does not have, `ip6: slaac` called rtsol at a path
+where it is not, neither tool was in the crate, netgraph mode asked
+ngctl for a path it refuses, and `mode: auto` could not create its
+default bridge. What did start had gaps: `vlan:` tagged nothing, the
+bridge crate created was destroyed under the other jails on it, and the
+"stable" MAC of `static-mac` changed with the host's load.**
+
+#### Changed behaviour — read before upgrading
+
+- **A crate with `ip: dhcp` or `ip6: slaac` has to be created again**
+  (or list the tools under `base/keep`): `crate create` now keeps
+  `/sbin/dhclient`, `/sbin/dhclient-script`, what that script runs, and
+  `/sbin/rtsol`. A run without a DHCP lease after dhclient's timeout
+  (60 s) is an error.
+- `vlan: <id>` — the jail's addresses are on `<interface>.<id>`
+  (`epair0b.10`), not on the untagged parent, and the interface is no
+  longer called `vlan<id>`. Anything in a spec's scripts that named
+  `vlan<id>` has to follow.
+- `static-mac` — hashed over the container's name and the interface's
+  role. A container that ran alone on its host keeps its MAC; one that
+  shared the host gets the MAC it would have had alone, and an `extra`
+  interface gets a new one, once.
+- A bridge crate created (`auto_create_bridge`, `mode: auto`) is marked
+  `description: crate-auto-bridge` and is removed when its LAST member
+  leaves. With a `network_pool` it carries the pool's first address.
+  Under rootless it is created by crated and stays.
+- `mode: netgraph` is refused for an unprivileged user up front. While
+  a netgraph jail runs, its physical interface is promiscuous with
+  `autosrc` off; both are restored at exit.
+
+#### Fixed
+
+- **`ip: dhcp` never got a lease** (`lib/run_net.cpp`,
+  `lib/spec_pure.cpp`, `lib/create.cpp`). The call was `dhclient -T 10
+  <iface>`; FreeBSD's dhclient has no `-T` ("illegal option -- T").
+  And `/sbin/dhclient` was not in the crate unless its spec kept it.
+  `Spec::NetOptDetails::addressingBaseFiles()` names what the
+  addressing needs — also for `ip:` left out, which is DHCP outside NAT
+  mode — and `crate create` keeps it. dhclient-script hands resolv.conf
+  to resolvconf(8), which a crate's base does not have: crate writes
+  `resolvconf_enable="NO"` into the jail's `/etc/dhclient-enter-hooks`,
+  and the script writes the file itself. dhclient exits 0 with or
+  without a lease, so the address is checked afterwards.
+- **`ip6: slaac` failed with status 127** (`lib/pathnames.h`).
+  `CRATE_PATH_RTSOL` was `/usr/sbin/rtsol`; rtsol(8) is in `/sbin`
+  (`/usr/sbin` has rtsold). It is kept in the crate now, too.
+- **netgraph mode did not start** (`lib/netgraph_ops.cpp`,
+  `lib/run_net.cpp`, `lib/run.cpp`). `NetgraphOps::show` appended ':'
+  to a path that ended in a hook — `ngctl show crate_br_5_0:link2:`,
+  "send msg: Invalid argument" — so the eiface's name was never read;
+  the ngctl fallbacks of connect, msg and shutdown doubled the ':' the
+  same way. Past that:
+  - the interface's name is asked of the eiface (`getifname`); the
+    node's name is `<unnamed>` whenever another node holds it;
+  - the physical interface was left non-promiscuous and rewriting
+    source MACs: the jail got its DHCP lease (broadcast) and no unicast
+    answer after it. `setpromisc 1`, `setautosrc 0`, undone at exit;
+  - the eiface was never shut down (an ng_eiface outlives its bridge):
+    one `ngeth<N>` stayed per run, and one per failed start;
+  - the teardown ran after the jail was removed, while the interface
+    was on its way back from the dying vnet: the kernel was left with
+    an `ether` node named `ngeth<N>` and no interface behind it. It runs
+    before the jail goes now, and when `crate stop` removed the jail
+    first it waits for the interface to arrive on the host.
+- **`mode: auto` on a host without `default_bridge`** (`lib/bridge_pure`,
+  `lib/ifconfig_ops.cpp`, `lib/privops_pure.cpp`). The default bridge is
+  `crate0`, and `ifconfig crate0 create` is "SIOCIFCREATE2: Invalid
+  argument" — only cloner names are created that way. It is `ifconfig
+  bridge create name crate0`; `create_bridge` accepts `crate<N>` next to
+  `bridge<N>`.
+- **`mode: auto` with a `network_pool`: a default route to nowhere**
+  (`lib/run_net.cpp`, `daemon/privops_handlers.cpp`). The jail got
+  10.66.0.2 and the gateway 10.66.0.1, which was on no interface. The
+  bridge crate creates gets it; under rootless `create_bridge` carries
+  `pool_gateway` and the daemon sets the gateway of its OWN
+  `network_pool` — the request names no address. On a bridge crate did
+  not create, the missing gateway is a warning with the command.
+- **The jail that created the bridge destroyed it under the others**
+  (`lib/run.cpp`, `lib/run_net.cpp`). The second jail on `crate0` lost
+  its network when the first one stopped, and its own teardown then
+  threw at `deletem` on a bridge that no longer existed and left its
+  epair pair. The bridge goes with its last member
+  (`destroyAutoBridgeIfUnused`), and `destroyBridgeEpair` destroys the
+  epair whatever `deletem` says.
+- **`vlan:` tagged nothing** (`lib/run.cpp`, `lib/run_net.cpp`).
+  `vlan<id>` was created in the jail and the address went on the epair
+  under it. `createVlanInJail` returns the interface the addresses
+  belong on; it is `<parent>.<id>`, so a main and an extra interface
+  can carry the same id. Seen on the wire: `ethertype 802.1Q, vlan 10`.
+  rc.conf gets `ifconfig_epair0b_10`, not a name with a '.' in it.
+- **`static-mac` was not stable** (`lib/run.cpp`). The hash took the
+  epair's kernel name, and that is `epair2a` instead of `epair0a` when
+  two other epairs exist: the same container came up as
+  58:9c:fc:1b:54:2b alone and 58:9c:fc:bc:a8:4b next to another jail.
+  `RunPure::staticMacKey` — the interface's role.
+- **passthrough: the teardown threw** (`lib/run.cpp`,
+  `lib/run_net.cpp`). The NIC was reclaimed from the jail named
+  `<name>_pid<N>`, which is the kernel's name of a rootless jail only;
+  a root-path jail is named by its jid. By jid now, skipped when the
+  interface is back already, and a failure is a warning.
+- **ipfw as the backend of a bridge/auto jail: `ipfw: unrecognised
+  option ``if vtnet0''`** (`lib/run.cpp`). The NAT config went to
+  ipfw(8) as one argument. With that fixed the instance and the rule are
+  installed — and the jail still reaches nothing, as TODO §3 had as
+  "plausible": answers are not translated back. crate says so at run
+  time and points at pf; see "Left open".
+- **The pf anchor warning was wrong both ways** (`lib/pfctl_ops.cpp`,
+  `lib/auto_fw_pure`). It read `pfctl -s Anchors`, which lists anchors
+  that hold rules: the first jail of a boot was told `anchor "crate"` is
+  missing from a pf.conf that had it, and a pf.conf without
+  `nat-anchor` — no SNAT at all — was never mentioned. The main ruleset
+  is read (`pfctl -sr`, `-sn`) and the missing lines are named, also
+  before the SNAT of a bridge/auto jail is loaded.
+- An unprivileged `crate run` with `vlan:` was told to `kldload if_vlan`
+  on GENERIC, where vlan is compiled in: `ensureKernelModuleIsLoaded`
+  asks modfind(2) as well as kldfind(2).
+- Noise: the pf/ipfw detection printed kldstat's table and "kldstat:
+  can't find file ipfw" into every bridge/auto run (the kernel is asked
+  now: `PfctlOps::present`, `IpfwOps::present`); `crate clean` on a host
+  without ipfw or pf printed "ipfw: retrieving config failed" and told
+  root to "run as root".
+
+#### Checked on FreeBSD 14.5 (the QEMU guest; pf, if_bridge, netgraph; slirp DHCP and RA on two spare NICs)
+
+- bridge: static address and SLAAC with a static MAC; DHCP and SLAAC —
+  lease, default route, resolv.conf, HTTP out, ping6; `vlan: 10` on the
+  main and on an extra interface at once; an auto-created bridge next
+  to an operator's one. The same as an unprivileged user through
+  crated.
+- auto: `crate0` created, marked, with the pool's gateway; two jails,
+  the creator stopped first, the second still online; the bridge gone
+  with the last one. pf: `nat on vtnet0 from 10.66.0.2` and the
+  `firewall:` rules in one anchor, HTTP out through it, the anchor
+  flushed at stop. Rootless: bridge, lease, anchor and gateway through
+  crated.
+- `firewall:` policy by traffic, in auto and in NAT mode: an allowed
+  port passes, `block-ip` and the default drop the rest (ping, DNS, tcp
+  22), counted on the anchor's rules. NAT mode on a host with pf and no
+  ipfw: ipfw comes in with default-accept (1.1.81) and the SSH session
+  stays.
+- netgraph: DHCP, SLAAC, static MAC, HTTP out; five start/stop cycles,
+  the NIC's flags back each time. passthrough: static address, SLAAC,
+  HTTP out; the NIC back on the host, no exception.
+- Refusals: netgraph and passthrough for an unprivileged user (the
+  first by crate, the second by crated's interface gate).
+
+#### Left open
+
+- ipfw as the backend of bridge/auto jails gives no outbound
+  connectivity (TODO §3): use pf.
+- netgraph takes one jail per physical interface; a passthrough NIC
+  comes back with the IPv6 state the jail gave it; under rootless the
+  auto-created bridge is never removed. All in TODO.
+- Still not run anywhere: `gui/mode: gpu`, the `drm` backend and seatd,
+  real PipeWire / PulseAudio, a spec with `pkg/install`.
+
+#### Tests
+
+- `spec_netopt_test: addressing_base_files`; `run_pure_test:
+  net_mode_names` (netgraph paths and replies, VLAN and rc.conf names,
+  the static-MAC key, the lease check); `bridge_pure_test: auto_bridge`;
+  `auto_fw_pure_test: missing_crate_anchor_lines`; `create_bridge` with
+  `crate<N>` and `pool_gateway` in the privops pure, nv, wire and
+  client tests.
+
+---
+
 ## [1.1.81] — 2026-12-02
 
 **The rest of the run on FreeBSD 14.5 (the QEMU guest of 1.1.80):

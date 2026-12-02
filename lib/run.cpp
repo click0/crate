@@ -1273,7 +1273,6 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // one. 0.8.20: same for the IPv6 pool lease (network_pool6).
   RunAtEnd releaseLeaseAtEnd;
   RunAtEnd releaseLease6AtEnd;
-  RunAtEnd destroyNetgraphAtEnd;
   RunAtEnd destroyFirewallRulesAtEnd;
   RunAtEnd destroyPfAnchor;
   RunAtEnd releaseFwSlot;
@@ -1457,6 +1456,12 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // teardown so the destruction ordering matches.
   RunAtEnd ipfwAutoFwCleanup;
   RunAtEnd reclaimPassthroughAtEnd;
+  // 1.1.82: declared here, after destroyJail, so that it runs BEFORE the
+  // jail is removed. Shut down after it, the eiface was on its way back
+  // from the dying vnet: the kernel was left with an "ether" node named
+  // ngeth<N> without an interface, the next eiface could not take that
+  // name, and no netgraph jail started again until a reboot.
+  RunAtEnd destroyNetgraphAtEnd;
   std::vector<RunAtEnd> destroyExtraInterfaces;
   auto optionNet = spec.optionNet();
   std::string jailSideIface; // jail-side network interface name (for all modes)
@@ -1485,30 +1490,42 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         std::string sock = PrivOpsClient::detectSocketPath();
         if (!sock.empty()) {
           auto resp = PrivOpsClient::sendRequest(sock,
-              PrivOpsClient::buildCreateBridge(optionNet->bridgeIface));
+              PrivOpsClient::buildCreateBridge(optionNet->bridgeIface,
+                  // 1.1.82: with a pool the jail's gateway is the bridge
+                  optionNet->ipMode == Spec::NetOptDetails::IpMode::Auto
+                    && !Config::get().networkPool.empty()));
           if (!resp.transportError.empty())
             ERR("bridge mode: privops create_bridge transport error: " << resp.transportError)
           if (resp.status != 200)
             ERR("bridge mode: privops create_bridge '" << optionNet->bridgeIface
                 << "' failed (status " << resp.status << "): " << resp.body
-                << " — create it once as root (`ifconfig " << optionNet->bridgeIface
-                << " create up`, or cloned_interfaces in rc.conf)")
+                << " — create it once as root (`ifconfig "
+                << BridgePure::createCommandArgs(optionNet->bridgeIface)   // 1.1.82
+                << " up`, or cloned_interfaces in rc.conf)")
         } else {
           IfconfigOps::createNamedInterface(optionNet->bridgeIface);
+          // 1.1.82: marked as crate's (the daemon marks the one it creates)
+          IfconfigOps::setDescription(optionNet->bridgeIface, BridgePure::kAutoBridgeDescription);
           IfconfigOps::setUp(optionNet->bridgeIface);
         }
         weCreatedBridge = true;
-        // 1.1.51: registered immediately — a throw in createBridgeEpair /
-        // static-mac / VLAN below used to leak the bridge.
-        destroyAutoBridgeAtEnd.reset([optionNet]() {
-          try { RunNet::teardownIface(optionNet->bridgeIface); }   // 1.1.39: privops-aware
-          catch (...) { /* best-effort while possibly unwinding */ }
-        });
         LOG("bridge mode: auto-created bridge " << optionNet->bridgeIface)
       }
     }
+    // 1.1.82: a bridge crate created goes when its LAST member leaves,
+    // whichever jail that is. The creating jail destroyed it at its own
+    // exit (1.1.51): every other jail on it lost its network, and their
+    // teardown stopped at `deletem` on a bridge that no longer existed.
+    // Armed before the epair exists, so a throw below leaves no bridge.
+    auto ownBridgeMember = std::make_shared<std::string>();
+    if (optionNet->autoCreateBridge)
+      destroyAutoBridgeAtEnd.reset([optionNet, ownBridgeMember]() {
+        try { RunNet::destroyAutoBridgeIfUnused(optionNet->bridgeIface, *ownBridgeMember); }
+        catch (...) { /* best-effort while possibly unwinding */ }
+      });
 
     auto bridgeInfo = RunNet::createBridgeEpair(jid, jidStr, optionNet->bridgeIface, execInJail);
+    *ownBridgeMember = bridgeInfo.ifaceA;
     jailSideIface = bridgeInfo.ifaceB;
     // 1.1.51: epair teardown armed right here, not after MAC/VLAN/IP
     // configuration — any throw in between leaked an epair pair per run.
@@ -1522,7 +1539,10 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     // every run and DHCP reservations never matched. crate.5 promised a
     // stable MAC all along.
     if (optionNet->staticMac) {
-      auto [macA, macB] = RunNet::generateStaticMac(nameComponent, bridgeInfo.ifaceA);
+      // 1.1.82: keyed on the interface's role, not on the epair's name —
+      // epair<N> depends on what else runs on the host, so the "stable"
+      // MAC changed whenever another jail had taken epair0.
+      auto [macA, macB] = RunNet::generateStaticMac(nameComponent, RunPure::staticMacKey("bridge", -1));
       RunNet::setMacAddress(bridgeInfo.ifaceA, macA);
       execInJail({CRATE_PATH_IFCONFIG, bridgeInfo.ifaceB, "ether", macB},
         "set static MAC on jail-side epair");
@@ -1530,9 +1550,14 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     }
 
     // VLAN interface inside jail
+    // 1.1.82: the addresses go on the VLAN interface. They went on the
+    // epair itself: vlan<id> was created and left without an address, so
+    // nothing the jail sent was tagged.
+    std::string bridgeAddrIface = bridgeInfo.ifaceB;
     if (optionNet->vlanId >= 0) {
-      RunNet::createVlanInJail(jid, bridgeInfo.ifaceB, optionNet->vlanId, execInJail);
-      LOG("bridge mode: VLAN " << optionNet->vlanId << " on " << bridgeInfo.ifaceB)
+      bridgeAddrIface = RunNet::createVlanInJail(jid, bridgeInfo.ifaceB, optionNet->vlanId, execInJail);
+      jailSideIface = bridgeAddrIface;
+      LOG("bridge mode: VLAN " << optionNet->vlanId << " on " << bridgeInfo.ifaceB << " (" << bridgeAddrIface << ")")
     }
 
     (void)weCreatedBridge;   // 1.1.51: bridge + epair teardown are armed above, at acquisition
@@ -1549,10 +1574,10 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     // Configure IP addressing
     if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Dhcp) {
       // DHCP provides its own resolv.conf — don't copy host's
-      RunNet::configureDhcp(bridgeInfo.ifaceB, jailPath, jid, jidStr, execInJail);
+      RunNet::configureDhcp(bridgeAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("bridge mode: DHCP lease acquired on " << bridgeInfo.ifaceB)
     } else if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Static) {
-      RunNet::configureStaticIp(bridgeInfo.ifaceB, optionNet->staticIp, optionNet->gateway, jid, execInJail);
+      RunNet::configureStaticIp(bridgeAddrIface, optionNet->staticIp, optionNet->gateway, jid, execInJail);
       // Copy resolv.conf for static IP (no DHCP to provide it)
       FsBeneath::copyIn("/etc/resolv.conf", jailPath, "/etc/resolv.conf", 0644);   // 1.1.76
       LOG("bridge mode: static IP " << optionNet->staticIp << " on " << bridgeInfo.ifaceB)
@@ -1608,7 +1633,13 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         auto ipBare = IpAllocPure::formatIp(addr);
         auto ip = ipBare + "/" + std::to_string(pool.prefixLen);
         auto gw = IpAllocPure::formatIp(IpAllocPure::gatewayFor(pool));
-        RunNet::configureStaticIp(bridgeInfo.ifaceB, ip, gw, jid, execInJail);
+        // 1.1.82: the gateway has to be somewhere — on the bridge crate
+        // made, crate puts it there
+        if (optionNet->autoCreateBridge) {
+          try { RunNet::ensureAutoBridgeGateway(optionNet->bridgeIface, gw, pool.prefixLen); }
+          catch (const std::exception &e) { WARN("bridge " << optionNet->bridgeIface << ": " << e.what()) }
+        }
+        RunNet::configureStaticIp(bridgeAddrIface, ip, gw, jid, execInJail);
         FsBeneath::copyIn("/etc/resolv.conf", jailPath, "/etc/resolv.conf", 0644);   // 1.1.76
         LOG("bridge mode: auto-allocated IP " << ip
             << " (gw " << gw << ") on " << bridgeInfo.ifaceB)
@@ -1651,7 +1682,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           });
           auto ip6Bare = Ip6AllocPure::formatIp6(addr6);
           auto ip6 = ip6Bare + "/" + std::to_string(pool6.prefixLen);
-          RunNet::configureStaticIp6(bridgeInfo.ifaceB, ip6, jid, execInJail);
+          RunNet::configureStaticIp6(bridgeAddrIface, ip6, jid, execInJail);
           LOG("bridge mode: auto-allocated IPv6 " << ip6
               << " on " << bridgeInfo.ifaceB)
         }
@@ -1729,12 +1760,11 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
             // Skip both branches; the existing else clause warns.
           } else {
             // "" or unset — auto-detect via kldstat.
-            try {
-              pfStatus   = Util::execCommandGetStatus({"/sbin/kldstat", "-n", "pf"},   "kldstat pf");
-            } catch (...) { pfStatus = 1; }
-            try {
-              ipfwStatus = Util::execCommandGetStatus({"/sbin/kldstat", "-n", "ipfw"}, "kldstat ipfw");
-            } catch (...) { ipfwStatus = 1; }
+            // 1.1.82: asked of the kernel. `kldstat -n` printed its table
+            // and "kldstat: can't find file ipfw" into every run, and
+            // missed a firewall compiled into the kernel.
+            pfStatus   = PfctlOps::present() ? 0 : 1;
+            ipfwStatus = IpfwOps::present() ? 0 : 1;
           }
 
           if (cfg.firewallBackend == "none") {
@@ -1747,6 +1777,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
             // second rdr silently never fires. Best-effort: listing
             // anchors needs /dev/pf, so under rootless this is skipped.
             warnOnRdrHostPortCollision(optionNet, anchor);
+            PfctlOps::warnIfCrateAnchorsMissing();   // 1.1.82: nat-anchor too
             try {
               addPfRulePrivopsOrLocal(anchor, rule);
               bridgePfTranslation = rule;   // 1.1.74: see its declaration
@@ -1818,15 +1849,16 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
               // pass the rest as a single config string.
               auto natArgv = AutoFwPure::buildIpfwNatConfigWithRedirsArgv(
                 natId, externalIface, redirs);
-              std::string natConfig;
-              for (size_t i = 4; i < natArgv.size(); i++) {
-                if (!natConfig.empty()) natConfig += ' ';
-                natConfig += natArgv[i];
-              }
+              // 1.1.82: one argument per token. The config went in as a
+              // single "if vtnet0" argument — "ipfw: unrecognised option
+              // ``if vtnet0''" — so with ipfw as the backend a root-run
+              // bridge/auto jail never had its SNAT. (ipfwExec joins the
+              // tokens itself for the privops verb.)
+              std::vector<std::string> natCmd{"nat", std::to_string(natId), "config"};
+              natCmd.insert(natCmd.end(), natArgv.begin() + 4, natArgv.end());
               // 1.1.39: through privops when unprivileged (was a direct
               // ipfw exec that EACCES'd under rootless).
-              RunNet::ipfwExec({"nat", std::to_string(natId), "config", natConfig},
-                               "ipfw nat config");
+              RunNet::ipfwExec(natCmd, "ipfw nat config");
               {
                 auto a = AutoFwPure::buildIpfwNatRuleArgv(ruleId, natId, ipBare, externalIface);
                 RunNet::ipfwExec(std::vector<std::string>(a.begin() + 1, a.end()), "ipfw add nat rule");
@@ -1851,6 +1883,16 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
                              "still work"
                           << rang::style::reset << std::endl;
               }
+              // 1.1.82: say what this path does not do (TODO §3): the
+              // rule translates what the jail sends, nothing translates
+              // the answers back — run on 14.5, the jail had no outbound
+              // connectivity. pf does both.
+              std::cerr << rang::fg::yellow
+                        << "auto-fw[ipfw]: outbound NAT through ipfw is incomplete for bridge/auto "
+                           "jails — answers are not translated back, so " << ipBare
+                        << " will not reach beyond this host. Use pf (kldload pf, "
+                           "firewall_backend: pf in crate.yml)."
+                        << rang::style::reset << std::endl;
               LOG("auto-fw[ipfw]: NAT instance " << natId << " + rule " << ruleId
                   << (loopbackInstalled ? " + loopback " + std::to_string(loopbackId) : "")
                   << " (" << ipBare << " -> " << externalIface << ", "
@@ -1916,17 +1958,17 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         }
       } else {
         // No pool configured -- fall back to DHCP (pre-0.7.17 default).
-        RunNet::configureDhcp(bridgeInfo.ifaceB, jailPath, jid, jidStr, execInJail);
+        RunNet::configureDhcp(bridgeAddrIface, jailPath, jid, jidStr, execInJail);
         LOG("bridge mode: DHCP (auto) on " << bridgeInfo.ifaceB)
       }
     }
 
     // IPv6 configuration
     if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Slaac) {
-      RunNet::configureSlaac(bridgeInfo.ifaceB, jailPath, jid, jidStr, execInJail);
+      RunNet::configureSlaac(bridgeAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("bridge mode: IPv6 SLAAC on " << bridgeInfo.ifaceB)
     } else if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Static) {
-      RunNet::configureStaticIp6(bridgeInfo.ifaceB, optionNet->staticIp6, jid, execInJail);
+      RunNet::configureStaticIp6(bridgeAddrIface, optionNet->staticIp6, jid, execInJail);
       LOG("bridge mode: static IPv6 " << optionNet->staticIp6 << " on " << bridgeInfo.ifaceB)
     }
 
@@ -1991,35 +2033,41 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     }
 
     // VLAN
+    std::string ptAddrIface = ptInfo.iface;   // 1.1.82: the VLAN interface when there is one
     if (optionNet->vlanId >= 0) {
-      RunNet::createVlanInJail(jid, ptInfo.iface, optionNet->vlanId, execInJail);
-      LOG("passthrough mode: VLAN " << optionNet->vlanId << " on " << ptInfo.iface)
+      ptAddrIface = RunNet::createVlanInJail(jid, ptInfo.iface, optionNet->vlanId, execInJail);
+      jailSideIface = ptAddrIface;
+      LOG("passthrough mode: VLAN " << optionNet->vlanId << " on " << ptInfo.iface << " (" << ptAddrIface << ")")
     }
 
     // CRITICAL: reclaim MUST happen before jail destruction
-    reclaimPassthroughAtEnd.reset([ptInfo, jailXname]() {
-      RunNet::reclaimPassthroughInterface(ptInfo, jailXname);
+    // 1.1.82: by jid. jailXname ("<name>_pid<N>") is the kernel's name
+    // of a rootless jail only; a root-path jail is named by its jid, so
+    // `ifconfig vtnet1 -vnet pt_pid4586` failed and the exception cut
+    // the teardown short.
+    reclaimPassthroughAtEnd.reset([ptInfo, jidStr]() {
+      RunNet::reclaimPassthroughInterface(ptInfo, jidStr);
     });
 
     // Configure IP addressing
     if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Dhcp) {
-      RunNet::configureDhcp(ptInfo.iface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureDhcp(ptAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("passthrough mode: DHCP lease acquired on " << ptInfo.iface)
     } else if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Static) {
-      RunNet::configureStaticIp(ptInfo.iface, optionNet->staticIp, optionNet->gateway, jid, execInJail);
+      RunNet::configureStaticIp(ptAddrIface, optionNet->staticIp, optionNet->gateway, jid, execInJail);
       FsBeneath::copyIn("/etc/resolv.conf", jailPath, "/etc/resolv.conf", 0644);   // 1.1.76
       LOG("passthrough mode: static IP " << optionNet->staticIp)
     } else if (optionNet->ipMode != Spec::NetOptDetails::IpMode::None) {
-      RunNet::configureDhcp(ptInfo.iface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureDhcp(ptAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("passthrough mode: DHCP (auto) on " << ptInfo.iface)
     }
 
     // IPv6 configuration
     if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Slaac) {
-      RunNet::configureSlaac(ptInfo.iface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureSlaac(ptAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("passthrough mode: IPv6 SLAAC on " << ptInfo.iface)
     } else if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Static) {
-      RunNet::configureStaticIp6(ptInfo.iface, optionNet->staticIp6, jid, execInJail);
+      RunNet::configureStaticIp6(ptAddrIface, optionNet->staticIp6, jid, execInJail);
       LOG("passthrough mode: static IPv6 " << optionNet->staticIp6)
     }
 
@@ -2028,6 +2076,11 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     // Netgraph mode: ng_bridge + eiface, alternative to if_bridge
     //
     LOG("netgraph mode: using interface " << optionNet->netgraphIface)
+    // 1.1.82: said up front. It used to get as far as "ngctl: can't
+    // create node: Operation not permitted".
+    if (::geteuid() != 0)
+      ERR("netgraph mode needs root: crated has no verb that builds netgraph nodes "
+          "— run as root, or use mode: bridge")
     RunNet::ensureNetgraphModules();
 
     auto ngInfo = RunNet::createNetgraphInterface(jid, jidStr, optionNet->netgraphIface, jailXname, execInJail);
@@ -2040,37 +2093,39 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
 
     // Static MAC
     if (optionNet->staticMac) {
-      auto [macA, macB] = RunNet::generateStaticMac(nameComponent, ngInfo.ngIface);
+      auto [macA, macB] = RunNet::generateStaticMac(nameComponent, RunPure::staticMacKey("netgraph", -1));   // 1.1.82
       execInJail({CRATE_PATH_IFCONFIG, ngInfo.ngIface, "ether", macB},
         "set static MAC on netgraph eiface");
       LOG("netgraph mode: static MAC " << macB)
     }
 
     // VLAN
+    std::string ngAddrIface = ngInfo.ngIface;   // 1.1.82: the VLAN interface when there is one
     if (optionNet->vlanId >= 0) {
-      RunNet::createVlanInJail(jid, ngInfo.ngIface, optionNet->vlanId, execInJail);
-      LOG("netgraph mode: VLAN " << optionNet->vlanId)
+      ngAddrIface = RunNet::createVlanInJail(jid, ngInfo.ngIface, optionNet->vlanId, execInJail);
+      jailSideIface = ngAddrIface;
+      LOG("netgraph mode: VLAN " << optionNet->vlanId << " (" << ngAddrIface << ")")
     }
 
     // Configure IP addressing
     if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Dhcp) {
-      RunNet::configureDhcp(ngInfo.ngIface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureDhcp(ngAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("netgraph mode: DHCP lease acquired on " << ngInfo.ngIface)
     } else if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Static) {
-      RunNet::configureStaticIp(ngInfo.ngIface, optionNet->staticIp, optionNet->gateway, jid, execInJail);
+      RunNet::configureStaticIp(ngAddrIface, optionNet->staticIp, optionNet->gateway, jid, execInJail);
       FsBeneath::copyIn("/etc/resolv.conf", jailPath, "/etc/resolv.conf", 0644);   // 1.1.76
       LOG("netgraph mode: static IP " << optionNet->staticIp)
     } else if (optionNet->ipMode != Spec::NetOptDetails::IpMode::None) {
-      RunNet::configureDhcp(ngInfo.ngIface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureDhcp(ngAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("netgraph mode: DHCP (auto) on " << ngInfo.ngIface)
     }
 
     // IPv6 configuration
     if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Slaac) {
-      RunNet::configureSlaac(ngInfo.ngIface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureSlaac(ngAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("netgraph mode: IPv6 SLAAC on " << ngInfo.ngIface)
     } else if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Static) {
-      RunNet::configureStaticIp6(ngInfo.ngIface, optionNet->staticIp6, jid, execInJail);
+      RunNet::configureStaticIp6(ngAddrIface, optionNet->staticIp6, jid, execInJail);
       LOG("netgraph mode: static IPv6 " << optionNet->staticIp6)
     }
 
@@ -2235,12 +2290,12 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         auto bi = RunNet::createBridgeEpair(jid, jidStr, ex.bridgeIface, execInJail);
         extraIface = bi.ifaceB;
         if (ex.staticMac) {
-          auto [macA, macB] = RunNet::generateStaticMac(nameComponent, bi.ifaceA);
+          auto [macA, macB] = RunNet::generateStaticMac(nameComponent, RunPure::staticMacKey("bridge", (int)i));   // 1.1.82
           RunNet::setMacAddress(bi.ifaceA, macA);
           execInJail({CRATE_PATH_IFCONFIG, bi.ifaceB, "ether", macB}, "set static MAC on extra bridge epair");
         }
-        if (ex.vlanId >= 0)
-          RunNet::createVlanInJail(jid, bi.ifaceB, ex.vlanId, execInJail);
+        if (ex.vlanId >= 0)   // 1.1.82: addressed below
+          extraIface = RunNet::createVlanInJail(jid, bi.ifaceB, ex.vlanId, execInJail);
         destroyExtraInterfaces.emplace_back([bi]() { RunNet::destroyBridgeEpair(bi); });
         LOG("extra[" << i << "]: bridge " << ex.bridgeIface << " via " << bi.ifaceB)
 
@@ -2251,22 +2306,24 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           auto [macA, macB] = RunNet::generateStaticMac(nameComponent, pi.iface);
           execInJail({CRATE_PATH_IFCONFIG, pi.iface, "ether", macB}, "set static MAC on extra passthrough");
         }
-        if (ex.vlanId >= 0)
-          RunNet::createVlanInJail(jid, pi.iface, ex.vlanId, execInJail);
-        destroyExtraInterfaces.emplace_back([pi, jailXname]() { RunNet::reclaimPassthroughInterface(pi, jailXname); });
+        if (ex.vlanId >= 0)   // 1.1.82: addressed below
+          extraIface = RunNet::createVlanInJail(jid, pi.iface, ex.vlanId, execInJail);
+        destroyExtraInterfaces.emplace_back([pi, jidStr]() { RunNet::reclaimPassthroughInterface(pi, jidStr); });   // 1.1.82: by jid
         LOG("extra[" << i << "]: passthrough " << pi.iface)
 
       } else if (ex.mode == Spec::NetOptDetails::Mode::Netgraph) {
+        if (::geteuid() != 0)   // 1.1.82
+          ERR("extra[" << i << "]: netgraph mode needs root — run as root, or use mode: bridge")
         RunNet::ensureNetgraphModules();
         auto ni = RunNet::createNetgraphInterface(jid, jidStr, ex.netgraphIface, jailXname, execInJail);
         extraIface = ni.ngIface;
         destroyExtraInterfaces.emplace_back([ni]() { RunNet::destroyNetgraphInterface(ni); });   // 1.1.74: at once
         if (ex.staticMac) {
-          auto [macA, macB] = RunNet::generateStaticMac(nameComponent, ni.ngIface);
+          auto [macA, macB] = RunNet::generateStaticMac(nameComponent, RunPure::staticMacKey("netgraph", (int)i));   // 1.1.82
           execInJail({CRATE_PATH_IFCONFIG, ni.ngIface, "ether", macB}, "set static MAC on extra netgraph");
         }
-        if (ex.vlanId >= 0)
-          RunNet::createVlanInJail(jid, ni.ngIface, ex.vlanId, execInJail);
+        if (ex.vlanId >= 0)   // 1.1.82: addressed below
+          extraIface = RunNet::createVlanInJail(jid, ni.ngIface, ex.vlanId, execInJail);
         LOG("extra[" << i << "]: netgraph via " << ni.ngIface)
       }
 

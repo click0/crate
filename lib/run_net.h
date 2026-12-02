@@ -88,6 +88,7 @@ struct NetgraphInfo {
   std::string ngIface;    // eiface name inside jail, e.g. "ngeth0"
   std::string physIface;  // physical interface, e.g. "em0"
   std::string bridgeNode; // ng_bridge node name for cleanup
+  int jid = -1;           // 1.1.82: the jail the eiface was moved into
 };
 
 // Bridge mode: create epair, add to existing bridge, move b-side into jail
@@ -97,6 +98,18 @@ BridgeInfo createBridgeEpair(int jid, const std::string &jidStr,
 
 // Bridge mode: remove epair from bridge and destroy it
 void destroyBridgeEpair(const BridgeInfo &info);
+
+// 1.1.82: remove a bridge crate created (BridgePure::isAutoCreated) once
+// nothing but ownMember ("" for none) is on it. The jail that created
+// the bridge used to destroy it at its own exit, under every other jail
+// on it.
+void destroyAutoBridgeIfUnused(const std::string &bridgeIface, const std::string &ownMember);
+// 1.1.82: the pool's gateway address on a bridge crate created — without
+// it the jails of `mode: auto` have a default route to nowhere. On a
+// bridge crate did not create, and under rootless, only says what is
+// missing.
+void ensureAutoBridgeGateway(const std::string &bridgeIface, const std::string &gateway,
+                             unsigned prefixLen);
 
 // Passthrough mode: pass a physical interface directly into jail
 PassthroughInfo passthroughInterface(int jid, const std::string &jidStr,
@@ -150,8 +163,10 @@ std::pair<std::string,std::string> generateStaticMac(
 // Set MAC address on an interface
 void setMacAddress(const std::string &iface, const std::string &mac);
 
-// Create a VLAN interface inside the jail on top of a parent interface
-void createVlanInJail(int jid, const std::string &parentIface, int vlanId,
+// Create a VLAN interface inside the jail on top of a parent interface.
+// 1.1.82: returns its name (RunPure::vlanIfaceName) — the interface the
+// jail's addresses belong on.
+std::string createVlanInJail(int jid, const std::string &parentIface, int vlanId,
     const std::function<void(const std::vector<std::string>&, const std::string&)> &execInJail);
 
 }

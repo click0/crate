@@ -6,6 +6,63 @@
 
 namespace BridgePure {
 
+const char *const kAutoBridgeDescription = "crate-auto-bridge";
+
+bool isClonerName(const std::string &name) {
+  static const std::string kPrefix = "bridge";
+  if (name.size() <= kPrefix.size() || name.compare(0, kPrefix.size(), kPrefix) != 0) return false;
+  for (size_t i = kPrefix.size(); i < name.size(); i++)
+    if (name[i] < '0' || name[i] > '9') return false;
+  return true;
+}
+
+std::vector<std::string> createArgv(const std::string &name) {
+  if (isClonerName(name)) return {name, "create"};
+  return {"bridge", "create", "name", name};
+}
+
+std::string createCommandArgs(const std::string &name) {
+  std::string s;
+  for (const auto &a : createArgv(name)) s += (s.empty() ? "" : " ") + a;
+  return s;
+}
+
+namespace {
+// the lines of `ifconfig` output, each as its words
+std::vector<std::vector<std::string>> wordsOfLines(const std::string &s) {
+  std::vector<std::vector<std::string>> out;
+  std::istringstream is(s);
+  std::string line;
+  while (std::getline(is, line)) {
+    std::istringstream ls(line);
+    std::vector<std::string> w;
+    std::string x;
+    while (ls >> x) w.push_back(x);
+    out.push_back(w);
+  }
+  return out;
+}
+}
+
+std::vector<std::string> members(const std::string &ifconfigOutput) {
+  std::vector<std::string> m;
+  for (const auto &w : wordsOfLines(ifconfigOutput))
+    if (w.size() >= 2 && w[0] == "member:") m.push_back(w[1]);
+  return m;
+}
+
+bool isAutoCreated(const std::string &ifconfigOutput) {
+  for (const auto &w : wordsOfLines(ifconfigOutput))
+    if (w.size() == 2 && w[0] == "description:" && w[1] == kAutoBridgeDescription) return true;
+  return false;
+}
+
+bool hasInet4(const std::string &ifconfigOutput, const std::string &addr) {
+  for (const auto &w : wordsOfLines(ifconfigOutput))
+    if (w.size() >= 2 && w[0] == "inet" && w[1] == addr) return true;
+  return false;
+}
+
 Action chooseAction(const Inputs &in) {
   if (in.exists) return Action::NoOp;
   return in.autoCreate ? Action::Create : Action::Error;

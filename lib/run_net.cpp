@@ -3,6 +3,8 @@
 
 #include "run_net.h"
 #include "run_pure.h"
+#include "jail_query.h"   // 1.1.82
+#include "bridge_pure.h"   // 1.1.82
 #include "spec.h"
 #include "net.h"
 #include "ctx.h"
@@ -17,6 +19,7 @@
 #include "fs_beneath.h"   // 1.1.76
 
 #include <rang.hpp>
+#include <unistd.h>   // 1.1.82: usleep
 
 #include <iostream>
 #include <sstream>
@@ -608,7 +611,17 @@ void reclaimPassthroughInterface(const PassthroughInfo &info,
   // through the reclaim_iface_from_vnet privops verb when the
   // socket is detected so rootless `crate(1)` doesn't need
   // CAP_NET_ADMIN. MUST be called before jail destruction.
-  moveFromVnetPrivopsOrLocal(info.iface, jailName);
+  // 1.1.82: jailName is the jail's jid here (see run.cpp). When the
+  // interface is on the host already — `crate stop` removed the jail and
+  // the kernel returned the NIC — there is nothing to reclaim; a failure
+  // is a warning, not an exception in the middle of the teardown.
+  if (Util::interfaceExists(info.iface)) return;
+  try {
+    moveFromVnetPrivopsOrLocal(info.iface, jailName);
+  } catch (const std::exception &e) {
+    WARN("passthrough: " << e.what() << " — " << info.iface
+         << " returns to the host when the jail's vnet is gone")
+  }
 }
 
 //
@@ -630,6 +643,7 @@ NetgraphInfo createNetgraphInterface(int jid, const std::string &jidStr,
     const std::function<void(const std::vector<std::string>&, const std::string&)> &execInJail) {
   NetgraphInfo info;
   info.physIface = physIface;
+  info.jid = jid;
   // 1.1.74: "crate_br_<jid>_<n>". "crate_br_<jail name>" was cut to
   // NG_NODESIZ by strlcpy (so the later "<name>:" paths missed it), could
   // hold a '.', which a netgraph name may not, and was the same for a
@@ -647,11 +661,19 @@ NetgraphInfo createNetgraphInterface(int jid, const std::string &jidStr,
   // vnet — and the ng_bridge already on the NIC's `lower` hook stayed
   // there (its teardown is armed only after this returns): the NIC's
   // inbound traffic went into it until `ngctl shutdown` or a reboot.
-  bool bridgeMade = false;
+  bool bridgeMade = false, eifaceMade = false, nicSet = false;
   auto fail = [&](const std::string &what) {
+    // 1.1.82: the eiface first, through the bridge's hook — an ng_eiface
+    // outlives the bridge it hangs on (one ngeth<N> stayed per failure)
+    if (eifaceMade)
+      NetgraphOps::shutdown(RunPure::netgraphEifacePath(info.bridgeNode));
     if (bridgeMade) {
       if (!NetgraphOps::shutdown(STR(info.bridgeNode << ":")))
         NetgraphOps::shutdown(STR(physIface << ":lower"));
+    }
+    if (nicSet) {
+      NetgraphOps::msg(STR(physIface << ":"), "setautosrc 1");
+      NetgraphOps::msg(STR(physIface << ":"), "setpromisc 0");
     }
     ERR2("run_net", "netgraph: " << what << " (" << physIface << ")")
   };
@@ -669,12 +691,27 @@ NetgraphInfo createNetgraphInterface(int jid, const std::string &jidStr,
   if (!NetgraphOps::connect(STR(physIface << ":"), STR(info.bridgeNode << ":"), "upper", "link1"))
     fail("cannot connect the interface's upper hook to " + info.bridgeNode);
 
+  // 1.1.82: the NIC takes frames for the eiface's MAC and stops
+  // rewriting the source of what it sends. Without these two the jail
+  // got a DHCP lease (broadcast) and then nothing: its frames left with
+  // the NIC's own MAC and the answers went to the host.
+  nicSet = true;
+  if (!NetgraphOps::msg(STR(physIface << ":"), "setpromisc 1") ||
+      !NetgraphOps::msg(STR(physIface << ":"), "setautosrc 0"))
+    fail("cannot set the interface promiscuous / autosrc off");
+
   // Create an eiface for the jail
   if (!NetgraphOps::mkpeer(STR(info.bridgeNode << ":"), "eiface", "link2", "ether"))
     fail("cannot create the eiface");
+  eifaceMade = true;
 
   // Get the eiface name ("  Name: ngeth0  Type: eiface  ...")
-  info.ngIface = RunPure::ngctlShowName(NetgraphOps::show(STR(info.bridgeNode << ":link2")));
+  // 1.1.82: asked of the eiface (getifname); the node's name is the
+  // fallback — it is <unnamed> when another node already has that name
+  info.ngIface = RunPure::ngctlIfName(
+      NetgraphOps::msgReply(RunPure::netgraphEifacePath(info.bridgeNode), "getifname"));
+  if (info.ngIface.empty())
+    info.ngIface = RunPure::ngctlShowName(NetgraphOps::show(RunPure::netgraphEifacePath(info.bridgeNode)));
   if (info.ngIface.empty())
     fail("cannot read the eiface's name");
 
@@ -689,8 +726,24 @@ NetgraphInfo createNetgraphInterface(int jid, const std::string &jidStr,
 }
 
 void destroyNetgraphInterface(const NetgraphInfo &info) {
-  // Shutdown the bridge node — this cleans up all connected peers
+  // 1.1.82: the eiface, then the bridge. Shutting the bridge down does
+  // not remove its peers: the ng_eiface node (and its ngeth<N>
+  // interface, back on the host once the jail is gone) stayed after
+  // every run.
+  // 1.1.82: not while the jail's vnet is being torn down. This runs
+  // before `crate run` removes the jail, but `crate stop` removes it
+  // first: the eiface is then on its way back to the host, and shut down
+  // in that window it leaves an "ether" node named ngeth<N> without an
+  // interface until the next boot. So when the jail is gone, wait for
+  // the interface to arrive.
+  if (info.jid > 0 && !info.ngIface.empty() && !JailQuery::getJailByJid(info.jid)) {
+    for (int i = 0; i < 50 && !Util::interfaceExists(info.ngIface); i++)
+      ::usleep(100000);
+  }
+  NetgraphOps::shutdown(RunPure::netgraphEifacePath(info.bridgeNode));
   NetgraphOps::shutdown(STR(info.bridgeNode << ":"));
+  NetgraphOps::msg(STR(info.physIface << ":"), "setautosrc 1");
+  NetgraphOps::msg(STR(info.physIface << ":"), "setpromisc 0");
 }
 
 BridgeInfo createBridgeEpair(int jid, const std::string &jidStr,
@@ -724,9 +777,42 @@ BridgeInfo createBridgeEpair(int jid, const std::string &jidStr,
 }
 
 void destroyBridgeEpair(const BridgeInfo &info) {
-  // remove from bridge first, then destroy
-  bridgeDelMemberPrivopsOrLocal(info.bridgeIface, info.ifaceA);
+  // remove from bridge first, then destroy.
+  // 1.1.82: the epair goes whatever the bridge says — with the bridge
+  // already gone the `deletem` threw and the epair pair stayed.
+  try {
+    bridgeDelMemberPrivopsOrLocal(info.bridgeIface, info.ifaceA);
+  } catch (const std::exception &e) {
+    WARN("bridge " << info.bridgeIface << ": " << e.what())
+  }
   teardownIface(info.ifaceA);
+}
+
+void destroyAutoBridgeIfUnused(const std::string &bridgeIface, const std::string &ownMember) {
+  if (!Util::interfaceExists(bridgeIface)) return;
+  const auto out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, bridgeIface}, "query the bridge");
+  if (!BridgePure::isAutoCreated(out)) return;   // the operator's
+  for (const auto &m : BridgePure::members(out))
+    if (m != ownMember) return;                  // another jail is on it
+  // Under rootless the bridge is host state no tenant may remove
+  // (teardown_iface takes epair halves only): it stays for the next run.
+  if (!PrivOpsClient::detectSocketPath().empty()) return;
+  IfconfigOps::destroyInterface(bridgeIface);
+}
+
+void ensureAutoBridgeGateway(const std::string &bridgeIface, const std::string &gateway,
+                             unsigned prefixLen) {
+  const auto out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, bridgeIface}, "query the bridge");
+  if (BridgePure::hasInet4(out, gateway)) return;
+  const bool ours = BridgePure::isAutoCreated(out);
+  if (ours && PrivOpsClient::detectSocketPath().empty()) {
+    IfconfigOps::setInetAddr(bridgeIface, gateway, (int)prefixLen);
+    return;
+  }
+  WARN("bridge " << bridgeIface << " does not carry the pool's gateway " << gateway
+       << ": the jail's default route leads nowhere unless another host on that segment is "
+       << gateway << ". As root: ifconfig " << bridgeIface << " inet " << gateway << "/" << prefixLen
+       << (ours ? "" : " alias"))
 }
 
 //
@@ -739,13 +825,31 @@ void configureDhcp(const std::string &jailSideIface,
   // Write SYNCDHCP config to jail's rc.conf (1.1.76: FsBeneath — no
   // symlink in the tree is followed)
   FsBeneath::appendFile(jailPath, "/etc/rc.conf",
-    STR("ifconfig_" << jailSideIface << "=\"SYNCDHCP\"" << std::endl));
+    STR("ifconfig_" << RunPure::rcConfIfaceName(jailSideIface) << "=\"SYNCDHCP\"" << std::endl));
 
   // Bring interface up
   execInJail({CRATE_PATH_IFCONFIG, jailSideIface, "up"}, "bring up jail interface for DHCP");
 
-  // Run dhclient with timeout (SYNCDHCP semantics: wait for lease)
-  execInJail({CRATE_PATH_DHCLIENT, "-T", "10", jailSideIface}, "acquire DHCP lease");
+  // 1.1.82: dhclient-script hands resolv.conf to resolvconf(8), a
+  // script with a tree of helpers that a crate's base does not keep.
+  // Without it the script writes /etc/resolv.conf itself.
+  if (!FsBeneath::exists(jailPath, "/sbin/resolvconf"))
+    FsBeneath::appendFile(jailPath, "/etc/dhclient-enter-hooks",
+      "resolvconf_enable=\"NO\"   # crate: no resolvconf(8) in this jail\n");
+
+  // 1.1.82: `dhclient <iface>`. It was `dhclient -T 10 <iface>`:
+  // FreeBSD's dhclient has no -T ("illegal option -- T"), so `ip: dhcp`
+  // never got as far as a DHCPDISCOVER. dhclient stays in the foreground
+  // until it has a lease or its timeout (60 s) passes, and exits 0 in
+  // both cases — so the address is checked.
+  execInJail({CRATE_PATH_DHCLIENT, jailSideIface}, "acquire DHCP lease");
+  try {
+    execInJail({CRATE_PATH_SH, "-c", RunPure::ifaceHasInet4Script(), "sh", jailSideIface},
+               "check the DHCP lease");
+  } catch (const std::exception &) {
+    ERR2("run_net", "no DHCP lease on " << jailSideIface
+         << ": dhclient gave up after its timeout — is there a DHCP server on that segment?")
+  }
 }
 
 void configureStaticIp(const std::string &jailSideIface,
@@ -788,7 +892,7 @@ void configureSlaac(const std::string &jailSideIface,
     const std::function<void(const std::vector<std::string>&, const std::string&)> &execInJail) {
   // Write SLAAC config to jail's rc.conf (1.1.76: FsBeneath)
   FsBeneath::appendFile(jailPath, "/etc/rc.conf",
-    STR("ifconfig_" << jailSideIface << "_ipv6=\"inet6 -ifdisabled accept_rtadv\"" << std::endl));
+    STR("ifconfig_" << RunPure::rcConfIfaceName(jailSideIface) << "_ipv6=\"inet6 -ifdisabled accept_rtadv\"" << std::endl));
 
   // Enable IPv6 and accept router advertisements on the interface
   execInJail({CRATE_PATH_IFCONFIG, jailSideIface, "inet6", "-ifdisabled", "accept_rtadv"},
@@ -904,16 +1008,20 @@ void ipfwExec(const std::vector<std::string> &args, const std::string &what) {
 // VLAN interface creation inside jail
 //
 
-void createVlanInJail(int jid, const std::string &parentIface, int vlanId,
+std::string createVlanInJail(int jid, const std::string &parentIface, int vlanId,
     const std::function<void(const std::vector<std::string>&, const std::string&)> &execInJail) {
   Util::ensureKernelModuleIsLoaded("if_vlan");
-  auto vlanIface = STR("vlan" << vlanId);
-  execInJail({CRATE_PATH_IFCONFIG, vlanIface, "create"},
-    CSTR("create VLAN interface " << vlanIface));
-  execInJail({CRATE_PATH_IFCONFIG, vlanIface, "vlan", std::to_string(vlanId), "vlandev", parentIface},
-    CSTR("configure VLAN " << vlanId << " on " << parentIface));
+  // 1.1.82: "<parent>.<id>", not "vlan<id>" — a jail's main and extra
+  // interfaces may carry the same VLAN id. The parent is brought up
+  // here: with the address on the VLAN nothing else does it.
+  auto vlanIface = RunPure::vlanIfaceName(parentIface, vlanId);
+  execInJail({CRATE_PATH_IFCONFIG, parentIface, "up"},
+    CSTR("bring up " << parentIface));
+  execInJail({CRATE_PATH_IFCONFIG, vlanIface, "create", "vlan", std::to_string(vlanId), "vlandev", parentIface},
+    CSTR("create VLAN " << vlanId << " on " << parentIface));
   execInJail({CRATE_PATH_IFCONFIG, vlanIface, "up"},
     CSTR("bring up " << vlanIface));
+  return vlanIface;
 }
 
 }

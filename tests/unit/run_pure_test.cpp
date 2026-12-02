@@ -398,6 +398,61 @@ ATF_TEST_CASE_BODY(jls_field)
 	ATF_REQUIRE_EQ(jlsField("garbage without equals", "jid"), "");
 }
 
+// 1.1.82: what the first run of bridge/netgraph modes on FreeBSD needed
+ATF_TEST_CASE_WITHOUT_HEAD(net_mode_names);
+ATF_TEST_CASE_BODY(net_mode_names)
+{
+	// the eiface is the peer on the bridge's link2 hook; a path that ends
+	// in a hook has no ':' after it ("ngctl: send msg: Invalid argument")
+	ATF_REQUIRE_EQ(RunPure::netgraphEifacePath("crate_br_5_0"), std::string("crate_br_5_0:link2"));
+	ATF_REQUIRE(RunPure::netgraphEifacePath("crate_br_5_0").back() != ':');
+	// the real `ngctl show` of that path on 14.5
+	ATF_REQUIRE_EQ(RunPure::ngctlShowName(
+		"  Name: ngeth0          Type: eiface          ID: 00000010   Num hooks: 1\n"
+		"  Local hook      Peer name       Peer type    Peer ID         Peer hook      \n"
+		"  ----------      ---------       ---------    -------         ---------      \n"
+		"  ether           tbr             bridge       0000000c        link2          \n"), std::string("ngeth0"));
+
+	// the interface's name is asked of the eiface: the reply to getifname
+	ATF_REQUIRE_EQ(RunPure::ngctlIfName(
+		"Rec'd response \"getifname\" (1) from \"[51]:\":\nArgs:\t\"ngeth0\"\n"), std::string("ngeth0"));
+	ATF_REQUIRE_EQ(RunPure::ngctlIfName("Args:\t\"ngeth12\""), std::string("ngeth12"));
+	ATF_REQUIRE_EQ(RunPure::ngctlIfName(""), std::string());
+	ATF_REQUIRE_EQ(RunPure::ngctlIfName("ngctl: send msg: No such file or directory"), std::string());
+	ATF_REQUIRE_EQ(RunPure::ngctlIfName("Args:\t\"ng;rm -rf\""), std::string());
+	ATF_REQUIRE_EQ(RunPure::ngctlIfName("Args:\t\"\""), std::string());
+	ATF_REQUIRE_EQ(RunPure::ngctlIfName("Args:\t\"ngeth0"), std::string());
+	// the node of an eiface whose name was taken is <unnamed>: no name there
+	ATF_REQUIRE_EQ(RunPure::ngctlShowName(
+		"  Name: <unnamed>       Type: eiface          ID: 00000051   Num hooks: 1\n"), std::string());
+
+	// static-mac: the key does not hold the epair's number
+	ATF_REQUIRE_EQ(RunPure::staticMacKey("bridge", -1), std::string("epair0a"));
+	ATF_REQUIRE_EQ(RunPure::staticMacKey("netgraph", -1), std::string("ngeth0"));
+	ATF_REQUIRE_EQ(RunPure::staticMacKey("bridge", 0), std::string("extra0"));
+	ATF_REQUIRE(RunPure::staticMacKey("bridge", 0) != RunPure::staticMacKey("bridge", 1));
+	ATF_REQUIRE(RunPure::staticMacKey("bridge", 0) != RunPure::staticMacKey("bridge", -1));
+
+	// the VLAN interface: per parent, so two interfaces may carry one id
+	ATF_REQUIRE_EQ(RunPure::vlanIfaceName("epair0b", 10), std::string("epair0b.10"));
+	ATF_REQUIRE(RunPure::vlanIfaceName("epair0b", 10) != RunPure::vlanIfaceName("epair1b", 10));
+	ATF_REQUIRE_EQ(RunPure::vlanIfaceName("ngeth3", 4094), std::string("ngeth3.4094"));
+	ATF_REQUIRE_EQ(RunPure::vlanIfaceName("epair1000b", 4094).size(), (size_t)15);   // IFNAMSIZ - 1
+	ATF_REQUIRE_EQ(RunPure::vlanIfaceName("epair10000b", 4094), std::string("vlan4094"));
+
+	// rc.conf(5): ifconfig_<name> is a shell variable
+	ATF_REQUIRE_EQ(RunPure::rcConfIfaceName("epair0b"), std::string("epair0b"));
+	ATF_REQUIRE_EQ(RunPure::rcConfIfaceName("epair0b.10"), std::string("epair0b_10"));
+	ATF_REQUIRE_EQ(RunPure::rcConfIfaceName("a-b:c"), std::string("a_b_c"));
+
+	// the DHCP lease check: sh built-ins and ifconfig(8), the interface as "$1"
+	const auto sc = RunPure::ifaceHasInet4Script();
+	ATF_REQUIRE(sc.find("/sbin/ifconfig \"$1\" inet") != std::string::npos);
+	ATF_REQUIRE(sc.find("grep") == std::string::npos);
+	ATF_REQUIRE(sc.find("awk") == std::string::npos);
+	ATF_REQUIRE(sc.find("exit 1") != std::string::npos);
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
 	ATF_ADD_TEST_CASE(tcs, argsToString_empty);
@@ -422,4 +477,5 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, jail_xname_pid);
 	ATF_ADD_TEST_CASE(tcs, choose_container);
 	ATF_ADD_TEST_CASE(tcs, jls_field);
+	ATF_ADD_TEST_CASE(tcs, net_mode_names);
 }

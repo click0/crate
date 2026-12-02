@@ -8,6 +8,9 @@
 #include "err.h"
 #include <rang.hpp>
 
+#include <sys/param.h>
+#include <sys/linker.h>   // 1.1.82: kldfind
+#include <sys/sysctl.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
 #include <netinet/in.h>
@@ -98,6 +101,12 @@ bool useNativeApi() {
 
 bool available() {
   return useNativeApi();
+}
+
+bool present() {
+  size_t len = 0;
+  return ::kldfind("ipfw") != -1 ||
+         ::sysctlbyname("net.inet.ip.fw.enable", nullptr, &len, nullptr, 0) == 0;
 }
 
 // --- Performance logging helper ---

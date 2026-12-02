@@ -3,6 +3,7 @@
 #include "privops_handlers.h"
 
 #include "audit_per_user.h"
+#include "bridge_pure.h"   // 1.1.82
 #include "ifconfig_ops.h"
 #include "ipfw_ops.h"
 #include "jail_query.h"
@@ -13,6 +14,8 @@
 #include "zfs_ops.h"
 
 #include "../lib/audit_per_user_pure.h"
+#include "../lib/config.h"              // 1.1.82: network_pool for create_bridge
+#include "../lib/ip_alloc_pure.h"
 #include "../lib/privops_authz_pure.h"
 #include "../lib/jid_owner_registry.h"
 #include "../lib/iface_owner_registry.h"   // 1.1.43
@@ -819,7 +822,19 @@ DispatchResult handleDeleteIpfwNat(const PrivOpsPure::DeleteIpfwNatReq &r) {
 DispatchResult handleCreateBridge(const PrivOpsPure::CreateBridgeReq &r) {
   try {
     IfconfigOps::createNamedInterface(r.name);
+    IfconfigOps::setDescription(r.name, BridgePure::kAutoBridgeDescription);   // 1.1.82
     IfconfigOps::setUp(r.name);
+    // 1.1.82: the gateway of the daemon's own network_pool, when the
+    // caller's `mode: auto` jail is about to take an address from it. The
+    // caller names no address: a tenant cannot put one of its choosing
+    // on a host interface.
+    if (r.poolGateway) {
+      const auto &pool = ::Config::get().networkPool;
+      IpAllocPure::Network net;
+      if (!pool.empty() && IpAllocPure::parseCidr(pool, net).empty())
+        IfconfigOps::setInetAddr(r.name, IpAllocPure::formatIp(IpAllocPure::gatewayFor(net)),
+                                 (int)net.prefixLen);
+    }
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed", e.what())};
   }

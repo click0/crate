@@ -265,10 +265,39 @@ options:
 
 When the bridge already exists, `auto_create_bridge` is a no-op (so
 multiple containers can share `bridge0` without races). When the
-bridge is missing and the flag is set, crate creates it (`ifconfig
-bridge0 create up`) and destroys it on container teardown only if
-crate created it in this run. Without the flag, a missing bridge
-produces a clear error pointing at the option.
+bridge is missing and the flag is set, crate creates it and marks it
+(`description: crate-auto-bridge`); a bridge with that mark is removed
+when its last member leaves — whichever container that is (before
+1.1.82 the container that created it destroyed it at its own exit,
+under the others). A bridge you created yourself is never removed.
+Under rootless the bridge is created by `crated` and stays. Without the
+flag, a missing bridge produces a clear error pointing at the option.
+
+`mode: auto` is this plus an address: the bridge is `default_bridge`
+from `crate.yml` (or `crate0`), and with a `network_pool` the jail gets
+the next free address of the pool while the bridge crate created gets
+the pool's first address as the jail's gateway. Outbound traffic is
+source-NATed by **pf**, which has to evaluate crate's per-jail anchors
+— three lines in `/etc/pf.conf`, translation before filter:
+
+```
+nat-anchor "crate/*"
+rdr-anchor "crate/*"
+anchor "crate/*"
+```
+
+`crate run` names the lines that are missing. The same `anchor` line is
+what a `firewall:` policy needs in every network mode. With ipfw as the
+backend a bridge/auto jail gets no usable outbound NAT yet (crate says
+so at run time); NAT mode (`options: [net]`) uses ipfw and is not
+affected.
+
+`ip: dhcp` and `ip6: slaac` run `dhclient(8)` and `rtsol(8)` inside the
+jail; `crate create` keeps them and what `dhclient-script` needs
+(1.1.82 — a crate made by an earlier release has to be re-created, or
+list them under `base/keep`). `vlan: <id>` puts the jail's addresses on
+`<interface>.<id>`. `mode: netgraph` and `mode: passthrough` need root,
+and netgraph takes one jail per physical interface.
 
 The interface name is validated against `[A-Za-z0-9_]{1,15}` with a
 required driver prefix and a required unit number — typos like

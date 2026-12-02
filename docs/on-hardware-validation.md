@@ -95,6 +95,13 @@ What cost time the first time:
   user network, and the guest then gets no DHCP lease.
 - The plain VM image has its console on the screen only; the
   `BASIC-CLOUDINIT` one has a serial console and takes the seed above.
+- For the network modes (§4x) give the guest NICs of its own to hand
+  out — bridging or passing through the one SSH comes in on is how to
+  lose the guest. Each `-netdev user` is a separate network with its
+  own DHCP server and router advertisements:
+  `-netdev user,id=n1,ipv4=on,ipv6=on,net=10.0.3.0/24,ipv6-net=fec1::/64
+  -device virtio-net-pci,netdev=n1` (and an `n2` on 10.0.4.0/24). They
+  come up as `vtnet1` and `vtnet2`.
 - Behind a TLS-inspecting proxy `pkg` and `fetch` in the guest do not
   trust the certificate. Point pkg at plain HTTP — the packages are
   signed — with a `/usr/local/etc/pkg/repos/FreeBSD.conf` holding
@@ -1547,7 +1554,8 @@ Not covered by the guest runs (2026-12-01 and -02), still to do on a
 machine with a GPU and sound: the `drm` backend with seatd (the socket
 goes in as `<dir>/.crate-sock-seatd.sock` + a symlink now), `gui/mode:
 gpu`, real PipeWire / PulseAudio clients. `nested` and Wayland under
-rootless ran on 2026-12-02 (§4w).
+rootless ran on 2026-12-02 (§4w). The bridge, auto, netgraph and
+passthrough modes and pf: §4x.
 
 Pass criteria: a crate is created on the newest release; a non-root
 operator runs, lists and stops a GUI crate through crated and nothing
@@ -1601,6 +1609,76 @@ Pass criteria: the host keeps its network through the first networked
 run; a shared socket and a proxied one are both usable in the jail and
 nothing is left on the host; the audit's mounts section lists every
 share and its sockets section tells host sockets from the jail's own.
+
+---
+
+## 4x. 1.1.82 — bridge, auto, netgraph, passthrough; pf
+
+Two NICs the host does not need (`vtnet1`, `vtnet2` below; §0a for a
+guest), a DHCP server and router advertisements on their segments, pf
+loaded. Crates made by 1.1.82 — an older `crate create` did not keep
+dhclient and rtsol.
+
+```sh
+# pf evaluates crate's anchors: three lines, translation first
+printf 'nat-anchor "crate/*"\nrdr-anchor "crate/*"\nanchor "crate/*"\npass all\n' > /etc/pf.conf
+kldload pf; pfctl -f /etc/pf.conf; pfctl -e
+ifconfig bridge1 create; ifconfig bridge1 addm vtnet1 up; ifconfig vtnet1 up
+
+# bridge: DHCP + SLAAC            spec: net: {mode: bridge, bridge: bridge1, ip: dhcp, ip6: slaac}
+crate run -f br2.crate &          # "bound to 10.0.3.x"; was "dhclient: illegal option -- T"
+jexec <jid> ifconfig epair0b      # inet from DHCP, an autoconf inet6
+jexec <jid> netstat -rn | grep default; cat <jail>/etc/resolv.conf; jexec <jid> fetch -qo - http://…
+#   the same through crated: su -l alice -c 'crate run -f br2.crate'
+
+# VLAN on the main and on an extra interface, a bridge crate creates
+#   spec: net: {mode: bridge, bridge: bridge7, auto_create_bridge: true, ip: 10.9.9.5/24, vlan: 10,
+#               extra: [{mode: bridge, bridge: bridge1, ip: 10.0.3.60/24, vlan: 10}]}
+jexec <jid> ifconfig              # epair0b.10 and epair1b.10 carry the addresses; the epairs have none
+tcpdump -e -n -c 3 -i epair0a     # "ethertype 802.1Q (0x8100) … vlan 10" while the jail pings
+ifconfig bridge7 | grep description   # crate-auto-bridge; gone after `crate stop`
+
+# static-mac is the same next to another jail      spec: … static-mac: true
+jexec <jid> ifconfig epair0b | grep ether          # alone
+#   start any other bridge jail first, then this one (it gets epair1b or epair2b): the same MAC
+
+# auto + pool + pf                crate.yml: network_pool: 10.66.0.0/24   (no default_bridge)
+#   spec: net: {mode: auto}, firewall: {default: block, allow_tcp: [80, 443], block-ip: [<a resolver>/32]}
+crate run -f au.crate &           # was "SIOCIFCREATE2 (crate0): Invalid argument"
+ifconfig crate0                   # description: crate-auto-bridge, inet 10.66.0.1, member: epair0a
+pfctl -a crate/<name>_pid<N> -sn  # nat on <ext> inet from 10.66.0.2 to ! 10.66.0.2 -> (<ext>)
+pfctl -a crate/<name>_pid<N> -sr  # block … to <resolver>; pass … port = http; block drop quick from 10.66.0.2 to any
+jexec <jid> fetch -qo - http://<an address>/     # works; ping and tcp 22 do not; the resolver is unreachable
+cp au.crate au2.crate; crate run -f au2.crate &  # a second jail on crate0
+crate stop au                     # the creator goes: crate0 stays, au2 still fetches
+crate stop au2                    # crate0 is gone, `pfctl -s Anchors` lists no crate/<name>
+#   with only `anchor "crate/*"` in pf.conf: "Missing in /etc/pf.conf … nat-anchor … rdr-anchor"
+#   rootless: crate0 is created by crated with the gateway and stays after the run
+
+# NAT mode with a policy          spec: options: [net], firewall: {default: block, allow_tcp: [80]}
+crate run -f natfw.crate &        # ipfw nat for the address, the pf anchor for the policy; both gone at stop
+
+# netgraph                        spec: net: {mode: netgraph, interface: vtnet1, ip: dhcp, ip6: slaac, static-mac: true}
+ifconfig bridge1 deletem vtnet1   # the NIC is not a member of an if_bridge at the same time
+crate run -f ng.crate &           # was "ngctl: send msg: Invalid argument … cannot read the eiface's name"
+jexec <jid> fetch -qo - http://…  # unicast works: vtnet1 is promiscuous with autosrc off
+ngctl msg vtnet1: getpromisc      # 1 while it runs, 0 after; getautosrc 0 / 1
+crate stop ng; ngctl list         # no crate_br_*, no ngeth* of type eiface; run it three times over
+#   as an unprivileged user: "netgraph mode needs root …"
+
+# passthrough                     spec: net: {mode: passthrough, interface: vtnet2, ip: 10.0.4.50/24, gateway: 10.0.4.2}
+crate run -f pt.crate &           # vtnet2 leaves `ifconfig -l` on the host
+crate stop pt; ifconfig -l        # it is back; the run's log has no "EXCEPTION … reclaim"
+#   as an unprivileged user: 403 "interface is not an epair half"
+```
+
+Pass criteria: every mode gets its address by the means its spec names
+and reaches a host beyond the gateway; a frame of a `vlan:` jail is
+tagged; the policy passes what it allows and nothing else; stopping
+jails in any order leaves no epair, no netgraph node of crate's, no
+anchor, and no bridge that crate created; the host's own NICs are as
+they were. With ipfw as the backend of a bridge/auto jail expect the
+warning that outbound NAT is incomplete, and no connectivity (TODO §3).
 
 ---
 

@@ -316,6 +316,12 @@ static void removeRedundantJailParts(const std::string &jailPath, const Spec &sp
     keepFile("/usr/sbin/service");    // ??? needed for "net"-enabled crates to start the service ???
     keepFile("/sbin/kldstat");        // ??? needed for "net"-enabled crates to start the service ???
     keepFile("/sbin/kldload");        // ??? needed for "net"-enabled crates to start the service ???
+    // 1.1.82: `ip: dhcp` and `ip6: slaac` run dhclient(8) and rtsol(8)
+    // in the jail; neither was kept, so every such crate stopped at
+    // "command failed with status 127" unless its spec listed them.
+    if (auto optNet = spec.optionNet())
+      for (const auto &file : optNet->addressingBaseFiles())
+        keepFile(file);
   }
   keepFile("/bin/sleep");           // needed for /etc/rc.shutdown
   keepFile("/bin/date");            // needed for /etc/rc.shutdown

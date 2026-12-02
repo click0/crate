@@ -70,6 +70,10 @@ bool jailXnameHasPid(const std::string &jailName, long pid) {
   return jailName.compare(jailName.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+std::string ifaceHasInet4Script() {
+  return "case \"$(/sbin/ifconfig \"$1\" inet 2>/dev/null)\" in *'inet '*) exit 0;; esac; exit 1";
+}
+
 std::string jlsField(const std::string &line, const std::string &key) {
   size_t i = 0;
   const size_t n = line.size();
@@ -121,6 +125,42 @@ bool jailXnamePid(const std::string &jailName, long &pidOut) {
 
 std::string netgraphBridgeNodeName(int jid, unsigned seq) {
   return "crate_br_" + std::to_string(jid < 0 ? 0 : jid) + "_" + std::to_string(seq);
+}
+
+std::string staticMacKey(const std::string &mode, int extraIndex) {
+  if (extraIndex >= 0) return "extra" + std::to_string(extraIndex);
+  return mode == "netgraph" ? "ngeth0" : "epair0a";
+}
+
+std::string vlanIfaceName(const std::string &parentIface, int vlanId) {
+  const std::string dotted = parentIface + "." + std::to_string(vlanId);
+  // IFNAMSIZ is 16 with the NUL
+  return dotted.size() <= 15 ? dotted : "vlan" + std::to_string(vlanId);
+}
+
+std::string rcConfIfaceName(const std::string &iface) {
+  std::string s = iface;
+  for (char &c : s)
+    if (!std::isalnum((unsigned char)c)) c = '_';
+  return s;
+}
+
+std::string ngctlIfName(const std::string &reply) {
+  const auto a = reply.find("Args:");
+  if (a == std::string::npos) return "";
+  const auto b = reply.find('"', a);
+  if (b == std::string::npos) return "";
+  const auto e = reply.find('"', b + 1);
+  if (e == std::string::npos) return "";
+  const std::string name = reply.substr(b + 1, e - b - 1);
+  if (name.empty() || name.size() > 15) return "";
+  for (char c : name)
+    if (!std::isalnum((unsigned char)c) && c != '_' && c != '-') return "";
+  return name;
+}
+
+std::string netgraphEifacePath(const std::string &bridgeNode) {
+  return bridgeNode + ":link2";
 }
 
 std::string ngctlShowName(const std::string &out) {

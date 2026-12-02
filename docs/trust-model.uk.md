@@ -198,6 +198,9 @@ epair-половинка належить тому, чий `create_epair` її �
 >    `delete_ipfw_nat` і `remove_ipfw_rule` працюють з усім ipfw-набором
 >    хоста (будь-який номер правила, будь-який NAT-інстанс).
 >    `create_epair` і `create_bridge` додають інтерфейси хоста.
+>    (`create_bridge` приймає ім'я виду `bridge<N>` або, з 1.1.82,
+>    `crate<N>`; з `pool_gateway` демон ставить на новий міст адресу
+>    шлюзу власного `network_pool` — у запиті адреси немає.)
 >
 > Гейти 1.1.12 → 1.1.71 закривають на libnv-шляху крос-тенантний доступ
 > до ZFS-датасетів, RCTL-umbrella, а також до jid-, name-, path-scoped,

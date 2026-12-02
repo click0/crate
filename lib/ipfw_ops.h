@@ -10,6 +10,8 @@
 namespace IpfwOps {
 
 bool available();
+// 1.1.82: ipfw is in this kernel (module loaded or compiled in).
+bool present();
 
 // Runtime detection: returns true if the native IP_FW3 setsockopt API
 // is functional on this system.  Result is probed once and cached.

@@ -201,7 +201,10 @@ remain uid-blind; the gate runs ahead of them.
 > 3. **The host-global verbs.** `add_ipfw_rule`, `configure_ipfw_nat`,
 >    `delete_ipfw_nat` and `remove_ipfw_rule` act on the host's whole ipfw
 >    ruleset (any rule number, any NAT instance). `create_epair` and
->    `create_bridge` add host interfaces.
+>    `create_bridge` add host interfaces. (`create_bridge` takes a name
+>    of the form `bridge<N>` or, since 1.1.82, `crate<N>`; with
+>    `pool_gateway` the daemon gives the new bridge the gateway address
+>    of its own `network_pool` — the request carries no address.)
 >
 > The 1.1.12 → 1.1.71 gates close cross-tenant ZFS-dataset, RCTL
 > umbrella, jid-, name-, path-scoped, create-jail-path, mount-source and

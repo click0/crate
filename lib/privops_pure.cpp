@@ -976,12 +976,17 @@ std::string validateCreateBridge(const CreateBridgeReq &r) {
   // Cloner name only: `ifconfig <name> create` works for "bridge<N>";
   // anything else would need create + rename, and a tenant must not
   // be able to ask the host for an arbitrary interface name.
-  static const std::string kPrefix = "bridge";
-  if (r.name.compare(0, kPrefix.size(), kPrefix) != 0 || r.name.size() == kPrefix.size())
-    return "name: must be bridge<N>";
-  for (size_t i = kPrefix.size(); i < r.name.size(); i++)
-    if (!std::isdigit((unsigned char)r.name[i])) return "name: must be bridge<N>";
-  return "";
+  // 1.1.82: or crate<N> — the default bridge of `mode: auto` is crate0
+  // (made with `ifconfig bridge create name crate0`); still nothing a
+  // tenant chooses beyond the unit number.
+  for (const std::string kPrefix : {"bridge", "crate"}) {
+    if (r.name.size() <= kPrefix.size() || r.name.compare(0, kPrefix.size(), kPrefix) != 0) continue;
+    bool digits = true;
+    for (size_t i = kPrefix.size(); i < r.name.size(); i++)
+      if (!std::isdigit((unsigned char)r.name[i])) digits = false;
+    if (digits) return "";
+  }
+  return "name: must be bridge<N> or crate<N>";
 }
 
 // --- 1.1.57 ---

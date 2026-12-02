@@ -94,8 +94,9 @@ bool connect(const std::string &path1, const std::string &path2,
   }
 #endif
   try {
-    Util::execCommand({CRATE_PATH_NGCTL, "connect",
-                       STR(path1 << ":"), STR(path2 << ":"), hook1, hook2},
+    // 1.1.82: the paths as given — the callers pass "vtnet1:" and
+    // "crate_br_5_0:"; a second ':' made every ngctl fallback here fail
+    Util::execCommand({CRATE_PATH_NGCTL, "connect", path1, path2, hook1, hook2},
       "ngctl connect");
     return true;
   } catch (...) { return false; }
@@ -104,10 +105,16 @@ bool connect(const std::string &path1, const std::string &path2,
 bool msg(const std::string &path, const std::string &message) {
   // For arbitrary ASCII messages, use ngctl msg
   try {
-    Util::execCommand({CRATE_PATH_NGCTL, "msg", STR(path << ":"), message},
+    Util::execCommand({CRATE_PATH_NGCTL, "msg", path, message},
       "ngctl msg");
     return true;
   } catch (...) { return false; }
+}
+
+std::string msgReply(const std::string &path, const std::string &message) {
+  try {
+    return Util::execCommandGetOutput({CRATE_PATH_NGCTL, "msg", path, message}, "ngctl msg");
+  } catch (...) { return ""; }
 }
 
 bool shutdown(const std::string &path) {
@@ -119,7 +126,7 @@ bool shutdown(const std::string &path) {
   }
 #endif
   try {
-    Util::execCommand({CRATE_PATH_NGCTL, "shutdown", STR(path << ":")},
+    Util::execCommand({CRATE_PATH_NGCTL, "shutdown", path},
       "ngctl shutdown");
     return true;
   } catch (...) { return false; }
@@ -129,9 +136,12 @@ std::string show(const std::string &path) {
   // 1.1.74: no libnetgraph fast path — the one here called NgNameNode,
   // which NAMES a node, with an uninitialised buffer: it renamed the
   // eiface to garbage and returned that garbage as its name.
+  // 1.1.82: the path as given. With ':' appended the caller's
+  // "<bridge>:link2" became "<bridge>:link2:" — "ngctl: send msg: Invalid
+  // argument", so the eiface's name was never read and netgraph mode
+  // stopped at "cannot read the eiface's name" on every run.
   try {
-    return Util::execCommandGetOutput({CRATE_PATH_NGCTL, "show", STR(path << ":")},
-      "ngctl show");
+    return Util::execCommandGetOutput({CRATE_PATH_NGCTL, "show", path}, "ngctl show");
   } catch (...) { return ""; }
 }
 

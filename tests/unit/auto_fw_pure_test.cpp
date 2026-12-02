@@ -658,6 +658,35 @@ ATF_TEST_CASE_BODY(policy_cidr_validation) {
     ATF_REQUIRE(!AutoFwPure::validatePolicyCidr(bad).empty());
 }
 
+// 1.1.82: which of the three pf.conf lines the main ruleset lacks
+ATF_TEST_CASE_WITHOUT_HEAD(missing_crate_anchor_lines);
+ATF_TEST_CASE_BODY(missing_crate_anchor_lines) {
+  using AutoFwPure::missingCrateAnchorLines;
+  // `pfctl -sr` / `pfctl -sn` of a pf.conf that has all three (14.5)
+  const std::string sr = "anchor \"crate/*\" all\npass all flags S/SA keep state\n";
+  const std::string sn = "nat-anchor \"crate/*\" all\nrdr-anchor \"crate/*\" all\n";
+  ATF_REQUIRE(missingCrateAnchorLines(sr, sn).empty());
+
+  // the pf.conf the old warning asked for: the filter anchor alone — no SNAT
+  auto m = missingCrateAnchorLines(sr, "");
+  ATF_REQUIRE_EQ(m.size(), (size_t)2);
+  ATF_REQUIRE_EQ(m[0], std::string("nat-anchor \"crate/*\""));
+  ATF_REQUIRE_EQ(m[1], std::string("rdr-anchor \"crate/*\""));
+
+  // nothing at all, in pf.conf order: translation before filter
+  m = missingCrateAnchorLines("pass all flags S/SA keep state\n", "");
+  ATF_REQUIRE_EQ(m.size(), (size_t)3);
+  ATF_REQUIRE_EQ(m[2], std::string("anchor \"crate/*\""));
+
+  // another anchor, or "crate/*" inside some other rule, is not it
+  ATF_REQUIRE_EQ(missingCrateAnchorLines("anchor \"other/*\" all\n", sn).size(), (size_t)1);
+  ATF_REQUIRE_EQ(missingCrateAnchorLines("pass in label \"anchor \\\"crate/*\\\"\"\n", sn).size(), (size_t)1);
+  // nat-anchor does not count as the filter anchor
+  ATF_REQUIRE_EQ(missingCrateAnchorLines(sn, sn).size(), (size_t)1);
+  // leading blanks, restricted to an interface
+  ATF_REQUIRE(missingCrateAnchorLines("  anchor \"crate/*\" on bridge0 all\n", sn).empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, firewall_policy_scoped_to_jail);
   ATF_ADD_TEST_CASE(tcs, policy_cidr_validation);
@@ -706,4 +735,5 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, loopback_rule_id_distinct_from_main);
   ATF_ADD_TEST_CASE(tcs, loopback_argv_shape);
   ATF_ADD_TEST_CASE(tcs, orphan_scan_recognises_loopback_range);
+  ATF_ADD_TEST_CASE(tcs, missing_crate_anchor_lines);
 }

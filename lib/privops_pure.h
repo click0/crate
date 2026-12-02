@@ -467,6 +467,9 @@ struct DeleteIpfwNatReq {
 // understands and what a spec's `auto_create_bridge` can ask for.
 struct CreateBridgeReq {
   std::string name;
+  // 1.1.82: also give the new bridge the gateway address of the
+  // DAEMON's network_pool (crate.yml) — the caller names no address.
+  bool poolGateway = false;
 };
 
 // 1.1.57: shared firewall state (see Verb::AcquireFwLease). `slot` asks

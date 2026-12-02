@@ -12,6 +12,12 @@
 namespace PfctlOps {
 
 bool available();
+// 1.1.82: pf is in this kernel (module or compiled in): /dev/pf exists.
+bool present();
+// 1.1.82: once per process, as root: warn when the main ruleset lacks
+// the nat-anchor / rdr-anchor / anchor "crate/*" lines that make pf
+// evaluate crate's per-jail anchors.
+void warnIfCrateAnchorsMissing();
 
 // Manage PF anchors for crate containers.
 // Each jail gets its own anchor: crate/<jailname>

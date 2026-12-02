@@ -451,6 +451,7 @@ std::string parseDeleteIpfwNat(const std::string &body,
 std::string parseCreateBridge(const std::string &body,
                               PrivOpsPure::CreateBridgeReq &out) {
   if (auto e = requireStringField(body, "name", out.name); !e.empty()) return e;
+  extractBoolField(body, "pool_gateway", out.poolGateway);   // 1.1.82
   return "";
 }
 

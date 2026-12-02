@@ -323,6 +323,17 @@ ATF_TEST_CASE_BODY(builders_1141_round_trip) {
     ATF_REQUIRE_EQ(m.at("verb"), std::string("create_bridge"));
     ATF_REQUIRE_EQ(PrivOpsNvPure::parseCreateBridge(m, r), std::string());
     ATF_REQUIRE_EQ(PrivOpsPure::validateCreateBridge(r), std::string());
+    // 1.1.82: pool_gateway — absent unless asked for (the wire stays as it was)
+    ATF_REQUIRE(m.find("pool_gateway") == m.end());
+    ATF_REQUIRE(!r.poolGateway);
+    auto mg = PrivOpsClient::buildCreateBridge("crate0", true);
+    PrivOpsPure::CreateBridgeReq rg;
+    ATF_REQUIRE_EQ(PrivOpsNvPure::parseCreateBridge(mg, rg), std::string());
+    ATF_REQUIRE(rg.poolGateway);
+    ATF_REQUIRE_EQ(rg.name, std::string("crate0"));
+    ATF_REQUIRE_EQ(PrivOpsPure::validateCreateBridge(rg), std::string());
+    // no address travels in the request
+    for (const auto &kv : mg) ATF_REQUIRE(kv.second.find("10.") == std::string::npos);
   }
   {
     // query_jail_rctl: limits omitted when false (wire stays 1.1.1-identical)

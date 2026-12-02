@@ -153,6 +153,29 @@ bool Spec::NetOptDetails::needsDhcp() const {
   return ipMode == IpMode::Dhcp;
 }
 
+std::vector<std::string> Spec::NetOptDetails::addressingBaseFiles() const {
+  bool dhcp = false, slaac = false;
+  auto look = [&](Mode m, IpMode ip, Ip6Mode ip6) {
+    if (m == Mode::Nat) return;
+    if (ip == IpMode::Dhcp || ip == IpMode::Auto) dhcp = true;
+    if (ip6 == Ip6Mode::Slaac) slaac = true;
+  };
+  look(mode, ipMode, ip6Mode);
+  for (const auto &ex : extraInterfaces)
+    look(ex.mode, ex.ipMode, ex.ip6Mode);
+  std::vector<std::string> files;
+  if (dhcp) {
+    files = {"/sbin/dhclient", "/sbin/dhclient-script",
+             // what dhclient-script runs to set the address, the routes
+             // and resolv.conf (resolvconf_enable=NO: see RunNet::configureDhcp)
+             "/bin/hostname", "/bin/cat", "/bin/rm", "/usr/bin/cmp",
+             "/usr/sbin/chown", "/bin/chmod", "/usr/sbin/arp"};
+  }
+  if (slaac)
+    files.push_back("/sbin/rtsol");
+  return files;
+}
+
 bool Spec::optionExists(const char* opt) const {
   return options.find(opt) != options.end();
 }

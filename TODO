@@ -270,21 +270,67 @@ The bhyve/VM track is in TODO2.
   host ruleset's.
 * (LOW, left open by 1.1.74) netgraph mode and the X11 socket isolation
   (a read-only nullfs of /tmp/.X11-unix/.crate-*, a hard link to the
-  server's socket) are not run by CI: on-hardware-validation.md §4p.
+  server's socket) are not run by CI: on-hardware-validation.md §4p,
+  §4x (netgraph ran by hand on 14.5 for 1.1.82).
+* (LOW, left open by 1.1.82) netgraph mode takes one jail per physical
+  interface: createNetgraphInterface does `mkpeer <nic>: bridge lower
+  link0`, and the NIC's `lower` hook is taken by the first jail's
+  ng_bridge. A second jail on the same NIC has to find that bridge and
+  add its eiface on a free link; the promisc/autosrc restore and the
+  bridge shutdown then need a count of users. Root only as well —
+  crated has no verb for netgraph nodes.
+* (LOW, found by 1.1.82) a stale netgraph node after `crate stop`: when
+  the eiface is shut down while the jail's vnet is being torn down,
+  FreeBSD 14.5 keeps an `ether` node named ngeth<N> with no interface
+  (ngctl cannot remove it; a reboot does). 1.1.82 shuts the eiface down
+  before the jail goes and, when `crate stop` was faster, waits up to
+  5 s for the interface to arrive on the host — seen once in six
+  cycles before the wait, not after. crate works with such a node
+  around (the interface's name is asked with getifname). The clean fix
+  is `crate stop` leaving the jail's removal to its `crate run`.
+* (LOW, left open by 1.1.82) under rootless a bridge made by
+  `auto_create_bridge` / `mode: auto` is never removed: teardown_iface
+  takes epair halves only, and the bridge is shared between users.
+  crated could remove a bridge that carries its mark and has no member
+  (a `destroy_bridge` verb with those two checks). A bridge created by
+  a rootless run before a `network_pool` was configured has no gateway
+  either; crate warns with the command.
+* (LOW, found by 1.1.82) the bridge-mode rdr code is unreachable:
+  run.cpp formats `rdr` lines and collision warnings from
+  inbound-tcp/udp in the bridge/auto branch, and SpecPure refuses
+  inbound-* outside NAT mode (1.1.71). A pool address behind SNAT is
+  the one bridge case where a port forward makes sense: either allow
+  inbound-* for `mode: auto` with a pool, or delete the code.
+* (LOW, found by 1.1.82) `ip: dhcp` waits dhclient's own timeout (60 s)
+  on a segment without a server before the run fails; the spec has no
+  way to shorten it (a dhclient.conf with `timeout` in the jail would).
+  With DHCP the `firewall:` policy is still not applied (no address to
+  scope it on — it could be loaded after the lease).
 * (MED, bug hunt 1.1.71) NAT `ipv6: true` always fails:
   RunPure::epairIp6 builds "fd00:cra7:e::…" (run_pure.cpp:169) — 'r' is
   not a hex digit — and the address is refused (run.cpp:2055). The epair
   teardown is armed only at run.cpp:2071, so every attempt, and every
   restart-policy retry, leaves an epair pair. Variant of the §10 extras
   item.
-* (MED, bug hunt 1.1.71, plausible) bridge + pool with ipfw:
-  auto_fw_pure.cpp:197-205 installs only `nat N … out via <ext>`, no
-  inbound `nat N`, so replies and redir_port are not translated back;
-  the hairpin `tcp from me to me` rule (:235-237) sends all of the
-  host's loopback TCP through the first jail's NAT.
+* (MED, bug hunt 1.1.71; confirmed on 14.5 by 1.1.82) bridge + pool
+  with ipfw as the backend: the jail has no outbound connectivity.
+  auto_fw_pure.cpp installs only `nat N … out via <ext>`, no inbound
+  `nat N`, so the answers are not translated back (seen: SYN leaves,
+  fetch times out). A per-jail inbound rule cannot fix it — with
+  one_pass the first jail's rule takes every inbound packet — so the
+  path needs what NAT mode has: one shared NAT instance with one
+  inbound rule and a count of users (setupFirewallRules, FwUsers /
+  acquire_fw_lease). Until then crate warns at run time and pf is the
+  backend that works. The hairpin `tcp from me to me` rule sends the
+  host's loopback TCP through the jail's NAT (ssh to 127.0.0.1 still
+  worked in the run). 1.1.82 fixed the argv ("unrecognised option
+  ``if vtnet0''") that kept even the outbound rule from being
+  installed.
 * (LOW, bug hunt 1.1.71) passthrough with static_mac (run.cpp:1909) does
   not restore the NIC's MAC when the interface comes back: the host NIC
-  keeps 58:9c:fc:…. NAT DNS takes the host's first nameserver
+  keeps 58:9c:fc:…. Seen in 1.1.82's run: it also comes back with the
+  IPv6 state the jail gave it (accept_rtadv and the SLAAC address stay
+  on the host's vtnet2). NAT DNS takes the host's first nameserver
   (net.cpp:163); with local_unbound that is 127.0.0.1 and the jail has
   no DNS (plausible).
 
@@ -490,11 +536,13 @@ The bhyve/VM track is in TODO2.
 * (LOW, found by 1.1.81) a `tmpfs:` outside the home belongs to the
   operator under rootless (seen: `/scratch` alice:alice 01777), to
   root under a root run; crate.5 says root.
-* (LOW, left open by 1.1.81) not run on any FreeBSD yet: the bridge,
-  passthrough and netgraph network modes, the pf backend and
-  `firewall:` policies, `gui/mode: gpu`, the `drm` backend with seatd,
-  real PipeWire / PulseAudio clients, a spec with pkg/install. The
-  first four fit a QEMU guest (docs/on-hardware-validation.md §0a).
+* (LOW, left open by 1.1.82) not run on any FreeBSD yet: `gui/mode:
+  gpu`, the `drm` backend with seatd, real PipeWire / PulseAudio
+  clients, a spec with pkg/install, NAT `ipv6: true`, IPsec /
+  WireGuard options, network_pool6. The network modes and pf ran in
+  the QEMU guest for 1.1.82 (docs/on-hardware-validation.md §4x); the
+  shared NAT instance `ipfw nat 50000` stays configured after the last
+  NAT-mode jail (its rules are removed).
 * (LOW, found by 1.1.80) a second crated started by hand takes the
   listening sockets over from the first (it unlinks and re-binds them)
   and removes them when it exits. Unknown arguments no longer start

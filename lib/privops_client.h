@@ -175,7 +175,7 @@ PrivOpsNvPure::FieldMap buildQueryJailRctl(unsigned jid, bool limits = false);
 PrivOpsNvPure::FieldMap buildSetIfaceMac(const std::string &ifname,
                                          const std::string &mac);
 PrivOpsNvPure::FieldMap buildDeleteIpfwNat(unsigned number);
-PrivOpsNvPure::FieldMap buildCreateBridge(const std::string &name);
+PrivOpsNvPure::FieldMap buildCreateBridge(const std::string &name, bool poolGateway = false);
 
 // 1.1.57: shared firewall state (NAT / bridge mode under rootless).
 // Booleans are omitted from the map when false.

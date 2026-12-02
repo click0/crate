@@ -1125,6 +1125,13 @@ ATF_TEST_CASE_BODY(host_primitives_1141_validation) {
   b.name = "bridge0";   ATF_REQUIRE_EQ(validateCreateBridge(b), std::string());
   b.name = "bridge123"; ATF_REQUIRE_EQ(validateCreateBridge(b), std::string());
   // cloner names only — the daemon runs `ifconfig <name> create`
+  // 1.1.82: and crate<N>, the default bridge of `mode: auto`
+  b.name = "crate0";    ATF_REQUIRE_EQ(validateCreateBridge(b), std::string());
+  b.name = "crate12";   ATF_REQUIRE_EQ(validateCreateBridge(b), std::string());
+  b.name = "crate";     ATF_REQUIRE(!validateCreateBridge(b).empty());
+  b.name = "crate0x";   ATF_REQUIRE(!validateCreateBridge(b).empty());
+  b.name = "crated0";   ATF_REQUIRE(!validateCreateBridge(b).empty());
+  b.name = "vtnet0";    ATF_REQUIRE(!validateCreateBridge(b).empty());
   b.name = "bridge";    ATF_REQUIRE(!validateCreateBridge(b).empty());
   b.name = "br0";       ATF_REQUIRE(!validateCreateBridge(b).empty());
   b.name = "bridge0a";  ATF_REQUIRE(!validateCreateBridge(b).empty());

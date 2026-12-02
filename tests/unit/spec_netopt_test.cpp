@@ -139,6 +139,58 @@ ATF_TEST_CASE_BODY(needsDhcp_none)
 	ATF_REQUIRE(!n.needsDhcp());
 }
 
+// 1.1.82: the base files `crate create` keeps for the jail's addressing.
+// dhclient(8) and rtsol(8) run in the jail and were not kept.
+static bool has(const std::vector<std::string> &v, const char *f)
+{
+	for (const auto &x : v) if (x == f) return true;
+	return false;
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(addressing_base_files);
+ATF_TEST_CASE_BODY(addressing_base_files)
+{
+	typedef Spec::NetOptDetails N;
+	{	// NAT: crate sets the address itself
+		N n;
+		ATF_REQUIRE(n.addressingBaseFiles().empty());
+		n.ipMode = N::IpMode::Dhcp;   // (the validator refuses this in NAT mode)
+		ATF_REQUIRE(n.addressingBaseFiles().empty());
+	}
+	{	// bridge, ip: dhcp
+		N n; n.mode = N::Mode::Bridge; n.ipMode = N::IpMode::Dhcp;
+		auto f = n.addressingBaseFiles();
+		ATF_REQUIRE(has(f, "/sbin/dhclient"));
+		ATF_REQUIRE(has(f, "/sbin/dhclient-script"));
+		ATF_REQUIRE(has(f, "/bin/hostname"));
+		ATF_REQUIRE(has(f, "/bin/cat"));
+		ATF_REQUIRE(has(f, "/bin/rm"));
+		ATF_REQUIRE(!has(f, "/sbin/rtsol"));
+	}
+	{	// `ip:` left out is DHCP at run time (no network_pool on the host)
+		N n; n.mode = N::Mode::Netgraph;
+		ATF_REQUIRE(has(n.addressingBaseFiles(), "/sbin/dhclient"));
+	}
+	{	// static + slaac: rtsol alone, and at its real path
+		N n; n.mode = N::Mode::Passthrough; n.ipMode = N::IpMode::Static; n.ip6Mode = N::Ip6Mode::Slaac;
+		auto f = n.addressingBaseFiles();
+		ATF_REQUIRE_EQ(f.size(), (size_t)1);
+		ATF_REQUIRE_EQ(f[0], std::string("/sbin/rtsol"));
+	}
+	{	// nothing to run
+		N n; n.mode = N::Mode::Bridge; n.ipMode = N::IpMode::None; n.ip6Mode = N::Ip6Mode::Static;
+		ATF_REQUIRE(n.addressingBaseFiles().empty());
+	}
+	{	// an extra interface decides too
+		N n; n.mode = N::Mode::Bridge; n.ipMode = N::IpMode::Static;
+		N::ExtraInterface ex; ex.mode = N::Mode::Bridge; ex.ipMode = N::IpMode::Dhcp; ex.ip6Mode = N::Ip6Mode::Slaac;
+		n.extraInterfaces.push_back(ex);
+		auto f = n.addressingBaseFiles();
+		ATF_REQUIRE(has(f, "/sbin/dhclient"));
+		ATF_REQUIRE(has(f, "/sbin/rtsol"));
+	}
+}
+
 ATF_TEST_CASE_WITHOUT_HEAD(optionExists_empty);
 ATF_TEST_CASE_BODY(optionExists_empty)
 {
@@ -174,6 +226,7 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, needsDhcp_dhcp);
 	ATF_ADD_TEST_CASE(tcs, needsDhcp_static);
 	ATF_ADD_TEST_CASE(tcs, needsDhcp_none);
+	ATF_ADD_TEST_CASE(tcs, addressing_base_files);
 	ATF_ADD_TEST_CASE(tcs, optionExists_empty);
 	ATF_ADD_TEST_CASE(tcs, optionExists_present);
 }

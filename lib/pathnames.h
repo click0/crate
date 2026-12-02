@@ -126,7 +126,7 @@
 #define CRATE_PATH_NGCTL      "/usr/sbin/ngctl"
 #endif
 #ifndef CRATE_PATH_RTSOL
-#define CRATE_PATH_RTSOL      "/usr/sbin/rtsol"
+#define CRATE_PATH_RTSOL      "/sbin/rtsol"   // 1.1.82: was /usr/sbin/rtsol — that is rtsold's directory; rtsol(8) is in /sbin
 #endif
 #ifndef CRATE_PATH_PKG
 #define CRATE_PATH_PKG        "/usr/sbin/pkg"

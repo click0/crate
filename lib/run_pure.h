@@ -67,12 +67,37 @@ std::string containerNameOf(const std::string &jailName);
 // was never found.
 std::string jlsField(const std::string &line, const std::string &key);
 
+// 1.1.82: `sh -c <this> sh <iface>` exits 0 when the interface has an
+// IPv4 address. Shell built-ins and ifconfig(8) only: a crate's base has
+// no grep.
+std::string ifaceHasInet4Script();
+
 // 1.1.72: the <N> of "<name>_pid<N>" (the last well-formed _pid suffix,
 // as containerNameOf strips it); false when there is none. A pf anchor
 // crate/<name>_pid<N> belongs to the `crate run` with pid N — on the
 // root path the jail itself is named by its jid, so `crate clean` cannot
 // match anchors against kernel jail names.
 bool jailXnamePid(const std::string &jailName, long &pidOut);
+
+// 1.1.82: what `static-mac` hashes with the container's name: the
+// interface's role. The main bridge interface keys as "epair0a" and the
+// main netgraph one as "ngeth0" — the names a jail alone on the host
+// gets, so the MAC such a jail had before stays; an extra interface
+// keys as "extra<i>".
+std::string staticMacKey(const std::string &mode, int extraIndex);
+
+// 1.1.82: the VLAN interface crate creates in the jail for `vlan: <id>`
+// on parentIface: "<parent>.<id>" (ifconfig(8)'s own notation), or
+// "vlan<id>" when that would not fit an interface name.
+std::string vlanIfaceName(const std::string &parentIface, int vlanId);
+// 1.1.82: an interface name as rc.conf(5) spells it in ifconfig_<name>:
+// what is not a letter or a digit becomes '_' ("epair0b.10" ->
+// "epair0b_10") — a '.' there is a shell syntax error for every rc script.
+std::string rcConfIfaceName(const std::string &iface);
+
+// 1.1.82: the netgraph path of a crate bridge's eiface — the peer on
+// the bridge's link2 hook. A path that ends in a hook takes no ':'.
+std::string netgraphEifacePath(const std::string &bridgeNode);
 
 // 1.1.74: the ng_bridge node of a netgraph-mode interface:
 // "crate_br_<jid>_<seq>" — short enough for NG_NODESIZ (31 chars), only
@@ -81,6 +106,11 @@ std::string netgraphBridgeNodeName(int jid, unsigned seq);
 // 1.1.74: the node name from `ngctl show <path>` output ("  Name: ngeth0
 // Type: eiface ..."); "" when there is none.
 std::string ngctlShowName(const std::string &showOutput);
+// 1.1.82: the interface name from an eiface's reply to `getifname`
+// ("Args:\t\"ngeth0\""); "" when there is none. The node's NAME is not
+// the interface's: with another node called ngeth0 around, the eiface
+// stays <unnamed> while its interface is ngeth0 all the same.
+std::string ngctlIfName(const std::string &msgReply);
 
 // 1.1.70: the container name of a RUNNING jail. The privops path names
 // the jail "<name>_pid<N>" (containerNameOf); the root path creates it

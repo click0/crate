@@ -406,6 +406,9 @@ ATF_TEST_CASE_BODY(parse_1141_verbs_and_rctl_limits) {
 
   PrivOpsPure::CreateBridgeReq b;
   ATF_REQUIRE_EQ(parseCreateBridge({{"name", "bridge0"}}, b), std::string());
+  ATF_REQUIRE(!b.poolGateway);   // 1.1.82
+  ATF_REQUIRE_EQ(parseCreateBridge({{"name", "crate0"}, {"pool_gateway", "true"}}, b), std::string());
+  ATF_REQUIRE(b.poolGateway);
   ATF_REQUIRE(parseCreateBridge({}, b).find("missing") != std::string::npos);
 
   // 1.1.57

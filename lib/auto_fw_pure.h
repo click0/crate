@@ -162,6 +162,13 @@ std::string validateIpfwIdsForJid(int jid);
 // nesting are ignored.
 std::vector<std::string> parseCrateAnchorJailNames(const std::string &pfctlAnchorsOutput);
 
+// 1.1.82: the pf.conf lines, of the three that make pf evaluate crate's
+// per-jail anchors, that the main ruleset lacks — from `pfctl -sr`
+// (filter) and `pfctl -sn` (translation) output. Empty when all three
+// are there.
+std::vector<std::string> missingCrateAnchorLines(const std::string &filterRules,
+                                                 const std::string &natRules);
+
 // `pfctl -a 'crate/*' -sn` -> the host-side port (range) of every rdr
 // rule, with its protocol. Accepts the normalised "port = N" and
 // "port N:M" spellings.

@@ -89,6 +89,11 @@ public:
     bool isNatMode() const;
     bool needsIpfw() const;
     bool needsDhcp() const;
+    // 1.1.82: the base files the jail needs for its addressing, for
+    // `crate create` to keep: dhclient(8) with what dhclient-script(8)
+    // runs, and rtsol(8). `ip:` left out means DHCP too, outside NAT
+    // mode (unless the host has a network_pool — not known at create).
+    std::vector<std::string> addressingBaseFiles() const;
   };
   class TorOptDetails : public OptDetails {
   public:

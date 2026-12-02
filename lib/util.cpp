@@ -35,6 +35,7 @@
 #include <sys/param.h>
 #include <sys/mount.h>
 #include <sys/linker.h>
+#include <sys/module.h>   // 1.1.82: modfind
 #include <kenv.h>   // 1.1.81
 #include <sys/wait.h>
 #include <signal.h>
@@ -521,7 +522,10 @@ void ensureKernelModuleIsLoaded(const char *name) {
   // 1.1.57: an already-loaded module needs no kldload (which an
   // unprivileged crate cannot do — EPERM); when it is missing and we are
   // not root, say what to load instead of failing on the syscall.
-  if (::kldfind(name) != -1) return;
+  // 1.1.82: modfind too — GENERIC has `device vlan` (and others)
+  // compiled in: there is no if_vlan.ko to find, so an unprivileged
+  // crate was told to `kldload if_vlan` on a kernel that already had it.
+  if (::kldfind(name) != -1 || ::modfind(name) != -1) return;
   if (::geteuid() != 0)
     throw std::runtime_error(std::string("kernel module ") + name
                              + " is not loaded; load it on the host as root: kldload " + name);

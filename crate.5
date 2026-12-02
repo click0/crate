@@ -816,6 +816,26 @@ allocation).
 With DHCP addressing there is no address to anchor the
 rules on and the policy is skipped with a warning.
 The anchor is flushed at teardown in every mode.
+.Pp
+pf evaluates the per-jail anchors only when the main ruleset refers to
+them.
+.Pa /etc/pf.conf
+needs, translation lines before filter lines:
+.Bd -literal -offset indent
+nat-anchor "crate/*"
+rdr-anchor "crate/*"
+anchor "crate/*"
+.Ed
+.Pp
+The first two carry the source NAT of
+.Cm bridge
+and
+.Cm auto
+jails with a
+.Sy network_pool
+address, the third the policy.
+.Nm crate Cm run
+as root reads the main ruleset and names the lines that are missing.
 .Ss GUI
 .Bl -tag -width "vnc_password"
 .It Sy gui/mode
@@ -1487,7 +1507,45 @@ mode for L2 networking.
 Requires the
 .Sy interface
 field for the physical interface.
+Root only, and one jail per physical interface: the
+.Xr ng_bridge 4
+takes the interface's
+.Li lower
+hook.
+While the jail runs the interface is promiscuous and does not rewrite
+source addresses; both are restored at exit.
+.It Cm auto
+.Cm bridge
+on
+.Sy default_bridge
+.Pq or Li crate0 ,
+created when missing, with the address taken from
+.Sy network_pool
+when the host has one
+.Pq DHCP otherwise .
+A bridge crate created carries the pool's first address, the jail's
+gateway, and is removed when its last member leaves; under rootless
+.Xr crated 8
+creates it and it stays.
+Outbound traffic is source-NATed through pf, see
+.Sx Firewall policy .
 .El
+.Pp
+.Sy ip: dhcp
+and
+.Sy ip6: slaac
+run
+.Xr dhclient 8
+and
+.Xr rtsol 8
+inside the jail.
+.Nm crate Cm create
+keeps both, and what
+.Xr dhclient-script 8
+runs, in the crate since 1.1.82; a crate made earlier lists them under
+.Sy base/keep
+or is created again.
+A run without a lease after dhclient's timeout fails.
 .Ss Network option fields
 .Bl -tag -width "static-mac"
 .It Sy network
@@ -1525,11 +1583,19 @@ or a static IPv6 address.
 .It Sy static-mac
 Generate deterministic MAC address using SHA-256
 .Pq vendor OUI 58:9c:fc
-over the jail name and interface name, so the same container gets
-the same MAC on every run (since 1.1.38; earlier releases hashed a
-per-run name and the MAC changed each start).
+over the container's name and the interface's role
+.Pq main, or the n-th extra ,
+so the same container gets the same MAC on every run.
+Since 1.1.82 the role, not the kernel's name of the epair, is hashed:
+that name depends on what else runs on the host, and the MAC changed
+with it.
+A container that ran alone keeps the MAC it had; extra interfaces get
+a new one once.
 .It Sy vlan
 802.1Q VLAN ID, 1-4094.
+The jail's addresses are configured on the VLAN interface
+.Pa <interface>.<id>
+.Pq since 1.1.82; before, on the untagged parent .
 Only valid with
 .Cm bridge , passthrough ,
 or

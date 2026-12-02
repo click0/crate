@@ -327,6 +327,25 @@ std::vector<unsigned> pickOrphanIpfwRulesByJid(
 
 // --- 1.1.38: pf anchor / rdr introspection parsers (for run + clean) ---
 
+std::vector<std::string> missingCrateAnchorLines(const std::string &filterRules,
+                                                 const std::string &natRules) {
+  auto has = [](const std::string &rules, const std::string &keyword) {
+    std::istringstream is(rules);
+    std::string line;
+    const std::string want = keyword + " \"crate/*\"";
+    while (std::getline(is, line)) {
+      const auto b = line.find_first_not_of(" \t");
+      if (b != std::string::npos && line.compare(b, want.size(), want) == 0) return true;
+    }
+    return false;
+  };
+  std::vector<std::string> missing;
+  if (!has(natRules, "nat-anchor"))  missing.push_back("nat-anchor \"crate/*\"");
+  if (!has(natRules, "rdr-anchor"))  missing.push_back("rdr-anchor \"crate/*\"");
+  if (!has(filterRules, "anchor"))   missing.push_back("anchor \"crate/*\"");
+  return missing;
+}
+
 std::vector<std::string> parseCrateAnchorJailNames(const std::string &pfctlAnchorsOutput) {
   // `pfctl -a crate -s Anchors` prints one nested anchor per line,
   // "  crate/<jail>" (leading whitespace varies by version). Keep the

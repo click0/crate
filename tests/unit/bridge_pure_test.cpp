@@ -5,6 +5,7 @@
 #include <atf-c++.hpp>
 
 #include <string>
+#include <vector>
 
 using BridgePure::Action;
 using BridgePure::Inputs;
@@ -105,6 +106,53 @@ ATF_TEST_CASE_BODY(validateBridge_accepts_typical_names) {
   ATF_REQUIRE_EQ(validateBridgeName("br0a1"), std::string());
 }
 
+// 1.1.82: `mode: auto` on FreeBSD — the bridge's name, its members, its mark
+ATF_TEST_CASE_WITHOUT_HEAD(auto_bridge);
+ATF_TEST_CASE_BODY(auto_bridge) {
+  using namespace BridgePure;
+  // a cloner name is created as itself; crate0 (the default of mode:
+  // auto) is not one — `ifconfig crate0 create` is EINVAL
+  ATF_REQUIRE(isClonerName("bridge0"));
+  ATF_REQUIRE(isClonerName("bridge17"));
+  ATF_REQUIRE(!isClonerName("bridge"));
+  ATF_REQUIRE(!isClonerName("crate0"));
+  ATF_REQUIRE(!isClonerName("bridge0a"));
+  ATF_REQUIRE(createArgv("bridge7") == (std::vector<std::string>{"bridge7", "create"}));
+  ATF_REQUIRE(createArgv("crate0") == (std::vector<std::string>{"bridge", "create", "name", "crate0"}));
+  ATF_REQUIRE_EQ(createCommandArgs("crate0"), std::string("bridge create name crate0"));
+
+  // `ifconfig bridge0` on 14.5, two jails on a bridge crate made
+  const std::string out =
+    "bridge0: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu 1500\n"
+    "\tdescription: crate-auto-bridge\n"
+    "\toptions=0\n"
+    "\tether 58:9c:fc:10:ff:b1\n"
+    "\tinet 10.66.0.1 netmask 0xffffff00 broadcast 10.66.0.255\n"
+    "\tid 00:00:00:00:00:00 priority 32768 hellotime 2 fwddelay 15\n"
+    "\tmember: epair1a flags=143<LEARNING,DISCOVER,AUTOEDGE,AUTOPTP>\n"
+    "\t        ifmaxaddr 0 port 9 priority 128 path cost 2000\n"
+    "\tmember: epair0a flags=143<LEARNING,DISCOVER,AUTOEDGE,AUTOPTP>\n"
+    "\t        ifmaxaddr 0 port 8 priority 128 path cost 2000\n"
+    "\tgroups: bridge\n";
+  ATF_REQUIRE(members(out) == (std::vector<std::string>{"epair1a", "epair0a"}));
+  ATF_REQUIRE(isAutoCreated(out));
+  ATF_REQUIRE(hasInet4(out, "10.66.0.1"));
+  ATF_REQUIRE(!hasInet4(out, "10.66.0.2"));
+  ATF_REQUIRE(!hasInet4(out, "10.66.0.25"));   // not a prefix match
+  ATF_REQUIRE(!hasInet4(out, "10.66.0"));
+
+  // the operator's bridge: no mark, never crate's to remove
+  const std::string theirs =
+    "bridge1: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu 1500\n"
+    "\tdescription: uplink crate-auto-bridge\n"
+    "\tmember: vtnet1 flags=143<LEARNING,DISCOVER,AUTOEDGE,AUTOPTP>\n";
+  ATF_REQUIRE(!isAutoCreated(theirs));
+  ATF_REQUIRE(members(theirs) == (std::vector<std::string>{"vtnet1"}));
+  ATF_REQUIRE(!isAutoCreated(""));
+  ATF_REQUIRE(members("").empty());
+  ATF_REQUIRE(std::string(kAutoBridgeDescription).find(' ') == std::string::npos);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, action_existing_is_always_noop);
   ATF_ADD_TEST_CASE(tcs, action_missing_with_optin_creates);
@@ -117,4 +165,5 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, validateBridge_rejects_no_driver_prefix);
   ATF_ADD_TEST_CASE(tcs, validateBridge_rejects_no_unit_number);
   ATF_ADD_TEST_CASE(tcs, validateBridge_accepts_typical_names);
+  ATF_ADD_TEST_CASE(tcs, auto_bridge);
 }

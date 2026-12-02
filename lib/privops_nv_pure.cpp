@@ -298,6 +298,7 @@ std::string parseDeleteIpfwNat(const FieldMap &m,
 std::string parseCreateBridge(const FieldMap &m,
                               PrivOpsPure::CreateBridgeReq &out) {
   if (auto e = requireString(m, "name", out.name); !e.empty()) return e;
+  if (auto e = optionalBool(m, "pool_gateway", out.poolGateway); !e.empty()) return e;   // 1.1.82
   return "";
 }
 
