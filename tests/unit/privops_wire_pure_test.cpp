@@ -833,12 +833,12 @@ ATF_TEST_CASE_BODY(parse_1141_verbs_and_rctl_limits) {
   PrivOpsPure::ReleaseFwLeaseReq rl;
   ATF_REQUIRE_EQ(parseReleaseFwLease(R"({"jid":9})", rl), std::string());
   ATF_REQUIRE(!parseReleaseFwLease(R"({})", rl).empty());
-  ATF_REQUIRE_EQ(formatAcquireFwLeaseSuccess(9, 3, 1, 0),
-                 std::string(R"({"jid":9,"slot":3,"fwd4_users":1,"fwd6_users":0})"));
-  ATF_REQUIRE_EQ(formatReleaseFwLeaseSuccess(9, true, 0, 0),
-                 std::string(R"({"jid":9,"released":true,"fwd4_users":0,"fwd6_users":0})"));
+  ATF_REQUIRE_EQ(formatAcquireFwLeaseSuccess(9, 3, 2, 0, 1),   // 1.1.83: nat_users
+                 std::string(R"({"jid":9,"slot":3,"fwd4_users":2,"fwd6_users":0,"nat_users":1})"));
+  ATF_REQUIRE_EQ(formatReleaseFwLeaseSuccess(9, true, 1, 0, 0),
+                 std::string(R"({"jid":9,"released":true,"fwd4_users":1,"fwd6_users":0,"nat_users":0})"));
   long v = -5;
-  ATF_REQUIRE_EQ(extractLongField(formatAcquireFwLeaseSuccess(9, -1, 2, 2), "slot", v), std::string(kPresent));
+  ATF_REQUIRE_EQ(extractLongField(formatAcquireFwLeaseSuccess(9, -1, 2, 2, 0), "slot", v), std::string(kPresent));
   ATF_REQUIRE_EQ(v, -1L);
   // set_iface_inet_addr: optional inet6 flag
   PrivOpsPure::SetIfaceInetAddrReq i;

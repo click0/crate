@@ -31,6 +31,7 @@ class FwLeaseRegistry {
     int      slot = -1;
     unsigned fwd4Users = 0;
     unsigned fwd6Users = 0;
+    unsigned natUsers = 0;       // 1.1.83: leases holding a slot (NAT-mode jails)
     bool     released = false;   // release(): a lease existed
   };
 
@@ -49,6 +50,13 @@ class FwLeaseRegistry {
 
   size_t size() const;
 
+  // 1.1.83: the sysctl side of a transition, shared with FwLeaseFile.
+  // first: remember what was found and switch on if needed; last:
+  // restore only what was changed. IPv6 forwarding takes
+  // net.inet6.ip6.rfc6204w3 with it (see FwLeasePure::State::origRa6).
+  static void applyTransition(FwLeasePure::State &state, const FwLeasePure::Transition &t,
+                              const SysctlIo &io);
+
  private:
   void applyTransitionLocked_(const FwLeasePure::Transition &t);
   void persistLocked_() const;
@@ -59,3 +67,24 @@ class FwLeaseRegistry {
   mutable std::mutex                 m_;
   FwLeasePure::State                 state_;
 };
+
+// 1.1.83: the same bookkeeping for root's `crate run`, which has no
+// daemon to keep it in memory: one file, read, reconciled against the
+// live jails and written back under flock(2) on every call. Before, the
+// root path switched net.inet.ip.forwarding on for every `net:` jail and
+// restored it only from the outbound teardown of the jail that had seen
+// it 0, and net.inet6.ip6.forwarding went back to 0 under any other IPv6
+// jail still running.
+namespace FwLeaseFile {
+
+// Both return the counts after the call; `released` as in the registry.
+// A file that cannot be opened or locked throws; a malformed one is
+// reported on stderr and replaced.
+FwLeaseRegistry::Result acquire(const std::string &path, const FwLeaseRegistry::SysctlIo &io,
+                                unsigned jid, bool want4, bool want6,
+                                const std::function<bool(unsigned jid)> &isLive);
+FwLeaseRegistry::Result release(const std::string &path, const FwLeaseRegistry::SysctlIo &io,
+                                unsigned jid,
+                                const std::function<bool(unsigned jid)> &isLive);
+
+}

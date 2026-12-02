@@ -57,6 +57,13 @@ bool isAutoCreated(const std::string &ifconfigOutput) {
   return false;
 }
 
+bool isUnusedAutoBridge(const std::string &ifconfigOut, const std::string &ownMember) {
+  if (!isAutoCreated(ifconfigOut)) return false;   // the operator's
+  for (const auto &m : members(ifconfigOut))
+    if (m != ownMember) return false;              // another jail is on it
+  return true;
+}
+
 bool hasInet4(const std::string &ifconfigOutput, const std::string &addr) {
   for (const auto &w : wordsOfLines(ifconfigOutput))
     if (w.size() >= 2 && w[0] == "inet" && w[1] == addr) return true;

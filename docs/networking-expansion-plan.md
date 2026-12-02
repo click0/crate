@@ -13,7 +13,7 @@ Crate has a single networking mode: **VNET + epair + automatic NAT**.
 |---|---|
 | Interface | `epair` (auto-created, point-to-point) |
 | IP allocation | Automatic from `10.0.0.0/8` (/31 per container, up to ~8M) |
-| IPv6 | ULA `fd00:cra7:e::/48` (/126 per container, pass-through, no NAT) |
+| IPv6 | ULA `fd00:c7a7:e::/48` (/126 per container, pass-through, no NAT) |
 | NAT | ipfw NAT (automatic rules, per-container `redirect_port`) |
 | Firewall | ipfw (NAT + IPv6) + pf anchors (per-container policy) |
 | Outbound control | Granular: wan / lan / host / dns |

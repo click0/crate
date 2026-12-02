@@ -13,6 +13,7 @@ Counts counts(const State &s) {
   for (auto &kv : s.leases) {
     if (kv.second.fwd4) c.fwd4++;
     if (kv.second.fwd6) c.fwd6++;
+    if (kv.second.slot >= 0) c.slots++;
   }
   return c;
 }
@@ -113,7 +114,7 @@ Transition reconcile(State &s, const std::function<bool(unsigned)> &isLive,
 std::string serialize(const State &s) {
   std::ostringstream o;
   o << "# crate fw leases v1\n";
-  o << "orig4\t" << s.orig4 << "\torig6\t" << s.orig6 << "\n";
+  o << "orig4\t" << s.orig4 << "\torig6\t" << s.orig6 << "\torigra6\t" << s.origRa6 << "\n";
   for (auto &kv : s.leases)
     o << kv.first << '\t' << kv.second.slot << '\t'
       << (kv.second.fwd4 ? 1 : 0) << '\t' << (kv.second.fwd6 ? 1 : 0) << '\n';
@@ -130,13 +131,16 @@ bool parse(const std::string &text, State &out, std::string &err) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line.empty() || line[0] == '#') continue;
     auto f = splitTabs(line);
-    if (f.size() == 4 && f[0] == "orig4" && f[2] == "orig6") {
-      long long a, b;
-      if (!parseInt(f[1], -1, 1, a) || !parseInt(f[3], -1, 1, b)) {
+    // 1.1.83: origra6 is optional — a file written by 1.1.57..1.1.82 has
+    // the first four fields only.
+    if ((f.size() == 4 || (f.size() == 6 && f[4] == "origra6")) && f[0] == "orig4" && f[2] == "orig6") {
+      long long a, b, c = -1;
+      if (!parseInt(f[1], -1, 1, a) || !parseInt(f[3], -1, 1, b)
+          || (f.size() == 6 && !parseInt(f[5], -1, 1, c))) {
         err = "line " + std::to_string(lineNo) + ": bad orig values";
         return false;
       }
-      st.orig4 = (int)a; st.orig6 = (int)b;
+      st.orig4 = (int)a; st.orig6 = (int)b; st.origRa6 = (int)c;
       continue;
     }
     if (f.size() != 4) {
@@ -144,7 +148,7 @@ bool parse(const std::string &text, State &out, std::string &err) {
       return false;
     }
     long long jid, slot, f4, f6;
-    if (!parseInt(f[0], 1, 65535, jid) || !parseInt(f[1], -1, kMaxSlots - 1, slot)
+    if (!parseInt(f[0], 1, kMaxJid, jid) || !parseInt(f[1], -1, kMaxSlots - 1, slot)
         || !parseInt(f[2], 0, 1, f4) || !parseInt(f[3], 0, 1, f6)) {
       err = "line " + std::to_string(lineNo) + ": bad field value";
       return false;

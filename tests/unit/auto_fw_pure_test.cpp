@@ -687,6 +687,30 @@ ATF_TEST_CASE_BODY(missing_crate_anchor_lines) {
   ATF_REQUIRE(missingCrateAnchorLines("  anchor \"crate/*\" on bridge0 all\n", sn).empty());
 }
 
+// 1.1.83: NAT-mode `ipv6: true` — the pf lines of the jail's anchor
+ATF_TEST_CASE_WITHOUT_HEAD(nat66_anchor_lines);
+ATF_TEST_CASE_BODY(nat66_anchor_lines) {
+  using namespace AutoFwPure;
+  ATF_REQUIRE_EQ(formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "2001:db8::15"),
+                 std::string("nat on vtnet0 inet6 from fd00:c7a7:e::102 to any -> 2001:db8::15\n"));
+  ATF_REQUIRE_EQ(formatRdr6AnchorLine("tcp", "2001:db8::15", 8080, 8080, "fd00:c7a7:e::102", 80, 80),
+                 std::string("rdr inet6 proto tcp from any to 2001:db8::15 port 8080 -> fd00:c7a7:e::102 port 80\n"));
+  ATF_REQUIRE_EQ(formatRdr6AnchorLine("udp", "2001:db8::15", 5000, 5010, "fd00:c7a7:e::102", 6000, 6010),
+                 std::string("rdr inet6 proto udp from any to 2001:db8::15 port 5000:5010 -> fd00:c7a7:e::102 port 6000:6010\n"));
+  // nothing is formatted from what is not an IPv6 address, interface, proto or port
+  ATF_REQUIRE(formatSnat6AnchorLine("vtnet0", "10.0.0.101", "2001:db8::15").empty());
+  ATF_REQUIRE(formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "").empty());
+  ATF_REQUIRE(formatSnat6AnchorLine("vtnet0", "fd00:cra7:e::102", "2001:db8::15").empty());   // the old prefix
+  ATF_REQUIRE(formatSnat6AnchorLine("vt net0", "fd00:c7a7:e::102", "2001:db8::15").empty());
+  ATF_REQUIRE(formatSnat6AnchorLine("", "fd00:c7a7:e::102", "2001:db8::15").empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("icmp", "2001:db8::15", 80, 80, "fd00:c7a7:e::102", 80, 80).empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 0, 80, "fd00:c7a7:e::102", 80, 80).empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 80, 70000, "fd00:c7a7:e::102", 80, 80).empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 90, 80, "fd00:c7a7:e::102", 80, 80).empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15\npass all", 80, 80, "fd00:c7a7:e::102", 80, 80).empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 80, 80, "10.0.0.101", 80, 80).empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, firewall_policy_scoped_to_jail);
   ATF_ADD_TEST_CASE(tcs, policy_cidr_validation);
@@ -736,4 +760,5 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, loopback_argv_shape);
   ATF_ADD_TEST_CASE(tcs, orphan_scan_recognises_loopback_range);
   ATF_ADD_TEST_CASE(tcs, missing_crate_anchor_lines);
+  ATF_ADD_TEST_CASE(tcs, nat66_anchor_lines);
 }

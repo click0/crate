@@ -162,7 +162,7 @@ bastille template myjail user/template → автоматизація налаш
 | **Контроль вихідного трафіку** | **Так** (wan/lan/host/dns гранулярність, NAT-режим) | Через правила файрволу (pf/ipfw) |
 | **VLAN** | **Так** (802.1Q, ID 1-4094, bridge/passthrough/netgraph) | **Так** (`--vlan ID`, v0.14+) |
 | **Static MAC** | **Так** (детерміністичний SHA-256, vendor OUI `58:9c:fc`) | **Так** (прапорець `-M`) |
-| **IPv6** | **Так** (NAT ULA fd00:cra7:e::/48, SLAAC для bridge/passthrough/netgraph, статичний IPv6) | **Так** (dual-stack `-D`, SLAAC, IPv6 rdr у v1.4) |
+| **IPv6** | **Так** (NAT ULA fd00:c7a7:e::/48, SLAAC для bridge/passthrough/netgraph, статичний IPv6) | **Так** (dual-stack `-D`, SLAAC, IPv6 rdr у v1.4) |
 | **Динамічні epair** | **Так** (`ifconfig epair create`, автонумерація) | **Так** (`e0a_jailname`/`e0b_jailname`, v1.0+) |
 | **Кілька інтерфейсів** | **Так** (основний + додаткові, кожен з незалежними mode/IP/VLAN) | **Так** (`bastille network add/remove`, v0.14+) |
 | **Іменовані мережі** | **Так** (багаторазові мережеві профілі в конфігу, посилання за іменем) | Ні |

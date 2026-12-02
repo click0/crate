@@ -429,9 +429,15 @@ std::string formatCreateBridgeSuccess(const std::string &name);
 // AFTER the call (1 on acquire = this caller is the first user and must
 // create the shared NAT rule; 0 on release = it was the last and must
 // remove it). The daemon has already flipped the forwarding sysctls.
+// 1.1.83: nat_users — the leases that hold a slot, i.e. the NAT-mode
+// jails. The shared NAT rule follows THIS count: fwd4_users also counts
+// bridge jails on a network_pool, so a NAT jail started next to one was
+// told it was not the first and ran without the shared rule.
 std::string formatAcquireFwLeaseSuccess(unsigned jid, int slot,
-                                        unsigned fwd4Users, unsigned fwd6Users);
+                                        unsigned fwd4Users, unsigned fwd6Users,
+                                        unsigned natUsers);
 std::string formatReleaseFwLeaseSuccess(unsigned jid, bool released,
-                                        unsigned fwd4Users, unsigned fwd6Users);
+                                        unsigned fwd4Users, unsigned fwd6Users,
+                                        unsigned natUsers);
 
 } // namespace PrivOpsWirePure

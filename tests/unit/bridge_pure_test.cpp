@@ -141,6 +141,26 @@ ATF_TEST_CASE_BODY(auto_bridge) {
   ATF_REQUIRE(!hasInet4(out, "10.66.0.25"));   // not a prefix match
   ATF_REQUIRE(!hasInet4(out, "10.66.0"));
 
+  // 1.1.83: the bridge to remove — marked, and nobody on it but the caller
+  ATF_REQUIRE(!isUnusedAutoBridge(out));                // two members
+  ATF_REQUIRE(!isUnusedAutoBridge(out, "epair0a"));     // epair1a is another jail's
+  const std::string last =
+    "crate0: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu 1500\n"
+    "\tdescription: crate-auto-bridge\n"
+    "\tinet 10.66.0.1 netmask 0xffffff00 broadcast 10.66.0.255\n"
+    "\tmember: epair0a flags=143<LEARNING,DISCOVER,AUTOEDGE,AUTOPTP>\n"
+    "\tgroups: bridge\n";
+  ATF_REQUIRE(isUnusedAutoBridge(last, "epair0a"));     // root path: its own half is still on it
+  ATF_REQUIRE(!isUnusedAutoBridge(last));               // crated, after deletem: one is left
+  const std::string empty =
+    "crate0: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu 1500\n"
+    "\tdescription: crate-auto-bridge\n"
+    "\tgroups: bridge\n";
+  ATF_REQUIRE(isUnusedAutoBridge(empty));
+  // the operator's bridge with no member is still the operator's
+  ATF_REQUIRE(!isUnusedAutoBridge("bridge1: flags=8843<UP> metric 0 mtu 1500\n\tgroups: bridge\n"));
+  ATF_REQUIRE(!isUnusedAutoBridge(""));
+
   // the operator's bridge: no mark, never crate's to remove
   const std::string theirs =
     "bridge1: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu 1500\n"

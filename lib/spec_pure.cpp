@@ -510,6 +510,14 @@ void Spec::validate() const {
     for (const auto &cidr : firewallPolicy->blockIp)
       if (auto e = AutoFwPure::validatePolicyCidr(cidr); !e.empty())
         ERR(e)
+    // 1.1.83: the policy is pf rules on this host, and a passed-through
+    // NIC or a netgraph eiface carries the jail's traffic past the host's
+    // stack. Such a jail ran with no policy and no word about it.
+    if (auto optNet = optionNet())
+      if (optNet->mode == NetOptDetails::Mode::Passthrough || optNet->mode == NetOptDetails::Mode::Netgraph)
+        ERR("firewall: is not available with options/net/mode=" <<
+            (optNet->mode == NetOptDetails::Mode::Passthrough ? "passthrough" : "netgraph")
+            << " — the jail's traffic does not pass this host's pf; filter it on the network, or use mode nat/bridge/auto")
   }
 
   // terminal validation

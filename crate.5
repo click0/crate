@@ -813,9 +813,36 @@ address is known at start (a static
 or a
 .Sy network_pool
 allocation).
-With DHCP addressing there is no address to anchor the
-rules on and the policy is skipped with a warning.
+With DHCP addressing the rules are scoped on the lease's address
+.Pq since 1.1.83; before, the policy was skipped with a warning ;
+a lease renewed with another address leaves the policy behind.
 The anchor is flushed at teardown in every mode.
+.Pp
+pf filters what the host routes.
+What a bridge only switches \(em a jail bridged to a LAN, or two jails on
+the same bridge \(em reaches pf only with
+.Li net.link.bridge.pfil_member=1 ,
+which is 0 on
+.Fx 14 .
+Since 1.1.83 a jail bridged to a LAN
+.Pq a static address or DHCP
+with a
+.Sy firewall
+section does not start while that sysctl is 0: its policy used to be
+loaded and never applied.
+A jail on a
+.Sy network_pool
+is routed by the host and starts with a note about its neighbours on the
+bridge.
+With
+.Cm passthrough
+and
+.Cm netgraph
+the jail's traffic does not pass the host's pf at all, and
+.Cm validate
+refuses a
+.Sy firewall
+section for them.
 .Pp
 pf evaluates the per-jail anchors only when the main ruleset refers to
 them.
@@ -833,7 +860,11 @@ and
 .Cm auto
 jails with a
 .Sy network_pool
-address, the third the policy.
+address and, since 1.1.83, the IPv6 translation and port forwards of a
+.Cm nat
+jail with
+.Sy ipv6: true ;
+the third the policy.
 .Nm crate Cm run
 as root reads the main ruleset and names the lines that are missing.
 .Ss GUI
@@ -1474,8 +1505,12 @@ Epair virtual interface with ipfw NAT.
 Automatic 10.0.0.0/8 IP assignment, outbound traffic control
 .Pq wan/lan/host/dns ,
 and inbound port forwarding.
-IPv6 ULA (fd00:cra7:e::/48) pass-through via
-.Sy ipv6: true .
+With
+.Sy ipv6: true
+the jail also gets a unique-local IPv6 address from fd00:c7a7:e::/48,
+see
+.Sy ipv6
+below.
 .It Cm bridge
 Epair attached to an existing
 .Xr if_bridge 4
@@ -1526,9 +1561,18 @@ when the host has one
 A bridge crate created carries the pool's first address, the jail's
 gateway, and is removed when its last member leaves; under rootless
 .Xr crated 8
-creates it and it stays.
+creates it and, since 1.1.83, removes it the same way.
 Outbound traffic is source-NATed through pf, see
-.Sx Firewall policy .
+.Sx Firewall policy ,
+or, on a host without pf, through the ipfw NAT instance that
+.Cm nat
+jails share
+.Pq since 1.1.83; before, an ipfw host gave such a jail no outbound connectivity .
+The host forwards IPv4 only while a
+.Cm nat
+jail or a jail on a
+.Sy network_pool
+runs.
 .El
 .Pp
 .Sy ip: dhcp
@@ -1610,9 +1654,34 @@ List of allowed outbound targets:
 Port forwarding rules.
 Map of external port/range to internal port/range.
 .It Sy ipv6
-.Pq NAT mode only
-Enable IPv6 ULA pass-through
-.Pq boolean .
+.Pq NAT mode only, boolean
+Give the jail a unique-local IPv6 address
+.Pq a /126 of fd00:c7a7:e::/48 per jail
+next to its IPv4 one.
+The host answers that address.
+To reach anything beyond the host it is translated to the host's own
+global address by pf
+.Pq NAT66 ,
+and
+.Sy inbound-tcp / inbound-udp
+are forwarded over IPv6 as well; both need the
+.Li nat-anchor
+and
+.Li rdr-anchor
+lines of
+.Sx Firewall policy
+in
+.Pa /etc/pf.conf .
+Without pf
+.Nm crate run
+says that the address goes no further than the host.
+While such a jail runs the host forwards IPv6 and, so that it does not
+lose its own default route, keeps accepting router advertisements
+.Pq Li net.inet6.ip6.rfc6204w3 ;
+the last such jail puts both sysctls back.
+Before 1.1.83 the prefix was not a valid address and
+.Sy ipv6: true
+failed.
 .It Sy extra
 List of additional interfaces, each with the same fields as above
 .Pq except Sy outbound No and Sy inbound .

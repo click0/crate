@@ -7,12 +7,17 @@
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 namespace {
 
 const char kSysctl4[] = "net.inet.ip.forwarding";
 const char kSysctl6[] = "net.inet6.ip6.forwarding";
+const char kSysctlRa6[] = "net.inet6.ip6.rfc6204w3";   // 1.1.83
 
 bool slurp(const std::string &path, std::string &out) {
   std::ifstream f(path, std::ios::binary);
@@ -48,6 +53,7 @@ std::string FwLeaseRegistry::acquire(unsigned jid, bool wantSlot, bool want4, bo
   out.slot = e.slot;
   out.fwd4Users = c.fwd4;
   out.fwd6Users = c.fwd6;
+  out.natUsers = c.slots;
   out.released = false;
   return "";
 }
@@ -65,6 +71,7 @@ FwLeaseRegistry::Result FwLeaseRegistry::release(unsigned jid) {
   r.released = found;
   r.fwd4Users = c.fwd4;
   r.fwd6Users = c.fwd6;
+  r.natUsers = c.slots;
   return r;
 }
 
@@ -93,23 +100,41 @@ size_t FwLeaseRegistry::size() const {
 // first: remember the value we found and switch on if needed; last:
 // restore only what we changed. Sysctl failures are reported, never
 // thrown — the lease bookkeeping must stay consistent with the file.
-void FwLeaseRegistry::applyTransitionLocked_(const FwLeasePure::Transition &t) {
-  auto flip = [this](const char *name, bool first, bool last, int &orig) {
-    try {
-      if (first) {
-        int cur = io_.get ? io_.get(name) : 1;
-        if (cur == 0 && io_.set) { io_.set(name, 1); orig = 0; }
-        else orig = -1;
-      } else if (last) {
-        if (orig == 0 && io_.set) io_.set(name, 0);
-        orig = -1;
-      }
-    } catch (const std::exception &e) {
-      std::cerr << "crated: fw_lease_registry: " << name << ": " << e.what() << std::endl;
+void FwLeaseRegistry::applyTransition(FwLeasePure::State &state, const FwLeasePure::Transition &t,
+                                      const SysctlIo &io) {
+  auto get = [&io](const char *name, int dflt) {
+    try { return io.get ? io.get(name) : dflt; }
+    catch (const std::exception &) { return dflt; }
+  };
+  auto set = [&io](const char *name, int value) {
+    try { if (io.set) io.set(name, value); }
+    catch (const std::exception &e) {
+      std::cerr << "crate: fw_lease_registry: " << name << ": " << e.what() << std::endl;
     }
   };
-  flip(kSysctl4, t.first4, t.last4, state_.orig4);
-  flip(kSysctl6, t.first6, t.last6, state_.orig6);
+  if (t.first4) {
+    if (get(kSysctl4, 1) == 0 && io.set) { set(kSysctl4, 1); state.orig4 = 0; }
+    else state.orig4 = -1;
+  } else if (t.last4) {
+    if (state.orig4 == 0) set(kSysctl4, 0);
+    state.orig4 = -1;
+  }
+  if (t.first6) {
+    state.orig6 = state.origRa6 = -1;
+    if (get(kSysctl6, 1) == 0 && io.set) {
+      // 1.1.83: before forwarding goes on, so that no RA falls in between
+      if (get(kSysctlRa6, 1) == 0) { set(kSysctlRa6, 1); state.origRa6 = 0; }
+      set(kSysctl6, 1); state.orig6 = 0;
+    }
+  } else if (t.last6) {
+    if (state.orig6 == 0) set(kSysctl6, 0);
+    if (state.origRa6 == 0) set(kSysctlRa6, 0);
+    state.orig6 = state.origRa6 = -1;
+  }
+}
+
+void FwLeaseRegistry::applyTransitionLocked_(const FwLeasePure::Transition &t) {
+  applyTransition(state_, t, io_);
 }
 
 void FwLeaseRegistry::persistLocked_() const {
@@ -127,4 +152,104 @@ void FwLeaseRegistry::persistLocked_() const {
     ::unlink(tmp.c_str());
     throw std::runtime_error("fw_lease_registry: rename " + tmp + " -> " + path_ + " failed");
   }
+}
+
+// ---- FwLeaseFile (1.1.83) ----
+
+namespace {
+
+struct LockedFile {
+  int fd = -1;
+  explicit LockedFile(const std::string &path) {
+    fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd == -1)
+      throw std::runtime_error("fw lease file " + path + ": " + std::strerror(errno));
+    while (::flock(fd, LOCK_EX) == -1) {
+      if (errno == EINTR) continue;
+      int e = errno; ::close(fd); fd = -1;
+      throw std::runtime_error("fw lease file " + path + ": flock: " + std::strerror(e));
+    }
+  }
+  ~LockedFile() { if (fd != -1) ::close(fd); }
+  std::string read() const {
+    std::string out; char buf[4096]; ssize_t n;
+    ::lseek(fd, 0, SEEK_SET);
+    while ((n = ::read(fd, buf, sizeof(buf))) > 0) out.append(buf, (size_t)n);
+    return out;
+  }
+  void write(const std::string &text) const {
+    if (::ftruncate(fd, 0) == -1 || ::lseek(fd, 0, SEEK_SET) == -1)
+      throw std::runtime_error(std::string("fw lease file: truncate: ") + std::strerror(errno));
+    size_t off = 0;
+    while (off < text.size()) {
+      ssize_t n = ::write(fd, text.data() + off, text.size() - off);
+      if (n == -1) {
+        if (errno == EINTR) continue;
+        throw std::runtime_error(std::string("fw lease file: write: ") + std::strerror(errno));
+      }
+      off += (size_t)n;
+    }
+  }
+};
+
+// Load and drop the leases of jails that are gone (a killed `crate run`).
+FwLeasePure::State loadReconciled(const LockedFile &f, const std::string &path,
+                                  const FwLeaseRegistry::SysctlIo &io,
+                                  const std::function<bool(unsigned)> &isLive) {
+  FwLeasePure::State st;
+  std::string err;
+  if (!FwLeasePure::parse(f.read(), st, err)) {
+    std::cerr << "crate: fw lease file " << path << ": " << err << " — starting it over" << std::endl;
+    st = FwLeasePure::State{};
+  }
+  if (isLive) {
+    size_t dropped = 0;
+    auto t = FwLeasePure::reconcile(st, isLive, dropped);
+    if (dropped) FwLeaseRegistry::applyTransition(st, t, io);
+  }
+  return st;
+}
+
+FwLeaseRegistry::Result resultOf(const FwLeasePure::State &st) {
+  auto c = FwLeasePure::counts(st);
+  FwLeaseRegistry::Result r;
+  r.fwd4Users = c.fwd4;
+  r.fwd6Users = c.fwd6;
+  r.natUsers = c.slots;
+  return r;
+}
+
+} // namespace
+
+namespace FwLeaseFile {
+
+FwLeaseRegistry::Result acquire(const std::string &path, const FwLeaseRegistry::SysctlIo &io,
+                                unsigned jid, bool want4, bool want6,
+                                const std::function<bool(unsigned)> &isLive) {
+  LockedFile f(path);
+  auto st = loadReconciled(f, path, io, isLive);
+  FwLeasePure::Entry e;
+  FwLeasePure::Transition t;
+  std::string err;
+  if (!FwLeasePure::acquire(st, jid, /*wantSlot=*/false, want4, want6, e, t, err))
+    throw std::runtime_error("fw lease file " + path + ": " + err);
+  FwLeaseRegistry::applyTransition(st, t, io);
+  f.write(FwLeasePure::serialize(st));
+  return resultOf(st);
+}
+
+FwLeaseRegistry::Result release(const std::string &path, const FwLeaseRegistry::SysctlIo &io,
+                                unsigned jid,
+                                const std::function<bool(unsigned)> &isLive) {
+  LockedFile f(path);
+  auto st = loadReconciled(f, path, io, isLive);
+  bool found = false;
+  auto t = FwLeasePure::release(st, jid, found);
+  if (found) FwLeaseRegistry::applyTransition(st, t, io);
+  f.write(FwLeasePure::serialize(st));
+  auto r = resultOf(st);
+  r.released = found;
+  return r;
+}
+
 }

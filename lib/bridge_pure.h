@@ -33,6 +33,11 @@ std::string createCommandArgs(const std::string &name);
 // 1.1.82: from `ifconfig <bridge>` output.
 std::vector<std::string> members(const std::string &ifconfigOutput);
 bool isAutoCreated(const std::string &ifconfigOutput);
+
+// 1.1.83: a bridge crate made, with no member left besides `ownMember`
+// (the caller's epair half, "" when it is out already) — the one to
+// remove. Both the root path and crated's bridge_del_member ask this.
+bool isUnusedAutoBridge(const std::string &ifconfigOut, const std::string &ownMember = "");
 bool hasInet4(const std::string &ifconfigOutput, const std::string &addr);
 
 // What the runtime should do given (existing, autoCreateOptIn) state.

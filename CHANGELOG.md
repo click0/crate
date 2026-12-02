@@ -6,6 +6,169 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.83] — 2026-12-02
+
+**The second pass over the network on FreeBSD 14.5: what 1.1.82 left
+open in TODO §3, and what running it found. NAT `ipv6: true` could not
+give a jail an address (the prefix was not hexadecimal) and, once it
+could, took the host's own IPv6 default route away. With ipfw as the
+backend a bridge/auto jail had no way out. The host stayed a router
+after the jails were gone. And a `firewall:` policy on a jail bridged to
+a LAN was loaded and never applied.**
+
+#### Changed behaviour — read before upgrading
+
+- **A `firewall:` section the host cannot enforce is an error.**
+  `mode: passthrough` / `mode: netgraph` with `firewall:` is refused by
+  `crate validate`; a jail bridged to a LAN (static address or DHCP)
+  with `firewall:` does not start while
+  `net.link.bridge.pfil_member` is 0 (the FreeBSD 14 default) — set it
+  to 1 in `sysctl.conf`, or use `mode: auto` with a `network_pool`. Such
+  jails ran before, unfiltered.
+- The NAT-mode IPv6 prefix is `fd00:c7a7:e::/48` (it was
+  `fd00:cra7:e::/48`, which no ifconfig accepts). Beyond the host the
+  address is translated by pf; `/etc/pf.conf` needs the `nat-anchor`
+  and `rdr-anchor` lines of 1.1.82.
+- `net.inet.ip.forwarding` is switched on only for jails the host
+  routes for — NAT mode, and a bridge jail on a `network_pool` — and is
+  put back by the last of them. A host whose jails are bridged to a
+  LAN, passed through or on netgraph is no longer made a router; if you
+  relied on that side effect, set the sysctl yourself.
+- With ipfw as the backend, a bridge/auto jail's outbound rule is in a
+  slot of the 50000 range (`nat 50000 … from <jail> … out xmit`), not at
+  40000+2·jid with a NAT instance 30000+jid of its own.
+- Under rootless an auto-created bridge is removed with its last
+  member.
+
+#### Fixed
+
+- **NAT `ipv6: true` never worked** (`lib/run_pure.cpp`, `lib/run.cpp`).
+  `RunPure::epairIp6` built `fd00:cra7:e::…` — 'r' is not a hex digit —
+  and every address was refused. The epair's teardown was armed after
+  the IPv6 set-up, so each attempt, and each restart-policy retry, left
+  an epair pair. The prefix is `fd00:c7a7:e` (`kNatUlaPrefix`), and the
+  teardown is armed when the pair exists.
+- **A jail with `ipv6: true` cut the host off IPv6** (`lib/fw_lease_*`).
+  It needs `net.inet6.ip6.forwarding=1`, and a FreeBSD host that
+  forwards drops the default router of every router advertisement
+  (`nd6_ra_input`) — seen on 14.5: after the next RA the host's default
+  route had moved off its uplink. `net.inet6.ip6.rfc6204w3` is set with
+  it and restored with it.
+- **The jail's unique-local address reached nothing beyond the host**
+  (`lib/run.cpp`, `lib/auto_fw_pure`). The design was "no NAT, IPv6
+  addresses are global", with an address nobody routes back to. pf
+  translates it: `nat on <ext> inet6 from <jail6> to any -> <host6>` in
+  the jail's anchor (`formatSnat6AnchorLine`), loaded together with the
+  `firewall:` policy. Without pf, or with no global address on the
+  uplink, crate says what the jail has.
+- **IPv6 port forwards did nothing** (`lib/run_net.cpp`). The rule was
+  `ipfw fwd <jail6>,<port> … to me6 <port> in`; fwd changes the next
+  hop, not the destination, and ignores the port for an address that is
+  not local. They are pf `rdr inet6` lines (`formatRdr6AnchorLine`).
+  `outbound` without `lan` now also denies the host's IPv6 LAN.
+- **ipfw as the backend of a bridge/auto jail: no outbound connectivity**
+  (`lib/run_net.cpp`, `lib/run.cpp`; TODO §3 MED). Each jail had a NAT
+  instance of its own with one rule, for what it sends; nothing handed
+  the answers back. The jail is a user of the NAT instance that
+  NAT-mode jails share — it has the inbound rule, counted by users —
+  and adds its outbound rule in a slot (`RunNet::setupBridgeIpfwNat`).
+  Gone with the old path: its `redirect_port` clauses (inbound-* is
+  refused outside NAT mode since 1.1.71) and the `nat … tcp from me to
+  me` hairpin, which sent the host's own loopback TCP through the
+  jail's NAT. On a host with neither pf nor ipfw root loads ipfw the
+  way NAT mode does (1.1.81). `crate doctor` looks for the shared
+  instance.
+- **The host stayed a router** (`lib/run.cpp`, `lib/fw_lease_registry`;
+  TODO §3 MED). Root's `crate run` switched `net.inet.ip.forwarding`
+  on for every `net:` jail and restored it from the outbound teardown
+  of the one jail that had seen it 0: an inbound-only jail, any
+  bridge / passthrough / netgraph jail, and two jails stopped in the
+  "wrong" order all left it at 1. `net.inet6.ip6.forwarding` went back
+  to 0 under any other IPv6 jail still running. Both are counted
+  references now — `FwLeaseFile`, crated's lease model in a flock'ed
+  `/var/run/crate/ctx-forwarding` for the root path, with the leases of
+  jails that are gone dropped on every call.
+- **Rootless: a NAT jail started next to a bridge jail had no NAT**
+  (`lib/fw_lease_pure`, `lib/privops_wire_pure`). The shared NAT rule
+  was made by "the first holder of an IPv4 forwarding reference", and
+  bridge jails held one too. The lease replies carry `nat_users`, the
+  leases with a slot, and the rule follows that.
+- **`firewall:` on a jail bridged to a LAN was never applied**
+  (`lib/run.cpp`). pf sees a bridge's traffic only where the host
+  routes it, unless `net.link.bridge.pfil_member` is on — 0 on FreeBSD
+  14. Seen on 14.5: `Evaluations: 0` on the anchor's rules, and the
+  "blocked" ping answered. See "Changed behaviour". With DHCP the
+  policy was skipped with a warning; it is scoped on the lease's
+  address, which `configureDhcp` reads from dhclient's lease file.
+- **`firewall:` with passthrough or netgraph: no policy, no word**
+  (`lib/spec_pure.cpp`). The traffic never passes the host's pf.
+- **ipfw NAT instances were never deleted** (`lib/run_net.cpp`).
+  `nat 50000 config ip <host>` stayed after the last jail, and so did
+  every inbound instance with its `redirect_port` table.
+- **Under rootless the auto-created bridge stayed for good**
+  (`daemon/privops_handlers.cpp`, `lib/bridge_pure`). crated removes a
+  bridge that carries crate's mark when `bridge_del_member` takes its
+  last member out; no verb removes a bridge by name.
+- **passthrough with `static-mac`: the NIC came back with the jail's
+  MAC** (`lib/run_net.cpp`). The host's MAC is remembered and put back.
+  The reclaim is armed before the MAC and the VLAN are set.
+- **A host on local_unbound gave its NAT jails no DNS** (`lib/run.cpp`,
+  `lib/run_pure.cpp`). `nameserver 127.0.0.1`, copied into the jail, is
+  the jail itself. The jail gets the first IPv4 `forward-addr` of
+  `/var/unbound/forward.conf`; without one crate says so.
+- `FwLeasePure::parse` took jids up to 65535: a lease of a later jail
+  was written and then refused at crated's next start (FreeBSD's limit
+  is 999999).
+
+#### Checked on FreeBSD 14.5 (the QEMU guest of 1.1.82; root and rootless)
+
+- NAT `ipv6: true`: addresses, ping6 to the host's side; without pf the
+  note; with pf ping6 to the gateway beyond the host and a TCP port
+  forward reached from a second jail; `rtsol` with the jail running —
+  the host's default route stays (and goes with `rfc6204w3` at 0); two
+  jails stopped one after the other — the sysctls go back with the
+  last. The same through crated.
+- auto + pool through ipfw: ping, DNS and HTTP out; two jails, the one
+  that made the bridge and the NAT rule stopped first, the other still
+  online; nothing left after the second. Rootless next to a NAT-mode
+  jail, either stopped first.
+- An inbound-only NAT jail: forwarding back to 0, no NAT instance left.
+- `firewall:` on a DHCP bridge jail: refused with `pfil_member=0`
+  (nothing left behind); with 1 — HTTP and DNS pass, ping is dropped.
+  auto + pool: applied, with the note. passthrough: refused by
+  `validate`.
+- passthrough with `static-mac` and `ip6: slaac`: the NIC's MAC back.
+  The IPv6 address and `accept_rtadv` it "came back with" in 1.1.82
+  are the host's own rc.conf (`ifconfig_DEFAULT`), applied by devd when
+  the interface returns: with RA off for that NIC in rc.conf it returns
+  clean. The kernel resets both when an interface changes vnet.
+- A host resolver of 127.0.0.1 with and without a forward.conf.
+
+#### Left open
+
+- The `firewall:` policy is scoped on the jail's source address, and a
+  vnet jail's root can change its address (TODO §3, MED).
+- `ip: dhcp` still waits dhclient's 60 s on a segment without a server;
+  netgraph takes one jail per NIC; port forwards for a jail on a
+  `network_pool`. Root's and crated's forwarding references are two
+  books. All in TODO.
+- Still not run anywhere: `gui/mode: gpu`, the `drm` backend and seatd,
+  real PipeWire / PulseAudio, a spec with `pkg/install`, IPsec /
+  WireGuard, `network_pool6`.
+
+#### Tests
+
+- `run_pure_test` (the prefix is hexadecimal, `needsIp4Forwarding`,
+  `autoFwBackend`, `dhclientLeaseAddress`, `ifconfigEther`,
+  `unboundForwarders`); `auto_fw_pure_test: nat66_anchor_lines`;
+  `fw_lease_pure_test: ipv6_forwarding_keeps_router_advertisements`
+  (FwLeaseFile, `origra6`, `nat_users`, jids past 65535);
+  `bridge_pure_test` (`isUnusedAutoBridge`); `spec_validate_test:
+  firewall_needs_a_mode_the_host_filters`; the lease replies in
+  `privops_wire_pure_test`.
+
+---
+
 ## [1.1.82] — 2026-12-02
 
 **The network modes that had never been run — bridge, auto, netgraph,

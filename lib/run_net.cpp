@@ -8,7 +8,10 @@
 #include "spec.h"
 #include "net.h"
 #include "ctx.h"
+#include "fw_lease_registry.h"   // 1.1.83
+#include "locs.h"                // 1.1.83
 #include "ifconfig_ops.h"
+#include "ipfw_ops.h"            // 1.1.83
 #include "netgraph_ops.h"
 #include "pfctl_ops.h"
 #include "pathnames.h"
@@ -19,6 +22,7 @@
 #include "fs_beneath.h"   // 1.1.76
 
 #include <rang.hpp>
+#include <fcntl.h>    // 1.1.83
 #include <unistd.h>   // 1.1.82: usleep
 
 #include <iostream>
@@ -333,8 +337,109 @@ void destroyEpair(const std::string &ifaceA) {
   teardownIface(ifaceA);
 }
 
+// 1.1.83
+static FwLeaseRegistry::SysctlIo forwardingSysctlIo() {
+  FwLeaseRegistry::SysctlIo io;
+  io.get = [](const char *n) { return Util::getSysctlInt(n); };
+  io.set = [](const char *n, int v) { Util::setSysctlInt(n, v); };
+  return io;
+}
+
+static bool jailIsLive(unsigned jid) {
+  auto j = JailQuery::getJailByJid((int)jid);
+  return j && !j->dying;
+}
+
+std::pair<unsigned, unsigned> acquireForwardingRoot(int jid, bool want4, bool want6) {
+  auto r = FwLeaseFile::acquire(Locations::ctxForwardingFilePath, forwardingSysctlIo(),
+                                (unsigned)jid, want4, want6, jailIsLive);
+  return {r.fwd4Users, r.fwd6Users};
+}
+
+void releaseForwardingRoot(int jid) {
+  try {
+    FwLeaseFile::release(Locations::ctxForwardingFilePath, forwardingSysctlIo(),
+                         (unsigned)jid, jailIsLive);
+  } catch (const std::exception &e) {
+    WARN("forwarding references: " << e.what())
+  }
+}
+
+unsigned sharedNatNumber() { return fwRuleRangeOutBase; }
+
 void removeCommonOutRule() {
   removeIpfwRulePrivopsOrLocal(fwRuleRangeOutBase, "destroy shared outbound firewall rule");
+  deleteIpfwNatPrivopsOrLocal(fwRuleRangeOutBase);   // 1.1.83: the instance too
+}
+
+// 1.1.83: `ipfw nat <N> delete`. The rules were removed at teardown and
+// the instances never: `nat 50000 config ip <host>` stayed after the
+// last jail, and so did every inbound instance with its redirect_port
+// table (reconfigured by the next jail that drew the slot).
+void deleteIpfwNatPrivopsOrLocal(unsigned natId) {
+  try {
+    std::string sock = PrivOpsClient::detectSocketPath();
+    if (!sock.empty()) {
+      auto resp = PrivOpsClient::sendRequest(sock, PrivOpsClient::buildDeleteIpfwNat(natId));
+      if (!resp.transportError.empty() || resp.status >= 400)
+        WARN("privops delete_ipfw_nat " << natId << " failed: "
+             << (resp.transportError.empty() ? "status " + std::to_string(resp.status) + " " + resp.body
+                                             : resp.transportError))
+      return;
+    }
+    IpfwOps::deleteNat(natId);
+  } catch (const std::exception &e) {
+    WARN("ipfw nat " << natId << " delete: " << e.what())
+  }
+}
+
+// 1.1.83: the shared outbound NAT — instance <base> aliasing to the
+// host's address and the one rule that hands it what comes back. One
+// per host, whoever needs it: NAT-mode jails and, since 1.1.83, bridge
+// jails on a network_pool with ipfw as the backend. sharedMode as for
+// setupFirewallRules.
+static void acquireSharedNat(const GatewayInfo &gw, int sharedMode) {
+  auto natS = std::to_string(fwRuleRangeOutBase);
+  auto create = [&]() {
+    ipfwExec({"nat", natS, "config", "ip", gw.hostIP}, "configure the shared NAT instance");
+    ipfwExec({"add", natS, "nat", natS, "all", "from", "any", "to", gw.hostIP, "in", "recv", gw.iface},
+             "add the shared inbound NAT rule");
+  };
+  if (sharedMode == 0) {
+    std::unique_ptr<Ctx::FwUsers> fwUsers(Ctx::FwUsers::lock());
+    try {
+      if (fwUsers->isEmpty())
+        create();
+      fwUsers->add(::getpid());
+    } catch (...) { fwUsers->unlock(); throw; }
+    fwUsers->unlock();
+  } else if (sharedMode == 1) {   // 1.1.57: first rootless user per crated
+    create();
+  }
+}
+
+// Root path only (sharedMode 0); rootless: release_fw_lease + removeCommonOutRule.
+static void releaseSharedNatRoot() {
+  std::unique_ptr<Ctx::FwUsers> fwUsers(Ctx::FwUsers::lock());
+  fwUsers->del(::getpid());
+  if (fwUsers->isEmpty())
+    removeCommonOutRule();
+  fwUsers->unlock();
+}
+
+RunAtEnd setupBridgeIpfwNat(const std::string &jailIp, const GatewayInfo &gw,
+                            unsigned fwSlot, int sharedMode) {
+  auto ruleOutNo = fwRuleRangeOutBase + fwSlot * fwSlotSize + 1;
+  acquireSharedNat(gw, sharedMode);
+  RunAtEnd cleanup([ruleOutNo, sharedMode]() {
+    removeIpfwRulePrivopsOrLocal(ruleOutNo, "destroy firewall rule");
+    if (sharedMode == 0)
+      releaseSharedNatRoot();
+  });
+  ipfwExec({"add", std::to_string(ruleOutNo), "nat", std::to_string(fwRuleRangeOutBase),
+            "all", "from", jailIp, "to", "any", "out", "xmit", gw.iface},
+           "add the jail's outbound NAT rule");
+  return cleanup;
 }
 
 void setInet6AddrPrivopsOrLocal(const std::string &iface, const std::string &addr,
@@ -357,10 +462,10 @@ void setInet6AddrPrivopsOrLocal(const std::string &iface, const std::string &add
 RunAtEnd setupFirewallRules(const Spec &spec, const EpairInfo &epair,
                             const GatewayInfo &gw, unsigned fwSlot,
                             const std::string &nameserverIp,
-                            int origIpForwarding, bool logProgress,
                             const std::string &ipv6Addr,
                             const std::string &ipv6Iface,
-                            int sharedMode) {
+                            int sharedMode,
+                            const std::string &hostLan6) {
   auto optionNet = spec.optionNet();
   if (!optionNet)
     return RunAtEnd();
@@ -430,14 +535,11 @@ RunAtEnd setupFirewallRules(const Spec &spec, const EpairInfo &epair,
   auto fwRuleInNo  = fwRuleRangeInBase + fwSlot * fwSlotSize + 1;
   auto fwNatInNo = fwRuleInNo;
   auto fwNatOutCommonNo = fwRuleRangeOutBase;
-  auto fwRuleOutCommonNo = fwRuleRangeOutBase;
   auto fwRuleOutNo = fwRuleRangeOutBase + fwSlot * fwSlotSize + 1;
-  auto fwRule6InNo = fwRuleRangeInBase + fwSlot * fwSlotSize + 2;
 
   auto ruleInS  = std::to_string(fwRuleInNo);
   auto natInS   = std::to_string(fwNatInNo);
   auto ruleOutS = std::to_string(fwRuleOutNo);
-  auto ruleOutCommonS = std::to_string(fwRuleOutCommonNo);
   auto natOutCommonS  = std::to_string(fwNatOutCommonNo);
 
   // IN rules for this epair
@@ -468,37 +570,17 @@ RunAtEnd setupFirewallRules(const Spec &spec, const EpairInfo &epair,
       execFW({"add", ruleInS, "nat", natInS, "udp", "from", epair.ipB, rangeToStr(rangePair.second), "to", "any", "out", "xmit", gw.iface});
     }
 
-    // IPv6 inbound: no NAT, use ipfw fwd to forward directly to jail IPv6 addr.
-    // IPv6 global addresses are routable, so we only need a forward rule.
-    if (hasV6) {
-      auto fwRule6InNo = fwRuleRangeInBase + fwSlot * fwSlotSize + 2;
-      auto rule6InS = std::to_string(fwRule6InNo);
-      for (auto &rangePair : optionNet->inboundPortsTcp) {
-        execFW({"add", rule6InS, "fwd", ipv6Addr + "," + rangeToStr(rangePair.second),
-                "tcp", "from", "any", "to", "me6", rangeToStr(rangePair.first), "in"});
-      }
-      for (auto &rangePair : optionNet->inboundPortsUdp) {
-        execFW({"add", rule6InS, "fwd", ipv6Addr + "," + rangeToStr(rangePair.second),
-                "udp", "from", "any", "to", "me6", rangeToStr(rangePair.first), "in"});
-      }
-    }
+    // 1.1.83: no IPv6 rule here. This used to add `fwd <jail6>,<port> …
+    // to me6 <port> in`: ipfw's fwd changes the next hop, not the
+    // destination, and ignores the port for an address that is not
+    // local — the jail got packets addressed to the host and dropped
+    // them. The IPv6 port forwards are pf rdr lines in the jail's anchor
+    // (run.cpp, AutoFwPure::formatRdr6AnchorLine).
   }
 
   // OUT common rules
-  if (optionNet->allowOutbound()) {
-    if (sharedMode == 0) {
-      std::unique_ptr<Ctx::FwUsers> fwUsers(Ctx::FwUsers::lock());
-      if (fwUsers->isEmpty()) {
-        execFW({"nat", natOutCommonS, "config", "ip", gw.hostIP});
-        execFW({"add", ruleOutCommonS, "nat", natOutCommonS, "all", "from", "any", "to", gw.hostIP, "in", "recv", gw.iface});
-      }
-      fwUsers->add(::getpid());
-      fwUsers->unlock();
-    } else if (sharedMode == 1) {   // 1.1.57: first rootless user per crated
-      execFW({"nat", natOutCommonS, "config", "ip", gw.hostIP});
-      execFW({"add", ruleOutCommonS, "nat", natOutCommonS, "all", "from", "any", "to", gw.hostIP, "in", "recv", gw.iface});
-    }
-  }
+  if (optionNet->allowOutbound())
+    acquireSharedNat(gw, sharedMode);   // 1.1.83: shared with setupBridgeIpfwNat
 
   // OUT per-epair rules: 1. whitewashes, 2. bans, 3. nats
   if (optionNet->allowOutbound()) {
@@ -525,21 +607,18 @@ RunAtEnd setupFirewallRules(const Spec &spec, const EpairInfo &epair,
     execFW({"add", rule6S, "deny", "udp", "from", ipv6Addr, "to", "any", "53"});
     if (!optionNet->outboundHost)
       execFW({"add", rule6S, "deny", "ip6", "from", ipv6Addr, "to", "me6"});
+    // 1.1.83: `outbound` without `lan` was an IPv4-only promise
+    if (!optionNet->outboundLan && !hostLan6.empty())
+      execFW({"add", rule6S, "deny", "ip6", "from", ipv6Addr, "to", hostLan6});
     execFW({"add", rule6S, "allow", "ip6", "from", ipv6Addr, "to", "any", "out", "xmit", v6Iface});
     execFW({"add", rule6S, "allow", "ip6", "from", "any", "to", ipv6Addr, "in", "recv", v6Iface});
   }
 
   // cleanup callback
-  return RunAtEnd([fwRuleInNo, fwRule6InNo, fwRuleOutNo, fwRuleOutCommonNo, fwRule6OutNo, hasV6, optionNet, origIpForwarding, logProgress, sharedMode]() {
+  return RunAtEnd([fwRuleInNo, fwRuleOutNo, fwRule6OutNo, hasV6, optionNet, sharedMode]() {
     if (optionNet->allowInbound()) {
       removeIpfwRulePrivopsOrLocal(fwRuleInNo, "destroy firewall rule");
-      if (hasV6) {
-        try {
-          removeIpfwRulePrivopsOrLocal(fwRule6InNo, "destroy IPv6 inbound firewall rule");
-        } catch (const std::exception &e) {
-          WARN("failed to delete IPv6 inbound rule " << fwRule6InNo << ": " << e.what())
-        }
-      }
+      deleteIpfwNatPrivopsOrLocal(fwRuleInNo);   // 1.1.83: the redirect_port instance (same number)
     }
     if (optionNet->allowOutbound()) {
       removeIpfwRulePrivopsOrLocal(fwRuleOutNo, "destroy firewall rule");
@@ -550,19 +629,10 @@ RunAtEnd setupFirewallRules(const Spec &spec, const EpairInfo &epair,
           WARN("failed to delete IPv6 firewall rule " << fwRule6OutNo << ": " << e.what())
         }
       }
-      if (sharedMode == 0) {   // 1.1.57: rootless leaves this to release_fw_lease
-        std::unique_ptr<Ctx::FwUsers> fwUsers(Ctx::FwUsers::lock());
-        fwUsers->del(::getpid());
-        if (fwUsers->isEmpty()) {
-          removeIpfwRulePrivopsOrLocal(fwRuleOutCommonNo, "destroy firewall rule");
-          if (origIpForwarding == 0) {
-            if (logProgress)
-              std::cerr << rang::fg::gray << "restoring net.inet.ip.forwarding to 0" << rang::style::reset << std::endl;
-            Util::setSysctlInt("net.inet.ip.forwarding", 0);
-          }
-        }
-        fwUsers->unlock();
-      }
+      // 1.1.57: rootless leaves this to release_fw_lease.
+      // 1.1.83: net.inet.ip.forwarding is the lease's (releaseForwardingRoot)
+      if (sharedMode == 0)
+        releaseSharedNatRoot();
     }
   });
 }
@@ -576,6 +646,15 @@ PassthroughInfo passthroughInterface(int jid, const std::string &jidStr,
     const std::function<void(const std::vector<std::string>&, const std::string&)> &execInJail) {
   PassthroughInfo info;
   info.iface = iface;
+
+  // 1.1.83: remember the MAC — static-mac changes it in the jail, and
+  // an interface keeps its MAC across vnets.
+  try {
+    info.hostMac = RunPure::ifconfigEther(
+      Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, iface}, "read the passthrough interface"));
+  } catch (const std::exception &) {
+    // not readable (rootless: the move below is refused anyway)
+  }
 
   // set the lo0 IP address
   execInJail({CRATE_PATH_IFCONFIG, "lo0", "inet", "127.0.0.1"}, "set up the lo0 interface in jail");
@@ -615,12 +694,36 @@ void reclaimPassthroughInterface(const PassthroughInfo &info,
   // interface is on the host already — `crate stop` removed the jail and
   // the kernel returned the NIC — there is nothing to reclaim; a failure
   // is a warning, not an exception in the middle of the teardown.
-  if (Util::interfaceExists(info.iface)) return;
+  if (!Util::interfaceExists(info.iface)) {
+    try {
+      moveFromVnetPrivopsOrLocal(info.iface, jailName);
+    } catch (const std::exception &e) {
+      WARN("passthrough: " << e.what() << " — " << info.iface
+           << " returns to the host when the jail's vnet is gone")
+    }
+  }
+  restorePassthroughHostState(info);
+}
+
+// 1.1.83: the NIC came back with the jail's static-mac MAC. Nothing
+// else of the jail's stays on it: the kernel purges the addresses and
+// resets the nd6 flags when an interface changes vnet, and devd then
+// applies the host's rc.conf to it as to a new interface (an
+// ifconfig_DEFAULT with accept_rtadv gives it a SLAAC address again —
+// that is the host's configuration, seen on 14.5 and taken for the
+// jail's in 1.1.82).
+void restorePassthroughHostState(const PassthroughInfo &info) {
+  if (info.hostMac.empty() || ::geteuid() != 0) return;   // passthrough is root's
+  // `crate stop` may have removed the jail: the interface is on its way back
+  for (int i = 0; i < 50 && !Util::interfaceExists(info.iface); i++)
+    ::usleep(100000);
   try {
-    moveFromVnetPrivopsOrLocal(info.iface, jailName);
+    auto out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, info.iface}, "read the passthrough interface");
+    if (RunPure::ifconfigEther(out) != info.hostMac)
+      Util::execCommand({CRATE_PATH_IFCONFIG, info.iface, "ether", info.hostMac},
+                        "restore the MAC of the passthrough interface");
   } catch (const std::exception &e) {
-    WARN("passthrough: " << e.what() << " — " << info.iface
-         << " returns to the host when the jail's vnet is gone")
+    WARN("passthrough: " << info.iface << " is back, with the jail's MAC: " << e.what())
   }
 }
 
@@ -791,11 +894,10 @@ void destroyBridgeEpair(const BridgeInfo &info) {
 void destroyAutoBridgeIfUnused(const std::string &bridgeIface, const std::string &ownMember) {
   if (!Util::interfaceExists(bridgeIface)) return;
   const auto out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, bridgeIface}, "query the bridge");
-  if (!BridgePure::isAutoCreated(out)) return;   // the operator's
-  for (const auto &m : BridgePure::members(out))
-    if (m != ownMember) return;                  // another jail is on it
+  if (!BridgePure::isUnusedAutoBridge(out, ownMember)) return;
   // Under rootless the bridge is host state no tenant may remove
-  // (teardown_iface takes epair halves only): it stays for the next run.
+  // (teardown_iface takes epair halves only). 1.1.83: crated removes it
+  // itself when bridge_del_member takes the last member out.
   if (!PrivOpsClient::detectSocketPath().empty()) return;
   IfconfigOps::destroyInterface(bridgeIface);
 }
@@ -819,7 +921,7 @@ void ensureAutoBridgeGateway(const std::string &bridgeIface, const std::string &
 // IP configuration for bridge/passthrough/netgraph modes
 //
 
-void configureDhcp(const std::string &jailSideIface,
+std::string configureDhcp(const std::string &jailSideIface,
     const std::string &jailPath, int jid, const std::string &jidStr,
     const std::function<void(const std::vector<std::string>&, const std::string&)> &execInJail) {
   // Write SYNCDHCP config to jail's rc.conf (1.1.76: FsBeneath — no
@@ -850,6 +952,18 @@ void configureDhcp(const std::string &jailSideIface,
     ERR2("run_net", "no DHCP lease on " << jailSideIface
          << ": dhclient gave up after its timeout — is there a DHCP server on that segment?")
   }
+  // 1.1.83: which address — for the `firewall:` policy and `crate list`
+  std::string leased;
+  try {
+    int fd = FsBeneath::open(jailPath, "/var/db/dhclient.leases." + jailSideIface, O_RDONLY);
+    std::string text; char buf[4096]; ssize_t n;
+    while ((n = ::read(fd, buf, sizeof(buf))) > 0 && text.size() < (1u << 20)) text.append(buf, (size_t)n);
+    ::close(fd);
+    leased = RunPure::dhclientLeaseAddress(text);
+  } catch (const std::exception &) {
+    // no lease file where dhclient usually keeps it
+  }
+  return leased;
 }
 
 void configureStaticIp(const std::string &jailSideIface,
@@ -974,7 +1088,7 @@ void setMacAddress(const std::string &iface, const std::string &mac) {
 void ipfwExec(const std::vector<std::string> &args, const std::string &what) {
   std::string sock = PrivOpsClient::detectSocketPath();
   if (sock.empty()) {
-    std::vector<std::string> argv{CRATE_PATH_IPFW};
+    std::vector<std::string> argv{CRATE_PATH_IPFW, "-q"};   // 1.1.83: -q, `ipfw add` echoes the rule
     argv.insert(argv.end(), args.begin(), args.end());
     Util::execCommand(argv, what);
     return;

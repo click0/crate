@@ -17,6 +17,7 @@
 #include "drm_session.h"
 #include "ifconfig_ops.h"
 #include "ipfw_ops.h"
+#include "run_net.h"   // 1.1.83
 #include "jail_query.h"
 #include "net_detect.h"
 #include "pathnames.h"   // 1.1.47: CRATE_PATH_* instead of hardcoded paths
@@ -644,9 +645,10 @@ void checkAutoFwRules(Report &r) {
           "auto-mode jails — outbound traffic likely broken)"));
       }
     } else {
-      // ipfw path: presence of nat instance natIdForJail(jid).
-      // 0.8.2 conventions.
-      unsigned natId = AutoFwPure::natIdForJail(j.jid);
+      // ipfw path. 1.1.83: the NAT instance the jails share
+      // (RunNet::setupBridgeIpfwNat); 0.8.2 looked for one per jail,
+      // natIdForJail(jid), which is no longer made.
+      unsigned natId = RunNet::sharedNatNumber();
       int st = -1;
       try {
         st = Util::execCommandGetStatus(
@@ -655,11 +657,11 @@ void checkAutoFwRules(Report &r) {
       } catch (...) { st = -1; }
       if (st == 0) {
         r.checks.push_back(passCheck("auto-fw", j.name,
-          "ipfw NAT instance " + std::to_string(natId)
+          "shared ipfw NAT instance " + std::to_string(natId)
           + " present (auto-fw active)"));
       } else {
         r.checks.push_back(warnCheck("auto-fw", j.name,
-          "no ipfw NAT instance " + std::to_string(natId)
+          "no shared ipfw NAT instance " + std::to_string(natId)
           + " — auto-fw inactive (OK for jails not using mode:auto; "
           "FAIL for auto-mode jails — outbound traffic likely broken)"));
       }

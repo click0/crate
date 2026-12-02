@@ -204,7 +204,10 @@ remain uid-blind; the gate runs ahead of them.
 >    `create_bridge` add host interfaces. (`create_bridge` takes a name
 >    of the form `bridge<N>` or, since 1.1.82, `crate<N>`; with
 >    `pool_gateway` the daemon gives the new bridge the gateway address
->    of its own `network_pool` — the request carries no address.)
+>    of its own `network_pool` — the request carries no address. Since
+>    1.1.83 `bridge_del_member` removes a bridge that carries crate's
+>    mark once its last member is out; there is no verb that removes a
+>    bridge by name.)
 >
 > The 1.1.12 → 1.1.71 gates close cross-tenant ZFS-dataset, RCTL
 > umbrella, jid-, name-, path-scoped, create-jail-path, mount-source and

@@ -156,6 +156,31 @@ std::string formatRdrAnchorLine(const std::string &externalIface,
                        jailAddr, jailPortLo, jailPortHi) + "\n";
 }
 
+std::string formatSnat6AnchorLine(const std::string &externalIface,
+                                  const std::string &jailAddr6,
+                                  const std::string &hostAddr6) {
+  if (!validateExternalIface(externalIface).empty()
+      || !NetAddrPure::isV6(jailAddr6) || !NetAddrPure::isV6(hostAddr6))
+    return "";
+  return "nat on " + externalIface + " inet6 from " + jailAddr6 + " to any -> " + hostAddr6 + "\n";
+}
+
+std::string formatRdr6AnchorLine(const std::string &proto,
+                                 const std::string &hostAddr6,
+                                 unsigned hostPortLo, unsigned hostPortHi,
+                                 const std::string &jailAddr6,
+                                 unsigned jailPortLo, unsigned jailPortHi) {
+  if (!validateProto(proto).empty()
+      || !NetAddrPure::isV6(jailAddr6) || !NetAddrPure::isV6(hostAddr6)
+      || !validatePort(hostPortLo).empty() || !validatePort(hostPortHi).empty()
+      || !validatePort(jailPortLo).empty() || !validatePort(jailPortHi).empty()
+      || hostPortLo > hostPortHi || jailPortLo > jailPortHi)
+    return "";
+  return "rdr inet6 proto " + proto + " from any to " + hostAddr6
+       + " port " + formatPortToken(hostPortLo, hostPortHi)
+       + " -> " + jailAddr6 + " port " + formatPortToken(jailPortLo, jailPortHi) + "\n";
+}
+
 // --- ipfw alternative backend ---
 
 namespace {

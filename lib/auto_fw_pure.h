@@ -124,6 +124,23 @@ std::string formatRdrAnchorLine(const std::string &externalIface,
                                 const std::string &jailAddr,
                                 unsigned jailPortLo, unsigned jailPortHi);
 
+// 1.1.83: NAT-mode `ipv6: true`. The jail's address is a unique-local
+// one, so nothing beyond the host answers it untranslated. pf lines for
+// the jail's anchor:
+//   nat on <ext> inet6 from <jail6> to any -> <host6>
+//   rdr inet6 proto <p> from any to <host6> port <h> -> <jail6> port <j>
+// The rdr names no interface: a neighbour jail reaches the forwarded
+// port as well. Both return "" when an address is not IPv6, the
+// interface name is bad or a port is out of range.
+std::string formatSnat6AnchorLine(const std::string &externalIface,
+                                  const std::string &jailAddr6,
+                                  const std::string &hostAddr6);
+std::string formatRdr6AnchorLine(const std::string &proto,
+                                 const std::string &hostAddr6,
+                                 unsigned hostPortLo, unsigned hostPortHi,
+                                 const std::string &jailAddr6,
+                                 unsigned jailPortLo, unsigned jailPortHi);
+
 // --- ipfw alternative backend (0.8.2) ---
 //
 // Operators using ipfw instead of pf get the same auto-fw via

@@ -1555,7 +1555,8 @@ machine with a GPU and sound: the `drm` backend with seatd (the socket
 goes in as `<dir>/.crate-sock-seatd.sock` + a symlink now), `gui/mode:
 gpu`, real PipeWire / PulseAudio clients. `nested` and Wayland under
 rootless ran on 2026-12-02 (§4w). The bridge, auto, netgraph and
-passthrough modes and pf: §4x.
+passthrough modes and pf: §4x. NAT `ipv6: true` and the ipfw backend
+of bridge/auto: §4y.
 
 Pass criteria: a crate is created on the newest release; a non-root
 operator runs, lists and stops a GUI crate through crated and nothing
@@ -1677,8 +1678,83 @@ and reaches a host beyond the gateway; a frame of a `vlan:` jail is
 tagged; the policy passes what it allows and nothing else; stopping
 jails in any order leaves no epair, no netgraph node of crate's, no
 anchor, and no bridge that crate created; the host's own NICs are as
-they were. With ipfw as the backend of a bridge/auto jail expect the
-warning that outbound NAT is incomplete, and no connectivity (TODO §3).
+they were. With ipfw as the backend of a bridge/auto jail see §4y
+(before 1.1.83: a warning and no connectivity).
+
+---
+
+## 4y. 1.1.83 — NAT IPv6, the ipfw backend of bridge/auto, forwarding, firewall scope
+
+The host of §4x, with an IPv6 default route learned from router
+advertisements on its uplink (`ifconfig_<if>_ipv6="inet6 accept_rtadv"`).
+Start with no jail, pf and ipfw unloaded, `net.inet.ip.forwarding`,
+`net.inet6.ip6.forwarding` and `net.inet6.ip6.rfc6204w3` all 0.
+
+```sh
+# NAT mode with IPv6               spec: net: {ipv6: true, outbound: all}
+crate run -f nat6.crate &          # was: ifconfig refuses "fd00:cra7:e::101"
+#   without pf: "net/ipv6: the jail's address fd00:c7a7:e::102 is unique-local — this host answers it …"
+jexec <jid> ping6 -c 2 fd00:c7a7:e::101        # the host's side answers
+sysctl net.inet6.ip6.forwarding net.inet6.ip6.rfc6204w3    # 1 1
+rtsol <uplink>; netstat -rn6 | grep default    # the host's default route is still there
+#   (with rfc6204w3 at 0 the next RA removes it: that is what 1.1.82 did to a SLAAC host)
+cat /var/run/crate/ctx-forwarding  # orig4 0 orig6 0 origra6 0, one line per jail
+crate stop <jid>; sysctl net.inet.ip.forwarding net.inet6.ip6.forwarding net.inet6.ip6.rfc6204w3   # 0 0 0
+ipfw nat show config               # nothing: instance 50000 goes with its last user
+
+# the same with pf                 spec A: … inbound-tcp: {8080: 80}; spec B: net: {ipv6: true, outbound: all}
+kldload pf; pfctl -f /etc/pf.conf; pfctl -e
+crate run -f nat6in.crate & crate run -f nat6.crate &
+jexec <A> ping6 -c 2 <an IPv6 host beyond this one>      # answered: NAT66 to the host's address
+pfctl -ss | grep fd00              # <host6>[id] (fd00:c7a7:e::102[id]) -> <target>
+jexec <A> sh -c 'echo hello | nc -6 -l 80' &
+jexec <B> nc -6 -w 5 <host's global IPv6> 8080 < /dev/null   # "hello": rdr to A's port 80
+crate stop <A>                     # B still pings; the sysctls stay 1 until B stops as well
+#   rootless: the same through crated; /var/db/crate/fw_leases.tsv has the origra6 field
+
+# auto + pool through ipfw         pfctl -d; kldunload pf     crate.yml: network_pool: 10.66.0.0/24
+crate run -f aup.crate &           # spec: net: {mode: auto}
+ipfw list | grep 5000              # 50000 nat 50000 ip from any to <host> in recv <ext>
+                                   # 50001 nat 50000 ip from 10.66.0.2 to any out xmit <ext>
+jexec <jid> fetch -qo - http://…   # works (1.1.82: SYN out, no answer back)
+cp aup.crate aup2.crate; crate run -f aup2.crate &
+crate stop <first>                 # rule 50000 and crate0 stay; the second still fetches
+crate stop <second>                # no rule, no NAT instance, no crate0, forwarding back to 0
+#   rootless, with a NAT-mode jail next to it: su -l alice -c 'crate run -f aup.crate' and
+#   'crate run -f nat.crate'; stop the first — the NAT jail keeps its connectivity;
+#   after the second crate0 is gone too (crated removes the bridge it marked)
+
+# an inbound-only NAT jail          spec: net: {outbound: none, inbound-tcp: {8081: 80}}
+crate run -f inonly.crate & crate stop <jid>
+sysctl net.inet.ip.forwarding; ipfw nat show config     # 0, and no `nat 10001 config redirect_port …`
+
+# firewall: on a jail bridged to a LAN     spec: net: {mode: bridge, bridge: bridge1, ip: dhcp},
+#                                                firewall: {default: block, allow_tcp: [80], allow_udp: [53]}
+sysctl net.link.bridge.pfil_member        # 0 on FreeBSD 14
+crate run -f brfw.crate            # refused: "… pf does not see bridged traffic while net.link.bridge.pfil_member is 0 …"
+sysctl net.link.bridge.pfil_member=1
+crate run -f brfw.crate &          # the rules carry the lease's address
+jexec <jid> fetch -qo - http://…   # works;  jexec <jid> ping -c 1 <gateway>  does not
+#   mode: auto + pool with pfil_member=0: starts, with the note about neighbours on the bridge
+crate validate ptfw.yml            # mode: passthrough + firewall: → "firewall: is not available with …"
+
+# passthrough with static-mac      spec: … mode: passthrough, interface: vtnet2, static-mac: true
+crate run -f ptm.crate & crate stop <jid>
+ifconfig vtnet2 | grep ether       # the NIC's own MAC again (was the jail's 58:9c:fc:…)
+
+# a host on local_unbound          /etc/resolv.conf: nameserver 127.0.0.1; /var/unbound/forward.conf: forward-addr: <resolver>
+crate run -f nat.crate &           # spec: options: [net]
+cat <jail>/etc/resolv.conf         # nameserver <resolver>, not 127.0.0.1
+jexec <jid> drill example.com      # answered
+```
+
+Pass criteria: a NAT jail with `ipv6: true` reaches an IPv6 host beyond
+this one through pf and is told what it has without pf; the host keeps
+its own IPv6 default route for as long as such a jail runs; the three
+sysctls, the ipfw rules and NAT instances, the pf anchors and crate's
+bridge are as they were once the last jail has stopped, in whichever
+order; a bridge/auto jail reaches the outside through ipfw; a jail
+whose `firewall:` cannot be applied does not start.
 
 ---
 

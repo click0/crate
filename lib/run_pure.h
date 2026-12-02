@@ -112,6 +112,24 @@ std::string ngctlShowName(const std::string &showOutput);
 // stays <unnamed> while its interface is ngeth0 all the same.
 std::string ngctlIfName(const std::string &msgReply);
 
+// 1.1.83: a host that resolves through its own local_unbound has
+// `nameserver 127.0.0.1` in resolv.conf — an address that means the jail
+// itself once it is copied there. isLoopbackResolver tells that case;
+// unboundForwarders reads the resolvers unbound forwards to (the
+// `forward-addr:` lines of /var/unbound/forward.conf, IPv4 only, without
+// an @port suffix), which the jail can reach through the NAT.
+bool isLoopbackResolver(const std::string &nameserver);
+std::vector<std::string> unboundForwarders(const std::string &forwardConf);
+
+// 1.1.83: the address of the newest lease in dhclient's lease file
+// (/var/db/dhclient.leases.<iface>: `fixed-address 10.0.3.15;` in the
+// last block), "" when there is none.
+std::string dhclientLeaseAddress(const std::string &leasesText);
+
+// 1.1.83: the MAC in `ifconfig <iface>` output ("ether
+// 52:54:00:aa:00:02"; not the "hwaddr" line), "" when there is none.
+std::string ifconfigEther(const std::string &ifconfigOut);
+
 // 1.1.70: the container name of a RUNNING jail. The privops path names
 // the jail "<name>_pid<N>" (containerNameOf); the root path creates it
 // without a name, so the kernel calls it by its jid ("12") — there the
@@ -148,12 +166,26 @@ ContainerChoice chooseContainer(const std::vector<JailRef> &jails, const std::st
 // data from another process and used to be substr()'d blindly.
 bool epairUnit(const std::string &ifname, unsigned &unitOut);
 
+// 1.1.83: the firewall that translates for a bridge jail on a
+// network_pool: `configured` (firewall_backend of crate.yml) when it is
+// "pf", "ipfw" or "none"; else pf when the kernel has it, else ipfw when
+// the kernel has it, else "ipfw" for a run that may load it and "" for
+// one that may not.
+std::string autoFwBackend(const std::string &configured, bool pfPresent, bool ipfwPresent,
+                          bool mayLoadIpfw);
+
+// 1.1.83: does this jail need the host to route IPv4 — NAT mode, or a
+// bridge jail that takes its address from a configured network_pool.
+bool needsIp4Forwarding(bool natMode, bool bridgeIpAuto, bool poolConfigured);
+
 // 1.1.44: NAT-mode IPv6 point-to-point address for epair pair `num`,
 // idx 0 = host side, 1 = jail side. Each pair gets its own /126:
-// fd00:cra7:e::<0x100 + 4*num + 1 + idx>, with the offset spread over
+// <kNatUlaPrefix>::<0x100 + 4*num + 1 + idx>, with the offset spread over
 // two hextets once it exceeds 0xffff (the old "100 + 2*num" layout put
 // pairs n and n+1 into one /126 on two different host interfaces, and
 // printed an invalid literal past 0xffff).
+// 1.1.83: the prefix was "fd00:cra7:e" — not hexadecimal.
+constexpr const char *kNatUlaPrefix = "fd00:c7a7:e";      // the /48 of NAT-mode jails
 std::string epairIp6(unsigned num, unsigned idx);
 
 // 1.1.64 (TODO §17.7, firejail --noroot): the jail account the container

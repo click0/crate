@@ -162,7 +162,7 @@ bastille template myjail user/template → configuration automation
 | **Outbound control** | **Yes** (wan/lan/host/dns granularity, NAT mode) | Via firewall rules (pf/ipfw) |
 | **VLAN** | **Yes** (802.1Q, ID 1-4094, bridge/passthrough/netgraph) | **Yes** (`--vlan ID`, v0.14+) |
 | **Static MAC** | **Yes** (deterministic SHA-256, vendor OUI `58:9c:fc`) | **Yes** (`-M` flag) |
-| **IPv6** | **Yes** (NAT ULA fd00:cra7:e::/48, SLAAC for bridge/passthrough/netgraph, static IPv6) | **Yes** (dual-stack `-D`, SLAAC, IPv6 rdr in v1.4) |
+| **IPv6** | **Yes** (NAT ULA fd00:c7a7:e::/48, SLAAC for bridge/passthrough/netgraph, static IPv6) | **Yes** (dual-stack `-D`, SLAAC, IPv6 rdr in v1.4) |
 | **Dynamic epair** | **Yes** (`ifconfig epair create`, auto-numbered) | **Yes** (`e0a_jailname`/`e0b_jailname`, v1.0+) |
 | **Multiple interfaces** | **Yes** (primary + extra interfaces, each with independent mode/IP/VLAN) | **Yes** (`bastille network add/remove`, v0.14+) |
 | **Named networks** | **Yes** (reusable network profiles in system config, reference by name) | No |

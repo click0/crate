@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <vector>
 
 using namespace FwLeasePure;
 
@@ -110,6 +111,27 @@ ATF_TEST_CASE_BODY(serialize_parse_round_trip_and_rejects) {
   ATF_REQUIRE(!parse("7\t0\t1\t0\n8\t0\t1\t0\n", back, err));  // slot held twice
   ATF_REQUIRE(err.find("slot 0") != std::string::npos);
   ATF_REQUIRE(!parse("orig4\t5\torig6\t0\n", back, err));      // orig out of range
+
+  // 1.1.83: origra6 travels with the other two; a file of 1.1.57..1.1.82
+  // has no such field
+  s.origRa6 = 0;
+  ATF_REQUIRE(serialize(s).find("orig4\t0\torig6\t-1\torigra6\t0\n") != std::string::npos);
+  ATF_REQUIRE(parse(serialize(s), back, err));
+  ATF_REQUIRE_EQ(back.origRa6, 0);
+  ATF_REQUIRE(parse("orig4\t0\torig6\t0\n7\t0\t1\t1\n", back, err));
+  ATF_REQUIRE_EQ(back.orig6, 0); ATF_REQUIRE_EQ(back.origRa6, -1);
+  ATF_REQUIRE(!parse("orig4\t0\torig6\t0\torigra6\t7\n", back, err));
+  ATF_REQUIRE(!parse("orig4\t0\torig6\t0\tother\t0\n", back, err));
+  // 1.1.83: jids go to JAIL_MAX, not to 65535
+  ATF_REQUIRE(parse("70000\t0\t1\t0\n999999\t-1\t1\t0\n", back, err));
+  ATF_REQUIRE_EQ(back.leases.size(), 2u);
+  ATF_REQUIRE(!parse("1000000\t0\t1\t0\n", back, err));
+  // 1.1.83: the NAT-mode jails are the leases with a slot
+  State n;
+  acquire(n, 1, false, true, false, e, t, err);    // a bridge jail on a pool
+  ATF_REQUIRE_EQ(counts(n).fwd4, 1u); ATF_REQUIRE_EQ(counts(n).slots, 0u);
+  acquire(n, 2, true, true, false, e, t, err);     // the first NAT jail
+  ATF_REQUIRE_EQ(counts(n).fwd4, 2u); ATF_REQUIRE_EQ(counts(n).slots, 1u);
 }
 
 // Registry with fake sysctls: first user switches forwarding on only
@@ -176,6 +198,101 @@ ATF_TEST_CASE_BODY(registry_flips_sysctls_and_persists) {
   std::remove(path);
 }
 
+// 1.1.83: IPv6 forwarding takes net.inet6.ip6.rfc6204w3 with it — a
+// forwarding host drops the default router of every RA otherwise — and
+// puts both back; the root path keeps the same state in a flock'ed file.
+ATF_TEST_CASE_WITHOUT_HEAD(ipv6_forwarding_keeps_router_advertisements);
+ATF_TEST_CASE_BODY(ipv6_forwarding_keeps_router_advertisements) {
+  std::map<std::string, int> sysctl = {{"net.inet.ip.forwarding", 0},
+                                       {"net.inet6.ip6.forwarding", 0},
+                                       {"net.inet6.ip6.rfc6204w3", 0}};
+  std::vector<std::string> order;
+  FwLeaseRegistry::SysctlIo io;
+  io.get = [&sysctl](const char *n) { return sysctl.at(n); };
+  io.set = [&sysctl, &order](const char *n, int v) { sysctl.at(n) = v; order.push_back(std::string(n) + "=" + std::to_string(v)); };
+  auto live = [](unsigned jid) { return jid != 99; };
+  const char *path = "ctx-forwarding";
+  std::remove(path);
+
+  // an IPv4-only jail does not touch the IPv6 sysctls
+  auto r = FwLeaseFile::acquire(path, io, 3, true, false, live);
+  ATF_REQUIRE_EQ(r.fwd4Users, 1u); ATF_REQUIRE_EQ(r.fwd6Users, 0u);
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 1);
+  ATF_REQUIRE_EQ(sysctl["net.inet6.ip6.forwarding"], 0);
+  ATF_REQUIRE_EQ(sysctl["net.inet6.ip6.rfc6204w3"], 0);
+
+  // the first IPv6 jail: rfc6204w3 first, then forwarding
+  order.clear();
+  r = FwLeaseFile::acquire(path, io, 4, true, true, live);
+  ATF_REQUIRE_EQ(r.fwd4Users, 2u); ATF_REQUIRE_EQ(r.fwd6Users, 1u);
+  ATF_REQUIRE_EQ(order.size(), 2u);
+  ATF_REQUIRE_EQ(order[0], std::string("net.inet6.ip6.rfc6204w3=1"));
+  ATF_REQUIRE_EQ(order[1], std::string("net.inet6.ip6.forwarding=1"));
+
+  // a second one, and the first leaves: nothing changes under the second
+  FwLeaseFile::acquire(path, io, 5, true, true, live);
+  order.clear();
+  r = FwLeaseFile::release(path, io, 4, live);
+  ATF_REQUIRE(r.released); ATF_REQUIRE_EQ(r.fwd6Users, 1u);
+  ATF_REQUIRE(order.empty());
+  ATF_REQUIRE_EQ(sysctl["net.inet6.ip6.forwarding"], 1);
+
+  // the last IPv6 jail: both back, IPv4 stays for jail 3
+  r = FwLeaseFile::release(path, io, 5, live);
+  ATF_REQUIRE_EQ(r.fwd6Users, 0u); ATF_REQUIRE_EQ(r.fwd4Users, 1u);
+  ATF_REQUIRE_EQ(sysctl["net.inet6.ip6.forwarding"], 0);
+  ATF_REQUIRE_EQ(sysctl["net.inet6.ip6.rfc6204w3"], 0);
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 1);
+  r = FwLeaseFile::release(path, io, 5, live);
+  ATF_REQUIRE(!r.released);
+  r = FwLeaseFile::release(path, io, 3, live);
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 0);
+
+  // a jail whose `crate run` was killed: the next call drops its lease
+  FwLeaseFile::acquire(path, io, 99, true, true, [](unsigned) { return true; });
+  ATF_REQUIRE_EQ(sysctl["net.inet6.ip6.forwarding"], 1);
+  r = FwLeaseFile::release(path, io, 1234, live);   // not ours, but 99 is dead
+  ATF_REQUIRE(!r.released);
+  ATF_REQUIRE_EQ(r.fwd4Users, 0u); ATF_REQUIRE_EQ(r.fwd6Users, 0u);
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 0);
+  ATF_REQUIRE_EQ(sysctl["net.inet6.ip6.forwarding"], 0);
+  ATF_REQUIRE_EQ(sysctl["net.inet6.ip6.rfc6204w3"], 0);
+
+  // what the operator had set stays: forwarding on before us, rfc6204w3 on before us
+  sysctl["net.inet6.ip6.forwarding"] = 1;
+  order.clear();
+  FwLeaseFile::acquire(path, io, 6, false, true, live);
+  FwLeaseFile::release(path, io, 6, live);
+  ATF_REQUIRE(order.empty());
+  sysctl["net.inet6.ip6.forwarding"] = 0; sysctl["net.inet6.ip6.rfc6204w3"] = 1;
+  FwLeaseFile::acquire(path, io, 7, false, true, live);
+  FwLeaseFile::release(path, io, 7, live);
+  ATF_REQUIRE_EQ(sysctl["net.inet6.ip6.rfc6204w3"], 1);
+  ATF_REQUIRE_EQ(sysctl["net.inet6.ip6.forwarding"], 0);
+
+  // a malformed file is replaced, not fatal for the run
+  { FILE *f = std::fopen(path, "w"); ATF_REQUIRE(f != nullptr); std::fputs("garbage line\n", f); std::fclose(f); }
+  r = FwLeaseFile::acquire(path, io, 8, true, false, live);
+  ATF_REQUIRE_EQ(r.fwd4Users, 1u);
+  FwLeaseFile::release(path, io, 8, live);
+
+  // the registry (crated) does the same and reports the NAT users
+  std::remove(path);
+  {
+    FwLeaseRegistry reg(path, io);
+    FwLeaseRegistry::Result res;
+    ATF_REQUIRE_EQ(reg.acquire(11, false, true, false, res), std::string());
+    ATF_REQUIRE_EQ(res.fwd4Users, 1u); ATF_REQUIRE_EQ(res.natUsers, 0u);
+    ATF_REQUIRE_EQ(reg.acquire(12, true, true, true, res), std::string());
+    ATF_REQUIRE_EQ(res.fwd4Users, 2u); ATF_REQUIRE_EQ(res.natUsers, 1u);   // the first NAT jail
+    ATF_REQUIRE_EQ(sysctl["net.inet6.ip6.rfc6204w3"], 1);
+    res = reg.release(12);
+    ATF_REQUIRE_EQ(res.natUsers, 0u); ATF_REQUIRE_EQ(res.fwd4Users, 1u);
+    reg.release(11);
+  }
+  std::remove(path);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, acquire_allocates_lowest_slot_and_counts);
   ATF_ADD_TEST_CASE(tcs, release_reports_last_and_unknown);
@@ -183,4 +300,5 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, reconcile_drops_dead_and_reports_last);
   ATF_ADD_TEST_CASE(tcs, serialize_parse_round_trip_and_rejects);
   ATF_ADD_TEST_CASE(tcs, registry_flips_sysctls_and_persists);
+  ATF_ADD_TEST_CASE(tcs, ipv6_forwarding_keeps_router_advertisements);
 }

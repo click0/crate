@@ -497,6 +497,18 @@ DispatchResult handleBridgeDelMember(const PrivOpsPure::BridgeDelMemberReq &r) {
     return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed",
                                                      e.what())};
   }
+  // 1.1.83: a bridge crate made (create_bridge marks it) goes with its
+  // last member, as it does on the root path. No verb of its own: a
+  // caller cannot ask for a bridge to be removed, only take its own
+  // epair half out of one. Before, every rootless `mode: auto` /
+  // auto_create_bridge left its bridge on the host for good.
+  try {
+    auto out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, r.bridge}, "query the bridge");
+    if (BridgePure::isUnusedAutoBridge(out))
+      IfconfigOps::destroyInterface(r.bridge);
+  } catch (const std::exception &e) {
+    std::cerr << "privops: bridge_del_member: " << r.bridge << " not removed: " << e.what() << std::endl;
+  }
   return {200, PrivOpsWirePure::formatBridgeDelMemberSuccess(r.bridge, r.member)};
 }
 
@@ -865,7 +877,8 @@ DispatchResult handleAcquireFwLease(const PrivOpsPure::AcquireFwLeaseReq &r) {
     return {500, PrivOpsWirePure::formatHandlerError("fw_lease_failed", e.what())};
   }
   return {200, PrivOpsWirePure::formatAcquireFwLeaseSuccess(r.jid, res.slot,
-                                                            res.fwd4Users, res.fwd6Users)};
+                                                            res.fwd4Users, res.fwd6Users,
+                                                            res.natUsers)};
 }
 
 DispatchResult handleReleaseFwLease(const PrivOpsPure::ReleaseFwLeaseReq &r) {
@@ -879,7 +892,8 @@ DispatchResult handleReleaseFwLease(const PrivOpsPure::ReleaseFwLeaseReq &r) {
     return {500, PrivOpsWirePure::formatHandlerError("fw_lease_failed", e.what())};
   }
   return {200, PrivOpsWirePure::formatReleaseFwLeaseSuccess(r.jid, res.released,
-                                                            res.fwd4Users, res.fwd6Users)};
+                                                            res.fwd4Users, res.fwd6Users,
+                                                            res.natUsers)};
 }
 
 // 1.1.57: a jail that is destroyed gives its firewall lease back even if

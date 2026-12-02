@@ -994,18 +994,22 @@ std::string formatCreateBridgeSuccess(const std::string &name) {
 }
 
 std::string formatAcquireFwLeaseSuccess(unsigned jid, int slot,
-                                        unsigned fwd4Users, unsigned fwd6Users) {
+                                        unsigned fwd4Users, unsigned fwd6Users,
+                                        unsigned natUsers) {
   std::ostringstream o;
   o << "{\"jid\":" << jid << ",\"slot\":" << slot
-    << ",\"fwd4_users\":" << fwd4Users << ",\"fwd6_users\":" << fwd6Users << "}";
+    << ",\"fwd4_users\":" << fwd4Users << ",\"fwd6_users\":" << fwd6Users
+    << ",\"nat_users\":" << natUsers << "}";
   return o.str();
 }
 
 std::string formatReleaseFwLeaseSuccess(unsigned jid, bool released,
-                                        unsigned fwd4Users, unsigned fwd6Users) {
+                                        unsigned fwd4Users, unsigned fwd6Users,
+                                        unsigned natUsers) {
   std::ostringstream o;
   o << "{\"jid\":" << jid << ",\"released\":" << (released ? "true" : "false")
-    << ",\"fwd4_users\":" << fwd4Users << ",\"fwd6_users\":" << fwd6Users << "}";
+    << ",\"fwd4_users\":" << fwd4Users << ",\"fwd6_users\":" << fwd6Users
+    << ",\"nat_users\":" << natUsers << "}";
   return o.str();
 }
 

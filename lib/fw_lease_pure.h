@@ -34,11 +34,16 @@ struct State {
   // or it was already 1 when the first user arrived).
   int orig4 = -1;
   int orig6 = -1;
+  // 1.1.83: net.inet6.ip6.rfc6204w3, switched on together with IPv6
+  // forwarding — a forwarding host otherwise drops the default router of
+  // every RA (FreeBSD's nd6_ra_input), i.e. its own IPv6 default route.
+  int origRa6 = -1;
 };
 
 struct Counts {
   unsigned fwd4 = 0;
   unsigned fwd6 = 0;
+  unsigned slots = 0;   // 1.1.83: leases that hold a slot — the NAT-mode jails
 };
 
 // What an acquire/release/reconcile changed about the shared sysctls.
@@ -54,6 +59,10 @@ struct Transition {
 // OUT range. The daemon refuses an acquire beyond this with a clear
 // error instead of handing out a slot that would collide.
 constexpr int kMaxSlots = 1500;
+// 1.1.83: FreeBSD's JAIL_MAX. parse() took jids up to 65535 only, so a
+// lease of a later jail was written and then refused at the next start
+// of crated ("bad field value").
+constexpr long long kMaxJid = 999999;
 
 Counts counts(const State &s);
 
@@ -78,7 +87,7 @@ Transition reconcile(State &s, const std::function<bool(unsigned jid)> &isLive,
 
 // On-disk form (TSV):
 //   # crate fw leases v1
-//   orig4\t<int>\torig6\t<int>
+//   orig4\t<int>\torig6\t<int>[\torigra6\t<int>]     (origra6: 1.1.83)
 //   <jid>\t<slot>\t<fwd4 0|1>\t<fwd6 0|1>
 std::string serialize(const State &s);
 bool parse(const std::string &text, State &out, std::string &err);
