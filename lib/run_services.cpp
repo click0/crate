@@ -86,8 +86,11 @@ RunAtEnd setupSocketProxy(const Spec &spec, const std::string &jailPath, bool lo
     auto parentDir = sockPath.substr(0, sockPath.rfind('/'));
     if (!parentDir.empty())
       FsBeneath::mkdirs(jailPath, parentDir, 0755);
-    FsBeneath::writeFile(jailPath, sockPath, "");
-    // Note: actual nullfs mount must be done by caller since we don't have mount list here
+    // 1.1.81: no placeholder file — the caller brings the socket in as a
+    // mounted directory and a symlink (RunGui::bindHostSocketAtSamePath),
+    // replacing whatever is at the path. An empty file was written here
+    // as a mount target; on a tree that had run before (a warm template)
+    // the symlink of that run was in the way and the write was refused.
     if (logProgress)
       std::cerr << rang::fg::gray << "shared socket: " << sockPath << rang::style::reset << std::endl;
   }
@@ -116,7 +119,12 @@ RunAtEnd setupSocketProxy(const Spec &spec, const std::string &jailPath, bool lo
     if (leaf.empty() || leaf == "." || leaf == "..")
       ERR("socket proxy (jail side) '" << entry.jail << "' names no socket file")
     const int dirFd = FsBeneath::openDirectory(jailPath, jailParent);
-    const auto listenArg = STR("UNIX-LISTEN:" << leaf << ",fork");
+    // 1.1.81: unlink-early — a socket left at the name by an earlier run
+    // of the same tree (a warm template taken from a running jail) made
+    // socat stop with `"x.sock" exists` and the jail ran without its
+    // proxy. The name is unlinked in the directory socat was put in
+    // (fchdir, above), never followed.
+    const auto listenArg = STR("UNIX-LISTEN:" << leaf << ",fork,unlink-early");
     const auto connectArg = STR("UNIX-CONNECT:" << entry.host);
     pid_t pid = ::fork();
     // 1.1.27: a fork() failure was silently dropped (pid < 0 fell through

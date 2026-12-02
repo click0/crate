@@ -1460,6 +1460,38 @@ void setupDbus(const Spec &spec, const std::string &jailPath,
   }
 }
 
+RunAtEnd bindHostSocketAtSamePath(const std::string &jailPath,
+                                  std::list<std::unique_ptr<Mount>> &mounts,
+                                  const std::string &sockPath) {
+  const auto slash = sockPath.rfind('/');
+  if (slash == std::string::npos || slash == 0 || slash + 1 == sockPath.size())
+    ERR("shared socket " << sockPath << ": an absolute path below a directory is needed")
+  const std::string dir = sockPath.substr(0, slash), leaf = sockPath.substr(slash + 1);
+  const auto hostDir = makeHostSocketDir(RunGuiPure::hostSocketDirTemplate(sockPath));
+  auto linked = std::make_shared<bool>(false);
+  RunAtEnd cleanup([hostDir, leaf, linked]() {
+    if (*linked)
+      ::unlink((hostDir + "/" + leaf).c_str());
+    ::rmdir(hostDir.c_str());
+  });
+  linkHostSocket(sockPath, hostDir, leaf);
+  *linked = true;
+  const std::string mountName = RunGuiPure::jailSocketMountName(sockPath);
+  FsBeneath::mkdirs(jailPath, dir, 0755);
+  FsBeneath::mkdirs(jailPath, dir + "/" + mountName, 0755);
+  mounts.push_front(std::unique_ptr<Mount>(
+      new Mount("nullfs", STR(jailPath << dir << "/" << mountName), hostDir, MNT_RDONLY | MNT_IGNORE)));
+  mounts.front()->mount();
+  const int dfd = FsBeneath::openDirectory(jailPath, dir);
+  ::unlinkat(dfd, leaf.c_str(), 0);   // a placeholder, or what an earlier run left
+  const int rc = ::symlinkat((mountName + "/" + leaf).c_str(), dfd, leaf.c_str());
+  const int e = errno;
+  ::close(dfd);
+  if (rc != 0)
+    ERR("symlink " << sockPath << " in the jail: " << strerror(e))
+  return cleanup;
+}
+
 RunAtEnd setupCompositor(const Spec &spec, const std::string &jailPath,
                          const std::string &jailXname,
                          const std::string &jidStr,
@@ -1504,14 +1536,7 @@ RunAtEnd setupCompositor(const Spec &spec, const std::string &jailPath,
   // open DRM master + input. /dev/dri/* and /dev/input/* are unhidden
   // pre-jail in lib/run.cpp.
   std::string seatdSock;
-  // 1.1.80: {host directory, link name} made for the seatd socket
-  auto seatdHostDir = std::make_shared<std::pair<std::string, std::string>>();
-  RunAtEnd removeSeatdHostDir([seatdHostDir]() {
-    if (seatdHostDir->first.empty()) return;
-    if (!seatdHostDir->second.empty())
-      ::unlink((seatdHostDir->first + "/" + seatdHostDir->second).c_str());
-    ::rmdir(seatdHostDir->first.c_str());
-  });
+  RunAtEnd removeSeatdHostDir;   // 1.1.80: the host directory made for the seatd socket
   if (CompositorPure::needsSeatd(backend)) {
     for (const auto &cand : CompositorPure::seatdSocketCandidates()) {
       if (!Util::Fs::socketExists(cand))   // 1.1.80: was fileExists — seatd was never bound
@@ -1519,27 +1544,10 @@ RunAtEnd setupCompositor(const Spec &spec, const std::string &jailPath,
       try {
         // 1.1.80: a hard link in a private directory beside the socket,
         // that directory mounted read-only, a symlink at the socket's
-        // path — nullfs does not mount a socket over a file (see
-        // RunGuiPure::waylandRawDirTemplate). Not run on hardware: the
-        // drm backend needs a GPU.
-        const auto slash = cand.rfind('/');
-        const std::string candDir = cand.substr(0, slash), leaf = cand.substr(slash + 1);
-        const auto hostDir = makeHostSocketDir(candDir + "/crate-seatd-XXXXXXXX");
-        seatdHostDir->first = hostDir;
-        linkHostSocket(cand, hostDir, leaf);
-        seatdHostDir->second = leaf;
-        // 1.1.77: through FsBeneath (cand is absolute, e.g. /var/run/seatd.sock)
-        FsBeneath::mkdirs(jailPath, candDir, 0755);
-        const std::string mnt = candDir + "/.crate-seatd";
-        FsBeneath::mkdirs(jailPath, mnt, 0755);
-        mount(new Mount("nullfs", J(mnt), hostDir, MNT_RDONLY | MNT_IGNORE));
-        const int dfd = FsBeneath::openDirectory(jailPath, candDir);
-        ::unlinkat(dfd, leaf.c_str(), 0);
-        const int rc = ::symlinkat((".crate-seatd/" + leaf).c_str(), dfd, leaf.c_str());
-        const int e = errno;
-        ::close(dfd);
-        if (rc != 0)
-          ERR("symlink " << cand << " in the jail: " << strerror(e))
+        // path (1.1.81: bindHostSocketAtSamePath, shared with
+        // socket_proxy/share). Not run on hardware: the drm backend
+        // needs a GPU.
+        removeSeatdHostDir = bindHostSocketAtSamePath(jailPath, mounts, cand);
         seatdSock = cand;   // reached at the same path inside the jail
         break;
       } catch (const std::exception &ex) {

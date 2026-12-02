@@ -317,6 +317,14 @@ std::string audioSocketDirTemplate(const std::string &xdgRuntimeDir) {
   return xdgRuntimeDir + "/crate-au-XXXXXXXX";
 }
 
+std::string hostSocketDirTemplate(const std::string &sockPath) {
+  return sockPath.substr(0, sockPath.rfind('/')) + "/.crate-sock-XXXXXXXX";
+}
+
+std::string jailSocketMountName(const std::string &sockPath) {
+  return ".crate-sock-" + sockPath.substr(sockPath.rfind('/') + 1);
+}
+
 const char *const kJailWaylandMount = ".crate-wl";
 const char *const kJailAudioMount = ".crate-audio";
 

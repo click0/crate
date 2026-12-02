@@ -572,6 +572,13 @@ ATF_TEST_CASE_BODY(host_socket_dirs)
 	ATF_REQUIRE_EQ(jailSocketLinkTarget(kJailWaylandMount, "wayland-1"), ".crate-wl/wayland-1");
 	ATF_REQUIRE_EQ(jailSocketLinkTarget(kJailAudioMount, "pipewire-0"), ".crate-audio/pipewire-0");
 	ATF_REQUIRE_EQ(jailSocketLinkTarget(kJailAudioMount, "pulse/native"), "../.crate-audio/pulse-native");
+	// 1.1.81: a socket shared at its own path (socket_proxy/share, seatd)
+	ATF_REQUIRE_EQ(hostSocketDirTemplate("/var/run/seatd.sock"), "/var/run/.crate-sock-XXXXXXXX");
+	ATF_REQUIRE_EQ(hostSocketDirTemplate("/var/run/dbus/system_bus_socket"), "/var/run/dbus/.crate-sock-XXXXXXXX");
+	ATF_REQUIRE_EQ(jailSocketMountName("/var/run/seatd.sock"), ".crate-sock-seatd.sock");
+	ATF_REQUIRE_EQ(jailSocketMountName("/var/run/dbus/system_bus_socket"), ".crate-sock-system_bus_socket");
+	// two sockets of one directory get two mount points
+	ATF_REQUIRE(jailSocketMountName("/var/run/a.sock") != jailSocketMountName("/var/run/b.sock"));
 	// the mount points are dot-named entries of the jail's runtime dir
 	ATF_REQUIRE(kJailWaylandMount[0] == '.' && kJailAudioMount[0] == '.');
 	ATF_REQUIRE(std::string(kJailWaylandMount) != kJailAudioMount);

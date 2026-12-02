@@ -228,6 +228,11 @@ bool isWaylandContextDir(const std::string &hostPath);
 //     "<mount>/<leaf>", with one "../" per directory level of rel
 std::string waylandRawDirTemplate(const std::string &xdgRuntimeDir);
 std::string audioSocketDirTemplate(const std::string &xdgRuntimeDir);
+// 1.1.81: for a host socket shared at its own path (socket_proxy/share,
+// seatd): the mkdtemp(3) template of the host directory beside it, and
+// the name of its mount point in the socket's directory in the jail.
+std::string hostSocketDirTemplate(const std::string &sockPath);
+std::string jailSocketMountName(const std::string &sockPath);
 extern const char *const kJailWaylandMount;
 extern const char *const kJailAudioMount;
 std::string flatSocketLeaf(const std::string &rel);

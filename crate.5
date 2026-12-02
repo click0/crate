@@ -1173,7 +1173,11 @@ inside the container.
 .Ss Socket proxying
 .Bl -tag -width "proxy"
 .It Sy socket_proxy/share
-Host socket paths to share via nullfs.
+Host socket paths to share.
+Since 1.1.81 a private directory beside the socket on the host, holding
+a hard link to it, is mounted read-only in the container and a symbolic
+link at the socket's path points into it
+.Pq Xr nullfs 5 does not mount a socket over a file, so before that a spec with this key did not start .
 Each path is mirrored at the same path inside the container, and that
 container-side path must resolve inside the container's root \(em a
 value that escapes it

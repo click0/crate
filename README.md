@@ -474,6 +474,12 @@ surface in [docs/trust-model.md](docs/trust-model.md).
 
 ### Network Modes
 
+The NAT mode needs `ipfw_nat`. On a host that has no ipfw yet, crate
+loads it with `net.inet.ip.fw.default_to_accept=1` (1.1.81) — ipfw's
+own default is deny-all, and before that the first networked crate cut
+such a host off the network, SSH included. A host with ipfw already
+loaded or configured is left alone.
+
 ```yaml
 # NAT (default) — automatic IP, ipfw NAT, outbound control
 options:

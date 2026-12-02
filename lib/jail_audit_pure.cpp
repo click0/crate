@@ -103,13 +103,18 @@ std::string probeScript(bool offline, const std::string &dnsName) {
        "command -v $t >/dev/null 2>&1 || m=\"$m $t\"; done; echo \"@@missing$m\"\n";
   s += "echo @@id; id 2>&1\n";
   s += "echo @@sysctl; sysctl -e kern.securelevel kern.hostname kern.hostid kern.hostuuid kern.osrelease security.jail 2>/dev/null\n";
-  s += "echo @@mount; mount -p 2>&1\n";
+  // 1.1.81: stderr dropped — "fstab: /etc/fstab:0: No such file or
+  // directory" was parsed as a mount
+  s += "echo @@mount; mount -p 2>/dev/null\n";
   s += "echo @@ifconfig; ifconfig -a 2>&1\n";
   s += "echo @@routes; netstat -rn -f inet 2>/dev/null; netstat -rn -f inet6 2>/dev/null\n";
   s += "echo @@dev; ls -1 /dev 2>&1\n";
   s += "echo @@sockets; sockstat -l 2>&1\n";
   s += "echo @@fssockets; find /tmp /var/run /var/tmp -maxdepth 3 -type s 2>/dev/null\n";
-  s += "echo @@ps; ps -axo user=,pid=,ucomm= 2>&1\n";
+  // 1.1.81: one -o per column. FreeBSD's ps takes everything after the
+  // first '=' of `-o user=,pid=,ucomm=` as the header of `user`, so the
+  // list had one column and "0 processes" came out of it.
+  s += "echo @@ps; ps -ax -o user= -o pid= -o ucomm= 2>&1\n";
   s += "echo @@resolv; cat /etc/resolv.conf 2>/dev/null\n";
   // 1.1.80: read with the shell — awk(1) is rarely in a crate's base
   s += "gw=$(netstat -rn -f inet 2>/dev/null | while read d g rest; do "
@@ -614,6 +619,21 @@ void connectivityChecks(Report &r, const std::map<std::string, std::string> &s,
 
 } // anon
 
+std::string hostMountsForJail(const std::string &hostMountP, const std::string &jailPath) {
+  std::string root = jailPath;
+  while (root.size() > 1 && root.back() == '/') root.pop_back();
+  std::string out;
+  for (const auto &l : lines(hostMountP)) {
+    auto w = words(l);
+    if (w.size() < 4) continue;
+    const std::string &node = w[1];
+    if (node.size() <= root.size() || node.compare(0, root.size(), root) != 0 || node[root.size()] != '/')
+      continue;
+    out += w[0] + "\t" + node.substr(root.size()) + "\t" + w[2] + "\t" + w[3] + "\t0\t0\n";
+  }
+  return out;
+}
+
 DoctorPure::Report buildReport(const std::string &probeStdout, const HostContext &ctx) {
   Report r;
   auto s = splitSections(probeStdout);
@@ -644,12 +664,21 @@ DoctorPure::Report buildReport(const std::string &probeStdout, const HostContext
 
   auto sysctls = parseSysctl(sec("sysctl"));
   auto mounts  = lacks("mount") ? decltype(parseMountP(""))() : parseMountP(sec("mount"));
+  // 1.1.81: what is mounted in the jail comes from the host's table —
+  // the in-jail one is "/" alone under enforce_statfs=2
+  if (ctx.haveHostMounts) {
+    decltype(mounts) rootOnly;
+    for (const auto &m : mounts)
+      if (m.node == "/") rootOnly.push_back(m);
+    mounts = rootOnly;
+    for (const auto &m : parseMountP(ctx.hostMounts)) mounts.push_back(m);
+  }
   jailChecks(r, sysctls, ctx);
   if (lacks("sysctl"))
     notChecked("jail", "sysctl(8)", "the jail's parameters");
   else if (sysctls.empty() && s.find("sysctl") != s.end())
     r.checks.push_back(failCheck("probe", "sysctl", "sysctl(8) printed nothing usable: " + firstLine(sec("sysctl"))));
-  if (lacks("mount"))
+  if (lacks("mount") && !ctx.haveHostMounts)
     notChecked("mounts", "mount(8)", "its mount table");
   else
     mountChecks(r, mounts);

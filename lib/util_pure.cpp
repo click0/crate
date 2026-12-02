@@ -189,6 +189,15 @@ std::string pathSubstituteVarsInString(const std::string &str) {
   return s;
 }
 
+std::string ipfwNatLoadAdvice(bool ipfwPresent) {
+  if (ipfwPresent)
+    return "kernel module ipfw_nat is not loaded; load it on the host as root: kldload ipfw_nat";
+  return "kernel module ipfw_nat is not loaded, and neither is ipfw, whose default rule is "
+         "deny-all: a bare `kldload ipfw_nat` cuts the host off the network. As root, either "
+         "configure ipfw first (rc.conf firewall_enable / firewall_type), or load it accepting "
+         "by default: kenv net.inet.ip.fw.default_to_accept=1 && kldload ipfw_nat";
+}
+
 namespace Fs {
 
 bool hasExtension(const char *file, const char *extension) {

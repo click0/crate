@@ -35,6 +35,7 @@
 #include <sys/param.h>
 #include <sys/mount.h>
 #include <sys/linker.h>
+#include <kenv.h>   // 1.1.81
 #include <sys/wait.h>
 #include <signal.h>
 #include <pthread.h>
@@ -525,6 +526,34 @@ void ensureKernelModuleIsLoaded(const char *name) {
     throw std::runtime_error(std::string("kernel module ") + name
                              + " is not loaded; load it on the host as root: kldload " + name);
   SYSCALL(::kldload(name), "kldload", name, [](int err) {return err == EEXIST;});
+}
+
+void ensureIpfwNatIsLoaded() {
+  if (::kldfind("ipfw_nat") != -1) return;
+  // ipfw itself: a module, or compiled into the kernel (its sysctl node)
+  size_t len = 0;
+  const bool ipfwPresent = ::kldfind("ipfw") != -1 ||
+                           ::sysctlbyname("net.inet.ip.fw.enable", nullptr, &len, nullptr, 0) == 0;
+  if (::geteuid() != 0)
+    throw std::runtime_error(ipfwNatLoadAdvice(ipfwPresent));
+  if (!ipfwPresent) {
+    static char name[] = "net.inet.ip.fw.default_to_accept";
+    char cur[16];
+    if (::kenv(KENV_GET, name, cur, sizeof(cur)) == -1) {   // not set by the operator
+      static char one[] = "1";
+      if (::kenv(KENV_SET, name, one, sizeof(one)) == -1)
+        throw std::runtime_error(std::string("ipfw is not loaded and its default rule is deny-all, "
+          "which would cut this host off the network; setting net.inet.ip.fw.default_to_accept "
+          "failed (") + strerror(errno) + ") — " + ipfwNatLoadAdvice(false));
+      std::cerr << rang::fg::yellow
+                << "net: this host had no ipfw; loading it for NAT with "
+                   "net.inet.ip.fw.default_to_accept=1, so the host's own traffic stays as it was "
+                   "(ipfw's default is deny-all). For a firewall policy of your own, configure "
+                   "ipfw (rc.conf firewall_enable / firewall_type) or pf."
+                << rang::style::reset << std::endl;
+    }
+  }
+  SYSCALL(::kldload("ipfw_nat"), "kldload", "ipfw_nat", [](int err) {return err == EEXIST;});
 }
 
 int getFreeBSDMajorVersion() {

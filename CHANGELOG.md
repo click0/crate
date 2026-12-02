@@ -6,6 +6,102 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.81] — 2026-12-02
+
+**The rest of the run on FreeBSD 14.5 (the QEMU guest of 1.1.80):
+network, shares, the socket proxy, warm templates, nested X and Wayland
+— as root and rootless. One thing in it could cost an operator the
+machine: the first `crate run` of a crate with `options: [net]` on a
+host without ipfw loaded it with its deny-all default and cut the host
+off the network. `socket_proxy/share` had never worked, and `crate
+audit` could not see a single mount of the jail it looked into.**
+
+#### Changed behaviour — read before upgrading
+
+- **crate no longer takes the host off the network to give a jail
+  NAT.** When ipfw is not on the host yet (no module, not in the
+  kernel) and `net.inet.ip.fw.default_to_accept` is not set in the
+  kernel environment, crate sets it to 1 before it loads `ipfw_nat`,
+  and says so: the host's traffic stays as it was. A host that has ipfw
+  already — whatever its rules — is not touched, and neither is one
+  whose loader.conf sets the tunable. If you relied on crate's first
+  run to turn a deny-all firewall on, configure one (rc.conf
+  `firewall_enable` / `firewall_type`).
+- `crate audit` lists the jail's mounts — shares, tmpfs, socket
+  directories — and counts its processes; a shared host socket is a
+  WARN where it was "jail-local". Expect a longer report and, for a
+  jail with host sockets, exit status 1.
+
+#### Fixed
+
+- **`options: [net]` on a host without ipfw cut it off the network**
+  (`lib/util.cpp`, `lib/run.cpp`). The NAT mode loads `ipfw_nat`, which
+  pulls ipfw in; ipfw starts with `65535 deny ip from any to any`. On
+  such a host the run then died of its own missing traffic — and so did
+  every SSH session. Under rootless the message told the operator to
+  run the same bare `kldload ipfw_nat` as root. See above for what
+  happens now (`Util::ensureIpfwNatIsLoaded`, `ipfwNatLoadAdvice`).
+- **`socket_proxy/share` never started a jail** (`lib/run.cpp`,
+  `lib/run_gui.cpp`, `lib/run_services.cpp`): "nmount of
+  '/var/run/x.sock' on '…/var/run/x.sock' failed: Invalid argument" —
+  the socket was mounted over an empty file, which nullfs refuses, the
+  fault 1.1.80 found behind the Wayland socket. It goes in the same
+  way now: a private directory beside the socket on the host with a
+  hard link to it, mounted read-only at `<dir>/.crate-sock-<name>` in
+  the jail, and a symlink at the socket's path
+  (`RunGui::bindHostSocketAtSamePath`, which the seatd bind of the
+  `drm` backend uses too).
+- **`socket_proxy/proxy` on a tree that had run before** — a warm
+  template taken from a running jail — stopped with `"x.sock" exists`
+  and the jail ran without its proxy. socat gets `unlink-early`.
+- **`crate audit` saw no mounts and no processes**
+  (`lib/jail_audit.cpp`, `lib/jail_audit_pure.cpp`). A crate jail has
+  `enforce_statfs=2`: mount(8) inside shows `/` alone, so no share, no
+  tmpfs and no X11 or socket directory was in the report, the 1.1.74 /
+  1.1.78 lines about the X11 socket never appeared, and a host socket
+  counted as the jail's own. The mounts under the jail's root are
+  taken from the host's table now (`hostMountsForJail`; no mount(8)
+  needed in the jail). The process list was asked for with
+  `ps -axo user=,pid=,ucomm=`, which FreeBSD reads as one column with
+  a long header: "0 processes", always. And `mount -p`'s stderr
+  ("fstab: /etc/fstab:0: No such file or directory") was parsed as two
+  mounts.
+
+#### Checked on FreeBSD 14.5 (the QEMU guest; ipfw NAT, sway 1.12, Xephyr 21.1)
+
+- Network, as root and rootless through crated: epair, `ipfw nat`, the
+  default route, ping, HTTP and DNS from inside; the rules and the
+  epair gone after `crate stop`.
+- `dirs/share` (a trailing slash; `$HOME`), `files/share`, `tmpfs`,
+  `socket_proxy` share and proxy; `crate logs` refuses a linked
+  `/var/log/messages`.
+- Warm templates (1.1.75–1.1.77): a hand-made template is refused
+  until `crate template trust`; `run --warm-base` starts in seconds
+  from a clone; `template warm` of a running jail takes its spec from
+  the template it runs from; a rewritten `+CRATE.SPEC` in the template
+  is not used; a template whose `/etc` is a link to the host's is
+  refused ("'etc' is a symbolic link") with the host's rc.conf
+  untouched, and so are a linked share file and a linked proxy
+  directory.
+- GUI: `nested` (Xephyr with its cookie, its own socket alone in the
+  jail); `gui.mode: wayland` rootless against the user's own sway — the
+  mount passes crated's path gate, a client in the jail connects;
+  `wayland_security_context: off` with its warning and the audit's
+  "host Wayland compositor socket".
+- Rootless refuses `cow/backend: unionfs` up front.
+- Still not run anywhere: `gui/mode: gpu`, the `drm` backend and seatd
+  (no GPU in a guest), real PipeWire / PulseAudio, the bridge,
+  passthrough and netgraph network modes, the pf backend, a spec with
+  `pkg/install` (the guest's HTTPS is intercepted).
+
+#### Tests
+
+- `jail_audit_pure_test: report_host_mounts` (and the probe's ps and
+  mount lines); `util_test: ipfw_nat_load_advice`;
+  `run_gui_pure_test`: the shared-socket directory names.
+
+---
+
 ## [1.1.80] — 2026-12-01
 
 **The first run of crate on a real FreeBSD kernel since the functional

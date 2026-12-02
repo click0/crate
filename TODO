@@ -454,11 +454,6 @@ The bhyve/VM track is in TODO2.
   minimal crate, runs and stops it as root and as a user through
   crated, on the newest release, would have caught every one. Slow
   (tens of minutes) — nightly or on a label rather than per push.
-* (LOW, left open by 1.1.80) rootless Wayland / sound: the nullfs
-  source is a directory under the operator's XDG_RUNTIME_DIR
-  (crate-wl-* / crate-wlraw-* / crate-au-*), which has to pass crated's
-  path gate for mount_nullfs. Not tried; the X11 modes under rootless
-  were (they pass: the source is under /tmp/.X11-unix).
 * (LOW, left open by 1.1.80) `kill -9` of a `crate run` leaves its jail
   running (persist) and, for gui: auto / wayland, the crate-wl-* /
   crate-au-* directories in XDG_RUNTIME_DIR; `crate clean` removes
@@ -480,11 +475,26 @@ The bhyve/VM track is in TODO2.
   says "Container 16 stopped". The rootless path names them
   <name>_pid<N>. Name root's the same way (1.1.77's chooseContainer
   already handles both).
-* (LOW, left open by 1.1.80) `crate audit` looks from inside with the
-  jail's own tools and reports "not-checked" for a missing one — most
-  of the report, for a stripped crate. ifconfig -j, netstat -j,
-  sockstat -j, ps -J and the host's mount table filtered by the jail's
-  root give the same answers from outside with the host's tools.
+* (LOW, left open by 1.1.81) `crate audit` takes the jail's mounts
+  from the host since 1.1.81; interfaces, routes, sockets and
+  processes are still read with the jail's own tools and are
+  "not-checked" for a stripped crate. ifconfig -j, netstat -j,
+  sockstat -j and ps -J give them from outside with the host's tools.
+* (LOW, found by 1.1.81) what follows `--` on `crate run` is appended
+  to run/command, it does not replace it: `crate run -f x.crate --
+  /bin/echo ok` on a spec whose command is `/bin/sleep 900` runs
+  `sleep 900 /bin/echo ok`. The validation runbook uses that form in a
+  dozen places as if it ran another command. Either a flag that
+  replaces the command (`--command`), or the runbook's examples
+  rewritten around specs without one.
+* (LOW, found by 1.1.81) a `tmpfs:` outside the home belongs to the
+  operator under rootless (seen: `/scratch` alice:alice 01777), to
+  root under a root run; crate.5 says root.
+* (LOW, left open by 1.1.81) not run on any FreeBSD yet: the bridge,
+  passthrough and netgraph network modes, the pf backend and
+  `firewall:` policies, `gui/mode: gpu`, the `drm` backend with seatd,
+  real PipeWire / PulseAudio clients, a spec with pkg/install. The
+  first four fit a QEMU guest (docs/on-hardware-validation.md §0a).
 * (LOW, found by 1.1.80) a second crated started by hand takes the
   listening sockets over from the first (it unlinks and re-binds them)
   and removes them when it exits. Unknown arguments no longer start

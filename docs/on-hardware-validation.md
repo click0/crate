@@ -1543,16 +1543,64 @@ crated --version                                         # "crated 1.1.80", and 
 crated --bogus; echo $?                                  # "unknown argument", 2
 ```
 
-Not covered by the 2026-12-01 guest run, still to do on a machine with a
-GPU and sound: the `drm` backend with seatd (the socket goes in as
-`<dir>/.crate-seatd` + a symlink now), `gui/mode: gpu` and `nested`,
-real PipeWire / PulseAudio clients, Wayland and sound under rootless.
+Not covered by the guest runs (2026-12-01 and -02), still to do on a
+machine with a GPU and sound: the `drm` backend with seatd (the socket
+goes in as `<dir>/.crate-sock-seatd.sock` + a symlink now), `gui/mode:
+gpu`, real PipeWire / PulseAudio clients. `nested` and Wayland under
+rootless ran on 2026-12-02 (§4w).
 
 Pass criteria: a crate is created on the newest release; a non-root
 operator runs, lists and stops a GUI crate through crated and nothing
 is left behind; a stop is quick and quiet; `/tmp/wayland` in the jail
 holds working links to the restricted Wayland socket and the sound
 sockets.
+
+---
+
+## 4w. 1.1.81 — network without a lockout, shared sockets, what audit sees
+
+Have a console at hand for the first block: before 1.1.81 it took the
+network away.
+
+```sh
+# a host with no ipfw: the first networked crate does not cut it off
+kldstat | grep ipfw; kenv -q net.inet.ip.fw.default_to_accept      # nothing, unset
+crate run -f net.crate &      # options: [net]
+#   "net: this host had no ipfw; loading it for NAT with net.inet.ip.fw.default_to_accept=1 …"
+ipfw list | tail -1           # 65535 allow ip from any to any — and this SSH session is still here
+#   rootless on such a host: "… kenv net.inet.ip.fw.default_to_accept=1 && kldload ipfw_nat"
+#   a host that has ipfw loaded, or the tunable in loader.conf: no message, nothing changed
+
+# inside: epair, the default route, ping / fetch / drill; after `crate stop`: no nat rules, no epair
+jexec <jid> ifconfig -a; jexec <jid> netstat -rn -f inet; jexec <jid> fetch -qo - http://…
+#   the same as an unprivileged user through crated (`su -l alice -c 'crate run -f rnet.crate'`)
+
+# socket_proxy/share (was: "nmount … failed: Invalid argument")
+#   spec: socket_proxy: {share: [/var/run/hostsvc.sock], proxy: [{host: /var/run/x.sock, jail: /var/run/proxy/x.sock}]}
+jexec <jid> ls -la /var/run   # hostsvc.sock -> .crate-sock-hostsvc.sock/hostsvc.sock; a client connects to both sockets
+ls -d /var/run/.crate-sock-*  # the host side; gone after the run
+#   the proxy also comes up when the tree has run before (run --warm-base of a template taken from a running jail)
+
+# crate audit sees the jail's mounts and processes
+crate audit net               # mounts: /data nullfs rw from host …, /scratch tmpfs, /var/run/.crate-sock-…;
+                              # sockets: [WARN] … host unix socket reachable; processes: N process(es), not 0
+crate audit nest              # a nested / headless GUI jail: "/tmp/.X11-unix/X10  this run's own X server only"
+```
+
+Warm templates (§4q–§4s) need a jail that runs from a dataset of its
+own, which a plain `crate run` does not get: start from a hand-made
+template — `zfs create pool/templates/x` (with a mountpoint), unpack the
+`.crate` into it, `crate template trust pool/templates/x --spec
+x.crate`, `crate run --warm-base pool/templates/x --name y` — and take
+`crate template warm y --output …` from that. Note that what follows
+`--` on `crate run` is appended to the spec's command; the `--
+/bin/echo ok` of the examples above only does what it says for a spec
+without one.
+
+Pass criteria: the host keeps its network through the first networked
+run; a shared socket and a proxied one are both usable in the jail and
+nothing is left on the host; the audit's mounts section lists every
+share and its sockets section tells host sockets from the jail's own.
 
 ---
 

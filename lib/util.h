@@ -149,6 +149,19 @@ unsigned long long getSysctlUInt64(const char *name);
 void setSysctlInt(const char *name, int value);
 std::string getSysctlString(const char *name);
 void ensureKernelModuleIsLoaded(const char *name);
+// 1.1.81: ipfw_nat for the NAT network mode. Loading it pulls ipfw in,
+// and ipfw's default rule is "deny ip from any to any": on a host that
+// had no ipfw (no firewall, or pf) the first `crate run` of a crate
+// with `options: [net]` cut the machine off the network — its SSH
+// sessions included — and the crate's own traffic with it. When ipfw is
+// not there yet and the operator has not set the tunable, the kernel
+// environment gets net.inet.ip.fw.default_to_accept=1 before the load:
+// the host's traffic is left as it was, and a warning says so. A host
+// that already has ipfw (module or built in) is not touched.
+void ensureIpfwNatIsLoaded();
+// What a non-root operator is told to run as root when ipfw_nat is not
+// loaded (pure). ipfwPresent: ipfw itself is there already.
+std::string ipfwNatLoadAdvice(bool ipfwPresent);
 int getFreeBSDMajorVersion();
 std::string gethostname();
 std::vector<std::string> splitString(const std::string &str, const std::string &delimiter);

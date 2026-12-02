@@ -104,6 +104,9 @@
 #ifndef CRATE_PATH_JEXEC
 #define CRATE_PATH_JEXEC      "/usr/sbin/jexec"
 #endif
+#ifndef CRATE_PATH_MOUNT
+#define CRATE_PATH_MOUNT      "/sbin/mount"   // 1.1.81: crate audit reads the host's mount table
+#endif
 #ifndef CRATE_PATH_JLS
 #define CRATE_PATH_JLS        "/usr/sbin/jls"
 #endif

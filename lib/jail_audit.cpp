@@ -56,13 +56,20 @@ bool jailAuditCommand(const Args &args) {
   std::string out = JailExec::execInJailGetOutput(jail->jid, {CRATE_PATH_SH, "-c", script},
                                                   "root", "audit probe");
 
+  // 1.1.81: the mounts under the jail's root, from the host's table
+  try {
+    ctx.hostMounts = JailAuditPure::hostMountsForJail(
+        Util::execCommandGetOutput({CRATE_PATH_MOUNT, "-p"}, "list the host's mounts"), jail->path);
+    ctx.haveHostMounts = true;
+  } catch (...) {}
+
   auto report = JailAuditPure::buildReport(out, ctx);
 
   if (args.auditJson) {
     std::cout << DoctorPure::renderJson(report) << std::endl;
   } else {
     std::cout << "crate audit: " << jail->name << " (jid " << jail->jid
-              << "), seen from inside the jail\n\n";
+              << "), seen from inside the jail (its mounts: from the host's table)\n\n";
     std::cout << DoctorPure::renderText(report, args.noColor);
   }
 

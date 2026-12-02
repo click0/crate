@@ -868,8 +868,9 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     isNatMode = !optNet || optNet->isNatMode();
 
     // NAT mode needs ipfw_nat; bridge/passthrough/netgraph don't
+    // 1.1.81: without turning the host's network off (Util::ensureIpfwNatIsLoaded)
     if (isNatMode)
-      Util::ensureKernelModuleIsLoaded("ipfw_nat");
+      Util::ensureIpfwNatIsLoaded();
 
     // Bridge mode needs if_bridge
     if (optNet && optNet->mode == Spec::NetOptDetails::Mode::Bridge)
@@ -2441,10 +2442,16 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
 
   // Socket proxying (§15)
   RunAtEnd destroySocatProxies = RunServices::setupSocketProxy(spec, jailPath, args.logProgress);
-  // Also mount shared sockets via nullfs (setupSocketProxy created the files)
+  // Also bring the shared sockets in (setupSocketProxy checked the paths)
+  // 1.1.81: as a mounted directory and a symlink
+  // (RunGui::bindHostSocketAtSamePath). This mounted the socket over an
+  // empty file, which nullfs refuses: a spec with socket_proxy/share
+  // never started ("nmount … failed: Invalid argument").
+  auto sharedSocketDirs = std::make_shared<std::vector<RunAtEnd>>();
+  RunAtEnd removeSharedSocketDirs([sharedSocketDirs]() { sharedSocketDirs->clear(); });
   if (spec.socketProxy) {
     for (auto &sockPath : spec.socketProxy->share)
-      mount(new Mount("nullfs", J(sockPath), sockPath, MNT_IGNORE));
+      sharedSocketDirs->push_back(RunGui::bindHostSocketAtSamePath(jailPath, mounts, sockPath));
   }
 
   // DNS filtering (§4)
