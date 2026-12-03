@@ -789,55 +789,65 @@ or
 .Pq no rule \(em the host's ruleset decides .
 .El
 .Pp
-Every rule is scoped to the jail's own address
+Every rule is scoped on the host's end of the jail's epair
+.Pq Li in quick on epair<N>a ,
+for every interface the jail has, those under
+.Sy extra
+included; since 1.1.84.
+1.1.74 scoped the rules on the jail's address
 .Pq Li from <jail ip> ,
-quick, in both directions, so that it holds where the host sees the
-jail's packets arrive on the epair or bridge member; since 1.1.74 \(em
-before, the default was an unscoped
+and root in a vnet jail can give its interface another address \(em on a
+bridge that was a way past every rule.
+Before 1.1.74 the default was an unscoped
 .Li pass all
 or
 .Li block drop all
-that also applied to the host's own traffic, and the allow rules
-.Pq Li pass out No only
-never matched.
-In bridge mode the policy is loaded together with the SNAT / rdr rules
-of the same anchor
-.Pq it used to replace them .
-A NAT-mode jail whose policy cannot be loaded (no pf) does not start.
+that also applied to the host's own traffic.
+The policy covers what the jail sends; answers to connections the host
+let in are not touched.
+Under
+.Cm block
+three things stay open: IPv6 neighbour discovery
+.Pq neighbour solicitation and advertisement, router solicitation ,
+without which the interface has no IPv6 at all, and, for a jail
+addressed by DHCP, the renewal of its lease
+.Pq udp 68 to 67 .
 .Pp
-The policy is loaded into the per-jail pf anchor
+The rules are loaded into the per-jail pf anchor
 .Pa crate/<jail>
-in NAT mode and, since 1.1.38, in bridge mode when the jail's IPv4
-address is known at start (a static
-.Sy ip
-or a
-.Sy network_pool
-allocation).
-With DHCP addressing the rules are scoped on the lease's address
-.Pq since 1.1.83; before, the policy was skipped with a warning ;
-a lease renewed with another address leaves the policy behind.
-The anchor is flushed at teardown in every mode.
+together with the NAT / rdr rules of the same anchor, after every
+interface of the jail exists and before anything of the spec runs in
+it.
+A jail whose policy cannot be loaded does not start, in any mode
+.Pq NAT mode since 1.1.74, bridge mode since 1.1.84 .
+The anchor is flushed at teardown.
 .Pp
-pf filters what the host routes.
-What a bridge only switches \(em a jail bridged to a LAN, or two jails on
-the same bridge \(em reaches pf only with
-.Li net.link.bridge.pfil_member=1 ,
-which is 0 on
-.Fx 14 .
-Since 1.1.83 a jail bridged to a LAN
-.Pq a static address or DHCP
-with a
+In NAT mode the host routes the jail's epair and nothing else is
+needed.
+On a bridge
+.Pq Cm bridge No and Cm auto , on a LAN or on a Sy network_pool
+pf sees a member's packets on the member itself only with
+.Bd -literal -offset indent
+net.link.bridge.pfil_member=1
+net.link.bridge.pfil_local_phys=1
+.Ed
+.Pp
+\(em the first for frames the bridge forwards, the second, with it, for
+the ones addressed to the host, such as the jail's default gateway.
+Both are 0 on
+.Fx 14 ,
+and they are the host's to set
+.Pq Xr sysctl.conf 5 :
+pf then filters every bridge member of the host.
+Without them a jail with a
 .Sy firewall
-section does not start while that sysctl is 0: its policy used to be
-loaded and never applied.
-A jail on a
-.Sy network_pool
-is routed by the host and starts with a note about its neighbours on the
-bridge.
+section on a bridge does not start.
 With
 .Cm passthrough
 and
-.Cm netgraph
+.Cm netgraph ,
+as the main interface or under
+.Sy extra ,
 the jail's traffic does not pass the host's pf at all, and
 .Cm validate
 refuses a

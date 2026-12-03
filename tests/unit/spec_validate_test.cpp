@@ -666,6 +666,26 @@ ATF_TEST_CASE_BODY(firewall_needs_a_mode_the_host_filters)
 	b.firewallPolicy = std::make_unique<Spec::FirewallPolicy>();
 	b.firewallPolicy->allowTcp.push_back(443);
 	b.validate();
+	// 1.1.84: nor may an `extra:` interface lead around the policy
+	Spec::NetOptDetails::ExtraInterface exBridge;
+	exBridge.mode = Spec::NetOptDetails::Mode::Bridge;
+	exBridge.bridgeIface = "bridge1";
+	net->extraInterfaces.push_back(exBridge);
+	b.validate();                                       // a bridge extra is filtered like the main one
+	for (auto mode : {Spec::NetOptDetails::Mode::Passthrough, Spec::NetOptDetails::Mode::Netgraph}) {
+		Spec::NetOptDetails::ExtraInterface ex;
+		ex.mode = mode;
+		ex.passthroughIface = "vtnet2";
+		ex.netgraphIface = "vtnet2";
+		net->extraInterfaces.push_back(ex);
+		try {
+			b.validate();
+			ATF_FAIL("firewall: with a passthrough/netgraph extra was accepted");
+		} catch (const Exception &e) {
+			ATF_REQUIRE(std::string(e.what()).find("options/net/extra") != std::string::npos);
+		}
+		net->extraInterfaces.pop_back();
+	}
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(firewall_port_too_large_throws);

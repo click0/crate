@@ -518,6 +518,12 @@ void Spec::validate() const {
         ERR("firewall: is not available with options/net/mode=" <<
             (optNet->mode == NetOptDetails::Mode::Passthrough ? "passthrough" : "netgraph")
             << " — the jail's traffic does not pass this host's pf; filter it on the network, or use mode nat/bridge/auto")
+    // 1.1.84: nor may an `extra:` interface lead around it
+    if (auto optNet = optionNet())
+      for (auto &ex : optNet->extraInterfaces)
+        if (ex.mode == NetOptDetails::Mode::Passthrough || ex.mode == NetOptDetails::Mode::Netgraph)
+          ERR("firewall: is not available with a passthrough or netgraph interface under options/net/extra"
+              " — what the jail sends through it does not pass this host's pf")
   }
 
   // terminal validation

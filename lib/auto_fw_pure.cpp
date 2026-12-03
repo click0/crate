@@ -74,31 +74,46 @@ std::string composeFirewallPolicyRules(const std::vector<std::string> &blockIp,
                                        const std::vector<unsigned> &allowTcp,
                                        const std::vector<unsigned> &allowUdp,
                                        const std::string &defaultPolicy,
-                                       const std::string &ipv4, const std::string &ipv6,
+                                       const std::vector<std::string> &hostIfaces, bool dhcp,
                                        std::string &err) {
   err.clear();
-  if (!NetAddrPure::isV4(ipv4)) { err = "no IPv4 address of the jail to scope the policy on"; return ""; }
-  const bool hasV6 = !ipv6.empty() && NetAddrPure::isV6(ipv6);
-  std::ostringstream pf;
-  for (const auto &cidr : blockIp) {
+  if (hostIfaces.empty()) { err = "no host-side interface of the jail to scope the policy on"; return ""; }
+  for (const auto &cidr : blockIp)
     if (auto e = validatePolicyCidr(cidr); !e.empty()) { err = e; return ""; }
-    const bool v4 = NetAddrPure::isV4(cidr.substr(0, cidr.find('/')));
-    if (v4) pf << "block drop quick from " << ipv4 << " to " << cidr << "\n";
-    else if (hasV6) pf << "block drop quick inet6 from " << ipv6 << " to " << cidr << "\n";
-  }
-  for (auto port : allowTcp) {
-    pf << "pass quick proto tcp from " << ipv4 << " to any port " << port << "\n";
-    if (hasV6) pf << "pass quick inet6 proto tcp from " << ipv6 << " to any port " << port << "\n";
-  }
-  for (auto port : allowUdp) {
-    pf << "pass quick proto udp from " << ipv4 << " to any port " << port << "\n";
-    if (hasV6) pf << "pass quick inet6 proto udp from " << ipv6 << " to any port " << port << "\n";
-  }
-  if (defaultPolicy == "block") {
-    pf << "block drop quick from " << ipv4 << " to any\n";
-    if (hasV6) pf << "block drop quick inet6 from " << ipv6 << " to any\n";
+  for (auto port : allowTcp)
+    if (auto e = validatePort(port); !e.empty()) { err = "firewall/allow-tcp: " + e; return ""; }
+  for (auto port : allowUdp)
+    if (auto e = validatePort(port); !e.empty()) { err = "firewall/allow-udp: " + e; return ""; }
+  std::ostringstream pf;
+  for (const auto &ifn : hostIfaces) {
+    if (auto e = validateExternalIface(ifn); !e.empty()) { err = "host-side interface '" + ifn + "': " + e; return ""; }
+    const std::string on = " in quick on " + ifn;
+    for (const auto &cidr : blockIp) {
+      const bool v4 = NetAddrPure::isV4(cidr.substr(0, cidr.find('/')));
+      pf << "block drop" << on << (v4 ? " inet" : " inet6") << " from any to " << cidr << "\n";
+    }
+    for (auto port : allowTcp)
+      pf << "pass" << on << " proto tcp from any to any port " << port << "\n";
+    for (auto port : allowUdp)
+      pf << "pass" << on << " proto udp from any to any port " << port << "\n";
+    if (defaultPolicy == "block") {
+      // what an interface needs to stay one: neighbour discovery, and
+      // the renewal of the lease it was configured from
+      for (const char *type : {"neighbrsol", "neighbradv", "routersol"})
+        pf << "pass" << on << " inet6 proto ipv6-icmp all icmp6-type " << type << " no state\n";
+      if (dhcp)
+        pf << "pass" << on << " inet proto udp from any port 68 to any port 67\n";
+      pf << "block drop" << on << " all\n";
+    }
   }
   return pf.str();
+}
+
+std::string bridgePolicyMissingSysctls(int pfilMember, int pfilLocalPhys) {
+  std::string out;
+  if (pfilMember == 0) out = "net.link.bridge.pfil_member=1";
+  if (pfilLocalPhys == 0) out += std::string(out.empty() ? "" : " ") + "net.link.bridge.pfil_local_phys=1";
+  return out;
 }
 
 std::string formatSnatAnchorLine(const std::string &externalIface,

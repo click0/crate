@@ -181,8 +181,8 @@ void warnIfCrateAnchorsMissing() {
 
 ComposedPolicy composeContainerPolicy(const Spec &spec,
                                       const std::string &jailXname,
-                                      const std::string &ipv4,
-                                      const std::string &ipv6) {
+                                      const std::vector<std::string> &hostIfaces,
+                                      bool dhcp) {
   ComposedPolicy out;
   if (!spec.firewallPolicy)
     return out;
@@ -190,29 +190,14 @@ ComposedPolicy composeContainerPolicy(const Spec &spec,
   warnIfCrateAnchorsMissing();
 
   out.anchor = STR("crate/" << jailXname);
-  // 1.1.74: scoped to the jail (AutoFwPure::composeFirewallPolicyRules)
+  // 1.1.84: scoped on the jail's host-side interfaces
   std::string err;
   out.rulesText = AutoFwPure::composeFirewallPolicyRules(
       spec.firewallPolicy->blockIp, spec.firewallPolicy->allowTcp, spec.firewallPolicy->allowUdp,
-      spec.firewallPolicy->defaultPolicy, ipv4, ipv6, err);
+      spec.firewallPolicy->defaultPolicy, hostIfaces, dhcp, err);
   if (!err.empty())
     ERR2("firewall", err)
   return out;
-}
-
-std::string loadContainerPolicy(const Spec &spec,
-                                const std::string &jailXname,
-                                const std::string &ipv4,
-                                const std::string &ipv6) {
-  // Legacy entry point — composes the policy via the pure helper
-  // and then calls the bare addRules() locally. New callers should
-  // prefer composeContainerPolicy + a privops-routed addRules so
-  // rootless `crate(1)` doesn't need to open /dev/pf.
-  auto composed = composeContainerPolicy(spec, jailXname, ipv4, ipv6);
-  if (composed.anchor.empty())
-    return {};
-  addRules(composed.anchor, composed.rulesText);
-  return composed.anchor;
 }
 
 }

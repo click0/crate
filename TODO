@@ -260,8 +260,8 @@ The bhyve/VM track is in TODO2.
   one cannot be reloaded alone. Sub-anchors (crate/<jail>/nat,
   crate/<jail>/policy) would separate them; the teardown flushes would
   have to recurse. Also decide whether `default: block` should drop new
-  connections TO the jail that no rdr covers — since 1.1.74 the policy
-  covers what the jail sends only (`from <jail ip>`), inbound is the
+  connections TO the jail that no rdr covers — the policy covers what
+  the jail sends only (`in on epair<N>a` since 1.1.84), inbound is the
   host ruleset's.
 * (LOW, left open by 1.1.74) netgraph mode and the X11 socket isolation
   (a read-only nullfs of /tmp/.X11-unix/.crate-*, a hard link to the
@@ -286,21 +286,16 @@ The bhyve/VM track is in TODO2.
 * (LOW, found by 1.1.82) `ip: dhcp` waits dhclient's own timeout (60 s)
   on a segment without a server before the run fails; the spec has no
   way to shorten it (a dhclient.conf with `timeout` in the jail would).
-  Since 1.1.83 the `firewall:` policy of a DHCP jail is scoped on the
-  lease's address (read once, from dhclient's lease file): a renewal
-  that changes the address leaves the policy behind — see the next
-  item.
-* (MED, found by 1.1.83) the `firewall:` policy is scoped on the jail's
-  SOURCE ADDRESS (`from <jail ip>`, auto_fw_pure.cpp
-  composeFirewallPolicyRules), and root in a vnet jail can change the
-  address of its own interface. In bridge mode on a LAN that is a full
-  bypass (another address of the subnet works as well as the first);
-  on a pool or in NAT mode the new address is not translated, so it
-  reaches the host and its neighbours only. Scope the rules on the
-  host-side interface instead (`on epair<N>a`) — which for a bridge
-  member again needs net.link.bridge.pfil_member=1 (1.1.83 refuses an
-  L2-bridged jail with a policy while it is 0, and only warns for a
-  pool jail: jail-to-jail traffic on the bridge is unfiltered there).
+* (LOW, left open by 1.1.84) a bridge jail with `firewall:` needs
+  net.link.bridge.pfil_member=1 and pfil_local_phys=1, and crate only
+  refuses to run without them: they are host-wide (pf then filters
+  every bridge member of the host, bhyve taps included), so setting
+  them is left to the operator. A counted reference like the forwarding
+  one would do it for hosts that want it — behind a crate.yml switch.
+  Under `default: block` MLD reports are dropped with everything else
+  (only neighbour/router solicitation and neighbour advertisement stay
+  open). A rootless caller's add_pf_rule text may name any interface —
+  privops trusts its callers with pf (docs/trust-model.md).
 * (LOW, found by 1.1.83) root's and crated's books are separate: the
   forwarding references (/var/run/crate/ctx-forwarding vs
   /var/db/crate/fw_leases.tsv) and the users of the shared NAT

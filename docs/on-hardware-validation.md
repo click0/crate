@@ -1224,9 +1224,10 @@ for i in $(jot 9); do curl -sN -o /dev/null -w '%{http_code}\n' -H "Authorizatio
 curl -s http://127.0.0.1:9800/healthz                     # answers
 time service crated stop                                  # seconds, with the streams still open
 
-# firewall: the policy names the jail's address; the host's own traffic is not touched
+# firewall: the policy names the jail (its host-side interface since 1.1.84, §4z; its address before);
+# the host's own traffic is not touched
 crate run -f chromium-privacy.crate &                     # default: block
-pfctl -a 'crate/*' -sr                                    # "block drop quick from <jail ip> to any", no "block drop all"
+pfctl -a 'crate/*' -sr                                    # "block drop in quick on epair<N>a all", no unscoped "block drop all"
 fetch -o /dev/null https://www.freebsd.org/               # from the host: works while the jail runs
 # a bridge-mode spec with a firewall: map: the SNAT/rdr lines survive the policy load
 pfctl -a 'crate/*' -sn                                    # nat / rdr still listed
@@ -1730,12 +1731,11 @@ sysctl net.inet.ip.forwarding; ipfw nat show config     # 0, and no `nat 10001 c
 
 # firewall: on a jail bridged to a LAN     spec: net: {mode: bridge, bridge: bridge1, ip: dhcp},
 #                                                firewall: {default: block, allow_tcp: [80], allow_udp: [53]}
-sysctl net.link.bridge.pfil_member        # 0 on FreeBSD 14
-crate run -f brfw.crate            # refused: "… pf does not see bridged traffic while net.link.bridge.pfil_member is 0 …"
-sysctl net.link.bridge.pfil_member=1
-crate run -f brfw.crate &          # the rules carry the lease's address
+sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys   # 0 0 on FreeBSD 14
+crate run -f brfw.crate            # refused; since 1.1.84 the message names both sysctls (§4z)
+sysctl net.link.bridge.pfil_member=1 net.link.bridge.pfil_local_phys=1
+crate run -f brfw.crate &          # the lease, then the policy
 jexec <jid> fetch -qo - http://…   # works;  jexec <jid> ping -c 1 <gateway>  does not
-#   mode: auto + pool with pfil_member=0: starts, with the note about neighbours on the bridge
 crate validate ptfw.yml            # mode: passthrough + firewall: → "firewall: is not available with …"
 
 # passthrough with static-mac      spec: … mode: passthrough, interface: vtnet2, static-mac: true
@@ -1755,6 +1755,68 @@ sysctls, the ipfw rules and NAT instances, the pf anchors and crate's
 bridge are as they were once the last jail has stopped, in whichever
 order; a bridge/auto jail reaches the outside through ipfw; a jail
 whose `firewall:` cannot be applied does not start.
+
+---
+
+## 4z. 1.1.84 — the firewall policy holds whatever address the jail takes
+
+pf loaded with the three anchor lines of §4x; a `network_pool` in
+crate.yml. Spec for every jail below:
+`firewall: {default: block, allow_tcp: [80], allow_udp: [53]}`.
+
+```sh
+# NAT mode                          spec: options: [net]
+crate run -f natfw.crate &
+pfctl -a crate/<name>_pid<N> -sr   # pass in quick on epair0a proto tcp … port = http
+                                   # pass in quick on epair0a … icmp6-type neighbrsol no state  (and neighbradv, routersol)
+                                   # block drop in quick on epair0a all          — no "from <jail ip>" anywhere
+jexec <jid> fetch -qo - http://<an address>/     # works
+jexec <jid> ping -c 1 10.0.0.100; jexec <jid> nc -z -w 3 <host> 22    # neither
+jexec <jid> ifconfig epair0b inet 10.0.0.101 delete
+jexec <jid> ifconfig epair0b inet 10.0.0.111/24  # the jail takes another address
+jexec <jid> ping -c 1 10.0.0.100                 # still nothing
+pfctl -a crate/<name>_pid<N> -vsr | grep -A1 'block drop in'   # Packets counts them
+
+# mode: auto on the pool            spec: net: {mode: auto}
+sysctl net.link.bridge.pfil_member=0 net.link.bridge.pfil_local_phys=0
+crate run -f aufw.crate            # refused: "… Set net.link.bridge.pfil_member=1 net.link.bridge.pfil_local_phys=1 …"
+sysctl net.link.bridge.pfil_member=1
+crate run -f aufw.crate            # refused: "… Set net.link.bridge.pfil_local_phys=1 …"
+sysctl net.link.bridge.pfil_local_phys=1
+crate run -f aufw.crate & crate run -f aup.crate &    # the second one: a neighbour without a policy
+jexec <jid> fetch -qo - http://<an address>/          # works
+jexec <jid> ping -c 1 10.66.0.1; jexec <jid> ping -c 1 <neighbour>    # neither
+jexec <jid> ifconfig epair0b inet 10.66.0.2 delete; jexec <jid> ifconfig epair0b inet 10.66.0.77/24
+jexec <jid> ping -c 1 10.66.0.1; jexec <jid> ping -c 1 <neighbour>    # still neither
+#   what 1.1.83 loaded, for comparison — the same jail, the same new address:
+printf 'pass quick proto tcp from 10.66.0.2 to any port 80\nblock drop quick from 10.66.0.2 to any\n' \
+  | pfctl -a crate/<name>_pid<N> -f -
+jexec <jid> ping -c 1 10.66.0.1; jexec <jid> ping -c 1 <neighbour>    # both answer
+#   rootless: su -l alice -c 'crate run -f aufw.crate' — the same rules through crated, the same result
+
+# an extra interface is covered     spec: net: {mode: bridge, bridge: bridge1, ip: <LAN address>, gateway: …,
+#                                               extra: [{mode: bridge, bridge: bridge8, ip: 10.8.8.5/24}]}
+ifconfig bridge8 create; ifconfig bridge8 inet 10.8.8.1/24 up
+crate run -f brxfw.crate &
+pfctl -a crate/<name>_pid<N> -sr | grep -c 'on epair1a'   # the same rules as on epair0a
+jexec <jid> ping -c 1 10.8.8.1     # nothing
+#   extra: [{mode: passthrough, …}] or netgraph with firewall: — refused by crate validate
+
+# a DHCP jail keeps its lease       spec: net: {mode: bridge, bridge: bridge1, ip: dhcp}
+crate run -f brfw.crate &
+pfctl -a crate/<name>_pid<N> -sr | grep bootps    # pass in quick on epair0a inet proto udp from any port = bootpc to any port = bootps
+
+# IPv6 under default: block         spec: net: {ipv6: true, outbound: all}
+crate run -f nat6fw.crate &
+(echo hi | nc -6 -l 80 &); jexec <jid> nc -6 -w 4 fd00:c7a7:e::101 80 < /dev/null   # "hi": neighbour discovery passes, port 80 is allowed
+jexec <jid> nc -6 -z -w 4 fd00:c7a7:e::101 22     # sshd is not reached
+```
+
+Pass criteria: under `default: block` a jail reaches the ports its spec
+allows and nothing else — not its gateway, not the host, not a
+neighbour on the same bridge — and that does not change when the jail
+changes its address or sends through an `extra:` interface; a bridge
+jail whose policy pf cannot see does not start.
 
 ---
 

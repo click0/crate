@@ -1477,6 +1477,29 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // running ipfw (not pf). Declared next to the other auto-fw
   // teardown so the destruction ordering matches.
   RunAtEnd ipfwAutoFwCleanup;
+  // 1.1.84: what the `firewall:` policy is scoped on — the host-side
+  // half of every epair the jail gets (main and `extra:`), collected by
+  // the branches below and loaded once after the last of them. 1.1.74
+  // scoped the rules on the jail's address, and root in a vnet jail can
+  // give its interface another one.
+  std::vector<std::string> policyIfaces;
+  bool policyDhcp = false;          // the jail renews a DHCP lease through one of them
+  std::string policyTranslation;    // the nat/rdr text already in the anchor: a load replaces it
+  // pf sees a bridge member's packets on the member only with both
+  // sysctls on (seen on 14.5: with pfil_member alone a jail on a
+  // network_pool still reached its gateway and beyond past a `block in
+  // on epair0a`). Both are 0 on FreeBSD 14, and they are the host's to
+  // set: pf then filters every bridge of this host.
+  auto requireBridgePfil = [](const std::string &bridge) {
+    int member = 0, localPhys = 0;   // unreadable counts as off: fail closed
+    try { member = Util::getSysctlInt("net.link.bridge.pfil_member"); } catch (...) {}
+    try { localPhys = Util::getSysctlInt("net.link.bridge.pfil_local_phys"); } catch (...) {}
+    auto missing = AutoFwPure::bridgePolicyMissingSysctls(member, localPhys);
+    if (!missing.empty())
+      ERR("firewall: pf does not see what a jail sends into " << bridge << " on the jail's own bridge "
+          "member — the policy would be loaded and not applied. Set " << missing << " (sysctl.conf; pf "
+          "then filters every bridge member of this host), or use NAT mode (options: [net])")
+  };
   RunAtEnd reclaimPassthroughAtEnd;
   // 1.1.82: declared here, after destroyJail, so that it runs BEFORE the
   // jail is removed. Shut down after it, the eiface was on its way back
@@ -1494,6 +1517,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     // Bridge mode: epair → user's bridge, no NAT, L2 connectivity
     //
     LOG("bridge mode: using bridge " << optionNet->bridgeIface)
+    if (spec.firewallPolicy)   // 1.1.84: before anything is created
+      requireBridgePfil(optionNet->bridgeIface);
 
     // Auto-create the bridge if the spec opted in and it's missing.
     bool weCreatedBridge = false;
@@ -1584,9 +1609,9 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
 
     (void)weCreatedBridge;   // 1.1.51: bridge + epair teardown are armed above, at acquisition
 
-    // 1.1.38: the jail's IPv4 address once known (static or pool) —
-    // feeds the per-container firewall policy below. Empty for DHCP
-    // (address not known at this point) and for ip: none.
+    // 1.1.38: the jail's IPv4 address once known (static, pool or, since
+    // 1.1.83, the DHCP lease's) — for `crate list`. Until 1.1.84 the
+    // firewall policy was scoped on it.
     std::string bridgeJailIp;
     bool bridgeAddressFromDhcp = false;   // 1.1.83
     // 1.1.74: the SNAT/rdr text loaded into crate/<jail> — `pfctl -a X -f -`
@@ -1878,71 +1903,13 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
 
     statusJailIp = bridgeJailIp;
 
-    // 1.1.38: per-container firewall policy in bridge/auto mode. It
-    // was composed only in the NAT branch, so a bridge jail with
-    // `firewall: {default: block}` ran wide open while crate.5 promised
-    // the policy for every mode. Needs the jail's IPv4 (static or
-    // pool).
-    // 1.1.83: or the DHCP lease's — configureDhcp reads it. Before, a
-    // DHCP jail ran on with a yellow "policy NOT applied"; without an
-    // address to scope the rules on, that is an error now, as it is in
-    // NAT mode (1.1.74).
+    // 1.1.84: the `firewall:` policy is loaded below, once every
+    // interface of the jail exists (loadFirewallPolicy). This branch
+    // names its host-side interface and what the anchor already holds.
     if (spec.firewallPolicy) {
-      if (bridgeJailIp.empty()) {
-        ERR("firewall: the policy has no address of the jail to scope its rules on (ip: none, or a "
-            "DHCP lease whose address could not be read) — use a static IP, network_pool or ip: dhcp")
-      } else {
-        // 1.1.83: pf sees a bridge's traffic only where the host routes
-        // it, unless net.link.bridge.pfil_member is on — and it is 0 on
-        // FreeBSD 14. A jail bridged to a LAN had its policy loaded and
-        // never evaluated (run on 14.5: `Evaluations: 0`, the blocked
-        // ping answered). A jail on a network_pool is routed by the host
-        // and filtered on its way out; what it sends to its neighbours
-        // on the bridge is not.
-        int pfilMember = 1;
-        try { pfilMember = Util::getSysctlInt("net.link.bridge.pfil_member"); } catch (...) {}
-        if (pfilMember == 0) {
-          const bool routedByHost = optionNet->ipMode == Spec::NetOptDetails::IpMode::Auto
-                                    && !bridgeAddressFromDhcp;
-          if (!routedByHost)
-            ERR("firewall: this jail is bridged to " << optionNet->bridgeIface << " on layer 2, and pf does not "
-                "see bridged traffic while net.link.bridge.pfil_member is 0 — the policy would be loaded and "
-                "never applied. Set net.link.bridge.pfil_member=1 (sysctl.conf; pf then filters every bridge "
-                "member of this host), or use mode: auto with a network_pool")
-          std::cerr << rang::fg::yellow
-                    << "firewall: the policy covers what " << bridgeJailIp << " sends through this host; what it "
-                       "sends to the other jails on " << optionNet->bridgeIface << " is not filtered while "
-                       "net.link.bridge.pfil_member is 0"
-                    << rang::style::reset << std::endl;
-        }
-        if (bridgeAddressFromDhcp)
-          LOG("firewall: scoped on the DHCP lease's address " << bridgeJailIp
-              << " — a renewal that changes the address leaves the policy behind")
-        std::string v6 = (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Static)
-                           ? optionNet->staticIp6.substr(0, optionNet->staticIp6.find('/'))
-                           : std::string();
-        auto composed = PfctlOps::composeContainerPolicy(spec, jailXname, bridgeJailIp, v6);
-        if (!composed.anchor.empty()) {
-          try {
-            // 1.1.74: translation rules first (pf wants nat/rdr before
-            // filter rules in a ruleset), then the policy
-            addPfRulePrivopsOrLocal(composed.anchor, bridgePfTranslation + composed.rulesText);
-            LOG("pf anchor '" << composed.anchor << "' policy loaded (bridge mode)")
-            if (!destroyPfAnchor) {
-              auto anchorName = composed.anchor;
-              destroyPfAnchor.reset([anchorName, &args]() {
-                LOG("flushing pf anchor '" << anchorName << "'")
-                flushPfAnchorPrivopsOrLocal(anchorName);
-              });
-            }
-          } catch (const std::exception &ex) {
-            std::cerr << rang::fg::yellow
-                      << "firewall: policy load failed: " << ex.what()
-                      << " — the jail runs WITHOUT its firewall policy"
-                      << rang::style::reset << std::endl;
-          }
-        }
-      }
+      policyIfaces.push_back(bridgeInfo.ifaceA);
+      policyDhcp = policyDhcp || bridgeAddressFromDhcp;
+      policyTranslation = bridgePfTranslation;
     }
 
   } else if (optionNet && optionNet->mode == Spec::NetOptDetails::Mode::Passthrough) {
@@ -2256,33 +2223,10 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       }
     }
 
-    // Per-container firewall policy via pf anchors (§3).
-    // 1.1.0: compose rules locally (pure), then push them via privops
-    // when the rootless socket is detected so `crate(1)` doesn't need
-    // /dev/pf access. Teardown likewise routes through flush_pf_anchor.
+    // 1.1.84: the `firewall:` policy is loaded below (loadFirewallPolicy)
     if (spec.firewallPolicy) {
-      auto v6addr = (optionNet->ipv6 && !epipeIp6B.empty()) ? epipeIp6B : std::string();
-      auto composed = PfctlOps::composeContainerPolicy(
-                          spec, jailXname, epair.ipB, v6addr);
-      if (!composed.anchor.empty()) {
-        // 1.1.74: fail closed with the reason — a jail whose spec asks for
-        // a firewall must not run without it, but "pfctl failed" said
-        // nothing about pf missing on an ipfw-only host.
-        try {
-          // 1.1.83: with the IPv6 translation of this anchor, as the
-          // bridge branch does (a load replaces the anchor's rules)
-          addPfRulePrivopsOrLocal(composed.anchor, natPfTranslation + composed.rulesText);
-        } catch (const std::exception &e) {
-          ERR("firewall: the spec's policy needs pf (kldload pf, and `anchor \"crate/*\"` in "
-              "pf.conf) and could not be loaded: " << e.what())
-        }
-        auto anchorName = composed.anchor;
-        LOG("pf anchor '" << anchorName << "' loaded")
-        destroyPfAnchor.reset([anchorName, &args]() {
-          LOG("flushing pf anchor '" << anchorName << "'")
-          flushPfAnchorPrivopsOrLocal(anchorName);
-        });
-      }
+      policyIfaces.push_back(epair.ifaceA);
+      policyTranslation = natPfTranslation;
     }
   }
 
@@ -2303,8 +2247,16 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           ERR("extra[" << i << "] bridge mode: " << reason
               << " (got '" << ex.bridgeIface << "')")
         RunNet::ensureBridgeModule();
+        if (spec.firewallPolicy)   // 1.1.84: before the interface exists
+          requireBridgePfil(ex.bridgeIface);
         auto bi = RunNet::createBridgeEpair(jid, jidStr, ex.bridgeIface, execInJail);
         extraIface = bi.ifaceB;
+        // 1.1.84: an `extra:` interface was a way around the policy
+        if (spec.firewallPolicy) {
+          policyIfaces.push_back(bi.ifaceA);
+          policyDhcp = policyDhcp || ex.ipMode == Spec::NetOptDetails::IpMode::Dhcp
+                                  || ex.ipMode == Spec::NetOptDetails::IpMode::Auto;
+        }
         if (ex.staticMac) {
           auto [macA, macB] = RunNet::generateStaticMac(nameComponent, RunPure::staticMacKey("bridge", (int)i));   // 1.1.82
           RunNet::setMacAddress(bi.ifaceA, macA);
@@ -2357,6 +2309,34 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         RunNet::configureSlaac(extraIface, jailPath, jid, jidStr, execInJail);
       } else if (ex.ip6Mode == Spec::NetOptDetails::Ip6Mode::Static) {
         RunNet::configureStaticIp6(extraIface, ex.staticIp6, jid, execInJail);
+      }
+    }
+  }
+
+  // 1.1.84: the `firewall:` policy, on every host-side interface the
+  // jail has. Nothing of the spec has run in the jail yet. A policy that
+  // cannot be loaded stops the run in every mode (1.1.74 did so for NAT
+  // mode; a bridge jail went on with a yellow line and no policy).
+  if (spec.firewallPolicy && !policyIfaces.empty()) {
+    auto composed = PfctlOps::composeContainerPolicy(spec, jailXname, policyIfaces, policyDhcp);
+    if (!composed.anchor.empty() && !composed.rulesText.empty()) {
+      try {
+        // translation first: pf wants nat/rdr before the filter rules,
+        // and a load replaces whatever the anchor held (1.1.74)
+        addPfRulePrivopsOrLocal(composed.anchor, policyTranslation + composed.rulesText);
+      } catch (const std::exception &e) {
+        ERR("firewall: the spec's policy needs pf (kldload pf, and `anchor \"crate/*\"` in "
+            "pf.conf) and could not be loaded: " << e.what())
+      }
+      std::string on;
+      for (auto &ifn : policyIfaces) on += (on.empty() ? "" : ", ") + ifn;
+      LOG("pf anchor '" << composed.anchor << "': firewall policy on " << on)
+      if (!destroyPfAnchor) {
+        auto anchorName = composed.anchor;
+        destroyPfAnchor.reset([anchorName, &args]() {
+          LOG("flushing pf anchor '" << anchorName << "'")
+          flushPfAnchorPrivopsOrLocal(anchorName);
+        });
       }
     }
   }

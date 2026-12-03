@@ -316,17 +316,26 @@ advertisements (`net.inet6.ip6.rfc6204w3`); обидва sysctl повертає
 останній такий jail.
 
 **`firewall:` і мережевий режим.** Політика — це правила pf на хості,
-тож вона покриває те, що хост маршрутизує або пропускає через міст:
+прив'язані до хостового кінця epair цього jail (`in quick on
+epair<N>a`, кожен інтерфейс jail, включно з `extra:`), а не до адреси
+jail, яку root усередині може змінити (1.1.84). Вона покриває все, що
+jail надсилає; з `default: block` відкритими лишаються IPv6 neighbour
+discovery і, для jail з DHCP, поновлення оренди.
 
-- режим NAT, а також `mode: auto` / bridge з `network_pool`:
-  застосовується. Трафік між jail на одному мосту фільтрується лише з
-  `net.link.bridge.pfil_member=1`.
-- jail, під'єднаний мостом до LAN (`ip: dhcp` або статична адреса): pf
-  бачить трафік через міст лише з `net.link.bridge.pfil_member=1`, а у
-  FreeBSD 14 це 0. Без нього `crate run` відмовляє, а не запускає jail
-  без фільтра (1.1.83). З DHCP правила прив'язуються до адреси з оренди.
-- `mode: passthrough` / `mode: netgraph`: відмова ще на `crate
-  validate` — трафік jail узагалі не проходить через pf хоста.
+- режим NAT: застосовується, налаштовувати нічого не треба.
+- bridge і `mode: auto` (LAN або `network_pool`): pf бачить пакети
+  учасника моста на самому учаснику лише з
+  `net.link.bridge.pfil_member=1` **і**
+  `net.link.bridge.pfil_local_phys=1`; у FreeBSD 14 обидва дорівнюють 0.
+  Додайте їх у `sysctl.conf` — тоді pf фільтрує кожен міст хоста. Без
+  них `crate run` відмовляє, а не запускає jail з політикою, яка не
+  діє.
+- `mode: passthrough` / `mode: netgraph`, також як інтерфейс у `extra:`:
+  відмова ще на `crate validate` — цей трафік узагалі не проходить
+  через pf хоста.
+
+Політика, яку не вдалося завантажити, зупиняє запуск у будь-якому
+режимі.
 
 `ip: dhcp` та `ip6: slaac` запускають `dhclient(8)` і `rtsol(8)`
 усередині jail; `crate create` лишає їх і те, що потрібно

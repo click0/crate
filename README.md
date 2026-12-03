@@ -310,18 +310,24 @@ forwards IPv6 and keeps accepting router advertisements
 (`net.inet6.ip6.rfc6204w3`); both are put back by the last one.
 
 **`firewall:` and the network mode.** The policy is pf rules on the
-host, so it covers what the host routes or bridges:
+host, scoped on the host's end of the jail's epair (`in quick on
+epair<N>a`, every interface of the jail, `extra:` ones included) — not
+on the jail's address, which root inside the jail can change (1.1.84).
+It covers everything the jail sends; under `default: block` IPv6
+neighbour discovery and, for a DHCP jail, the lease renewal stay open.
 
-- NAT mode, and `mode: auto` / bridge with a `network_pool`: applied.
-  Traffic between jails on the same bridge is filtered only with
-  `net.link.bridge.pfil_member=1`.
-- A jail bridged to a LAN (`ip: dhcp` or a static address): pf sees
-  bridged traffic only with `net.link.bridge.pfil_member=1`, which is 0
-  on FreeBSD 14. Without it `crate run` refuses the jail rather than run
-  it unfiltered (1.1.83). With DHCP the rules are scoped on the lease's
-  address.
-- `mode: passthrough` / `mode: netgraph`: refused at `crate validate` —
-  the jail's traffic never passes the host's pf.
+- NAT mode: applied, nothing to configure.
+- Bridge mode and `mode: auto` (LAN or `network_pool`): pf sees a bridge
+  member's packets on the member only with
+  `net.link.bridge.pfil_member=1` **and**
+  `net.link.bridge.pfil_local_phys=1`; both are 0 on FreeBSD 14. Put
+  them in `sysctl.conf` — pf then filters every bridge of the host.
+  Without them `crate run` refuses the jail rather than run it with a
+  policy that is not applied.
+- `mode: passthrough` / `mode: netgraph`, also as an `extra:` interface:
+  refused at `crate validate` — that traffic never passes the host's pf.
+
+A policy that cannot be loaded stops the run in every mode.
 
 `ip: dhcp` and `ip6: slaac` run `dhclient(8)` and `rtsol(8)` inside the
 jail; `crate create` keeps them and what `dhclient-script` needs

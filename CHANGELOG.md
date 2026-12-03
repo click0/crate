@@ -6,6 +6,106 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.84] — 2026-12-03
+
+**The `firewall:` policy is scoped on the host's end of the jail's
+interfaces, not on the jail's address (TODO §3 MED, left open by
+1.1.83). Root in a vnet jail runs ifconfig on its own interface: with
+another address of the subnet a jail on a bridge was past every rule of
+its policy. Run on FreeBSD 14.5 — a jail under `default: block` on a
+`network_pool` took a second pool address and pinged its gateway and
+its neighbour; with the rules on `epair<N>a` it does not.**
+
+#### Changed behaviour — read before upgrading
+
+- **A bridge jail with `firewall:` needs two sysctls on the host**:
+  `net.link.bridge.pfil_member=1` and
+  `net.link.bridge.pfil_local_phys=1` (`sysctl.conf`; both are 0 on
+  FreeBSD 14, and pf then filters every bridge member of the host).
+  That includes `mode: auto` on a `network_pool`, which 1.1.83 started
+  with a warning: without both, pf does not see the jail's packets on
+  the jail's own bridge member, and `crate run` refuses the jail. NAT
+  mode needs nothing.
+- The rules of an anchor read `… in quick on epair<N>a …` instead of
+  `… from <jail ip> …`; anything that parsed them has to follow.
+- `default: block` now covers ALL the jail sends, IPv6 included. Before,
+  the block was written for the addresses crate knew: a bridge jail with
+  `ip6: slaac` had no IPv6 rule at all. Three ICMPv6 neighbour-discovery
+  types stay open, and udp 68 → 67 for a jail addressed by DHCP.
+- A policy that cannot be loaded stops a bridge jail as it stops a
+  NAT-mode one (it used to go on with a yellow line).
+- `firewall:` with a passthrough or netgraph interface under
+  `options/net/extra` is refused by `crate validate`.
+
+#### Fixed
+
+- **The policy could be left behind by changing the jail's address**
+  (`lib/auto_fw_pure.cpp`, `lib/pfctl_ops.cpp`, `lib/run.cpp`).
+  `composeFirewallPolicyRules` wrote `block drop quick from <ip> to
+  any` and `pass quick … from <ip> …`; a packet from any other source
+  address matched none of them. The rules are `block drop in quick on
+  <ifA> …` / `pass in quick on <ifA> …` for the host-side half of each
+  epair: what arrives there is the jail's, whatever it claims to be.
+- **An `extra:` interface was a way around the policy** (`lib/run.cpp`,
+  `lib/spec_pure.cpp`). The rules covered the main interface's address
+  only. The policy is loaded once, after every interface of the jail
+  exists and before anything of the spec runs in it, on all of their
+  host-side halves.
+- **`default: block` and IPv6** — see "Changed behaviour". Under the
+  new block a jail still resolves its neighbours (seen: a NAT jail with
+  `ipv6: true` reaches an allowed port of the host over IPv6, and not
+  sshd's).
+- **A jail on a `network_pool` was filtered on its way out only**
+  (`lib/run.cpp`). What it sent to the bridge's own address and to the
+  other jails on the bridge reached pf, if at all, on the bridge
+  interface, where nothing tells one jail from another but the source
+  address. `pfil_member` alone is not enough for the first: seen on
+  14.5, a `block in on epair0a` stopped a pool jail's ping to its
+  gateway only with `pfil_local_phys` on as well. Both are required
+  (`AutoFwPure::bridgePolicyMissingSysctls`); unreadable counts as off.
+- `PfctlOps::loadContainerPolicy`, the root-only entry point nothing
+  called since 1.1.0, is removed.
+
+#### Checked on FreeBSD 14.5 (the QEMU guest; pf; root and through crated)
+
+Spec for all: `firewall: {default: block, allow_tcp: [80], allow_udp: [53]}`.
+
+- NAT mode: HTTP out passes; ping and tcp 22 to the host are dropped;
+  after `ifconfig epair0b inet <other address>` in the jail the ping is
+  still dropped and the anchor's block rule counts it.
+- `mode: auto` on a pool: refused with the sysctls at 0, and with
+  `pfil_member` alone (the message names what is missing); with both —
+  HTTP passes, the gateway, the host's sshd and a neighbour jail on
+  `crate0` are not reachable. The jail takes another pool address:
+  still nothing. The same anchor reloaded with 1.1.83's two rules
+  (`from 10.66.0.2`): gateway and neighbour answer.
+- A jail bridged to a LAN with an `extra:` interface on a second
+  bridge: both `epair0a` and `epair1a` carry the rules; nothing gets
+  out through the extra one.
+- A DHCP bridge jail: the lease, then the policy with the renewal rule.
+- NAT with `ipv6: true`: the allowed port of the host answers over
+  IPv6, sshd does not; IPv4 as above.
+- Rootless (`mode: auto`): the same through `add_pf_rule`, the anchor
+  flushed at stop.
+
+#### Left open
+
+- crate does not set the two bridge sysctls itself: they change what pf
+  sees on every bridge of the host. TODO §3.
+- Under `default: block` multicast listener reports are dropped with
+  the rest (a switch that snoops MLD may stop forwarding IPv6 multicast
+  to the jail); ARP is not pf's to filter.
+
+#### Tests
+
+- `auto_fw_pure_test: firewall_policy_scoped_to_jail` rewritten for the
+  interface scope (the exact rule text, two interfaces, the DHCP rule,
+  bad ports and interface names, `bridgePolicyMissingSysctls`);
+  `spec_validate_test: firewall_needs_a_mode_the_host_filters` (the
+  extras).
+
+---
+
 ## [1.1.83] — 2026-12-02
 
 **The second pass over the network on FreeBSD 14.5: what 1.1.82 left
