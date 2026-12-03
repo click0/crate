@@ -993,7 +993,8 @@ std::string validateCreateBridge(const CreateBridgeReq &r) {
 
 std::string validateAcquireFwLease(const AcquireFwLeaseReq &r) {
   if (r.jid == 0 || r.jid > 65535) return "jid: out of range (1..65535)";
-  if (!r.slot && !r.fwd4 && !r.fwd6) return "nothing requested (slot, fwd4 or fwd6)";
+  if (!r.slot && !r.fwd4 && !r.fwd6 && !r.bridgePfil)
+    return "nothing requested (slot, fwd4, fwd6 or bridge_pfil)";
   return "";
 }
 

@@ -25,6 +25,7 @@ struct Entry {
   int  slot = -1;       // ipfw rule slot (>= 0) or -1 when not requested
   bool fwd4 = false;    // holds a net.inet.ip.forwarding reference
   bool fwd6 = false;    // holds a net.inet6.ip6.forwarding reference
+  bool pfil = false;    // 1.1.85: holds a reference on the two bridge pfil sysctls
 };
 
 struct State {
@@ -38,12 +39,19 @@ struct State {
   // forwarding — a forwarding host otherwise drops the default router of
   // every RA (FreeBSD's nd6_ra_input), i.e. its own IPv6 default route.
   int origRa6 = -1;
+  // 1.1.85: net.link.bridge.pfil_member / pfil_local_phys, switched on
+  // for bridge jails with a `firewall:` policy when crate.yml says
+  // firewall_bridge_pfil: true (pf sees a bridge member's packets on
+  // the member only with both).
+  int origPfilMember = -1;
+  int origPfilLocal = -1;
 };
 
 struct Counts {
   unsigned fwd4 = 0;
   unsigned fwd6 = 0;
   unsigned slots = 0;   // 1.1.83: leases that hold a slot — the NAT-mode jails
+  unsigned pfil = 0;    // 1.1.85
 };
 
 // What an acquire/release/reconcile changed about the shared sysctls.
@@ -52,6 +60,8 @@ struct Transition {
   bool last4  = false;   // fwd4 refcount went 1 -> 0
   bool first6 = false;
   bool last6  = false;
+  bool firstPfil = false;   // 1.1.85
+  bool lastPfil  = false;
 };
 
 // ipfw rule layout (lib/run_net.cpp): IN rules 10000..29999 and OUT rules
@@ -74,7 +84,7 @@ int lowestFreeSlot(const State &s, int maxSlots = kMaxSlots);
 // after the call. Returns false with `err` set only when a slot was
 // requested and none is free.
 bool acquire(State &s, unsigned jid, bool wantSlot, bool want4, bool want6,
-             Entry &out, Transition &t, std::string &err);
+             Entry &out, Transition &t, std::string &err, bool wantPfil = false);
 
 // Release everything held by `jid`. `found` tells whether a lease
 // existed. The transition reports last4/last6 when the counts hit zero.
@@ -87,8 +97,11 @@ Transition reconcile(State &s, const std::function<bool(unsigned jid)> &isLive,
 
 // On-disk form (TSV):
 //   # crate fw leases v1
-//   orig4\t<int>\torig6\t<int>[\torigra6\t<int>]     (origra6: 1.1.83)
-//   <jid>\t<slot>\t<fwd4 0|1>\t<fwd6 0|1>
+//   orig4\t<int>\torig6\t<int>[\torigra6\t<int>[\torigpfm\t<int>\torigpfl\t<int>]]
+//   <jid>\t<slot>\t<fwd4 0|1>\t<fwd6 0|1>[\t<pfil 0|1>]
+// origra6: 1.1.83. origpfm / origpfl and the lease's fifth field: 1.1.85,
+// written only when a lease holds a pfil reference — a file without one
+// is still readable by an older crated.
 std::string serialize(const State &s);
 bool parse(const std::string &text, State &out, std::string &err);
 

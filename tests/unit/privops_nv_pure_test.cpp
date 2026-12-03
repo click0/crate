@@ -417,6 +417,11 @@ ATF_TEST_CASE_BODY(parse_1141_verbs_and_rctl_limits) {
   ATF_REQUIRE_EQ(a.jid, 9u); ATF_REQUIRE(a.slot); ATF_REQUIRE(!a.fwd4); ATF_REQUIRE(a.fwd6);
   ATF_REQUIRE(!parseAcquireFwLease({{"slot", "true"}}, a).empty());
   ATF_REQUIRE(!parseAcquireFwLease({{"jid", "9"}, {"slot", "maybe"}}, a).empty());
+  // 1.1.85: bridge_pfil
+  ATF_REQUIRE(!a.bridgePfil);
+  ATF_REQUIRE_EQ(parseAcquireFwLease({{"jid", "9"}, {"bridge_pfil", "true"}}, a), std::string());
+  ATF_REQUIRE(a.bridgePfil);
+  ATF_REQUIRE(!parseAcquireFwLease({{"jid", "9"}, {"bridge_pfil", "maybe"}}, a).empty());
   PrivOpsPure::ReleaseFwLeaseReq rl;
   ATF_REQUIRE_EQ(parseReleaseFwLease({{"jid", "9"}}, rl), std::string());
   ATF_REQUIRE(!parseReleaseFwLease({}, rl).empty());

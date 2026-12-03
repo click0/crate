@@ -1238,6 +1238,8 @@ ATF_TEST_CASE_BODY(fw_lease_and_inet6_validation) {
   a.slot = false; a.fwd4 = true;         ATF_REQUIRE_EQ(validateAcquireFwLease(a), std::string());
   a.fwd4 = false; a.fwd6 = true;         ATF_REQUIRE_EQ(validateAcquireFwLease(a), std::string());
   a.fwd6 = false;                        ATF_REQUIRE(!validateAcquireFwLease(a).empty());   // nothing asked
+  a.bridgePfil = true;                   ATF_REQUIRE_EQ(validateAcquireFwLease(a), std::string());   // 1.1.85: asked alone
+  a.bridgePfil = false;
   a.slot = true; a.jid = 0;              ATF_REQUIRE(!validateAcquireFwLease(a).empty());
   a.jid = 65536;                         ATF_REQUIRE(!validateAcquireFwLease(a).empty());
 

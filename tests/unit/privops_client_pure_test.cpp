@@ -273,6 +273,14 @@ ATF_TEST_CASE_BODY(builders_1141_round_trip) {
     PrivOpsPure::AcquireFwLeaseReq ar;
     ATF_REQUIRE_EQ(PrivOpsNvPure::parseAcquireFwLease(fa, ar), std::string());
     ATF_REQUIRE_EQ(ar.jid, 9u); ATF_REQUIRE(ar.slot); ATF_REQUIRE(ar.fwd4); ATF_REQUIRE(!ar.fwd6);
+    // 1.1.85: bridge_pfil, off the wire unless asked
+    ATF_REQUIRE(fa.count("bridge_pfil") == 0); ATF_REQUIRE(!ar.bridgePfil);
+    auto fp = PrivOpsClient::buildAcquireFwLease(9, false, false, false, true);
+    ATF_REQUIRE_EQ(fp.at("bridge_pfil"), std::string("true"));
+    PrivOpsPure::AcquireFwLeaseReq ap;
+    ATF_REQUIRE_EQ(PrivOpsNvPure::parseAcquireFwLease(fp, ap), std::string());
+    ATF_REQUIRE(ap.bridgePfil); ATF_REQUIRE(!ap.slot);
+    ATF_REQUIRE_EQ(PrivOpsPure::validateAcquireFwLease(ap), std::string());
     auto fr = PrivOpsClient::buildReleaseFwLease(9);
     PrivOpsPure::ReleaseFwLeaseReq rr;
     ATF_REQUIRE_EQ(PrivOpsNvPure::parseReleaseFwLease(fr, rr), std::string());

@@ -293,6 +293,103 @@ ATF_TEST_CASE_BODY(ipv6_forwarding_keeps_router_advertisements) {
   std::remove(path);
 }
 
+// 1.1.85: a third kind of reference — the two bridge sysctls that let pf
+// see a bridge member's packets on the member (crate.yml
+// firewall_bridge_pfil). On with the first holder, each as it was after
+// the last; what the operator had set stays.
+ATF_TEST_CASE_WITHOUT_HEAD(bridge_pfil_references);
+ATF_TEST_CASE_BODY(bridge_pfil_references) {
+  using namespace FwLeasePure;
+  const char *M = "net.link.bridge.pfil_member", *L = "net.link.bridge.pfil_local_phys";
+  // pure: counted like the others
+  State s; Entry e; Transition t; std::string err;
+  ATF_REQUIRE(acquire(s, 3, false, true, false, e, t, err));           // a pool jail without a policy
+  ATF_REQUIRE(!t.firstPfil); ATF_REQUIRE_EQ(counts(s).pfil, 0u);
+  ATF_REQUIRE(acquire(s, 4, false, true, false, e, t, err, true));
+  ATF_REQUIRE(t.firstPfil); ATF_REQUIRE(e.pfil); ATF_REQUIRE_EQ(counts(s).pfil, 1u);
+  ATF_REQUIRE(acquire(s, 5, false, false, false, e, t, err, true));    // bridged to a LAN: nothing else to ask
+  ATF_REQUIRE(!t.firstPfil); ATF_REQUIRE_EQ(counts(s).pfil, 2u);
+  bool found = false;
+  t = release(s, 4, found); ATF_REQUIRE(found); ATF_REQUIRE(!t.lastPfil);
+  // the file: the pfil fields appear with the first holder ...
+  s.origPfilMember = 0; s.origPfilLocal = -1;
+  auto text = serialize(s);
+  ATF_REQUIRE(text.find("origra6\t-1\torigpfm\t0\torigpfl\t-1\n") != std::string::npos);
+  ATF_REQUIRE(text.find("5\t-1\t0\t0\t1\n") != std::string::npos);
+  ATF_REQUIRE(text.find("3\t-1\t1\t0\t0\n") != std::string::npos);
+  State back;
+  ATF_REQUIRE(parse(text, back, err));
+  ATF_REQUIRE(back.leases[5].pfil); ATF_REQUIRE(!back.leases[3].pfil);
+  ATF_REQUIRE_EQ(back.origPfilMember, 0); ATF_REQUIRE_EQ(back.origPfilLocal, -1);
+  t = release(s, 5, found); ATF_REQUIRE(t.lastPfil);
+  // ... and go with the last: an older crated reads that file
+  s.origPfilMember = s.origPfilLocal = -1;
+  ATF_REQUIRE(serialize(s).find("origpf") == std::string::npos);
+  ATF_REQUIRE(serialize(s).find("3\t-1\t1\t0\n") != std::string::npos);
+  // rejects
+  ATF_REQUIRE(!parse("orig4\t0\torig6\t0\torigra6\t0\torigpfm\t0\n", back, err));            // half a pair
+  ATF_REQUIRE(!parse("orig4\t0\torig6\t0\torigra6\t0\torigpfm\t2\torigpfl\t0\n", back, err));
+  ATF_REQUIRE(!parse("7\t0\t1\t0\t2\n", back, err));
+  ATF_REQUIRE(!parse("7\t0\t1\t0\t1\t1\n", back, err));
+
+  // the sysctls, through the root path's file
+  std::map<std::string, int> sysctl = {{"net.inet.ip.forwarding", 1}, {"net.inet6.ip6.forwarding", 1},
+                                       {"net.inet6.ip6.rfc6204w3", 1}, {M, 0}, {L, 0}};
+  std::vector<std::string> order;
+  FwLeaseRegistry::SysctlIo io;
+  io.get = [&sysctl](const char *n) { return sysctl.at(n); };
+  io.set = [&sysctl, &order](const char *n, int v) { sysctl.at(n) = v; order.push_back(std::string(n) + "=" + std::to_string(v)); };
+  auto live = [](unsigned) { return true; };
+  const char *path = "ctx-forwarding-pfil";
+  std::remove(path);
+  FwLeaseFile::acquire(path, io, 3, true, false, live);                // no policy: untouched
+  ATF_REQUIRE_EQ(sysctl[M], 0); ATF_REQUIRE_EQ(sysctl[L], 0);
+  FwLeaseFile::acquire(path, io, 4, true, false, live, true);
+  ATF_REQUIRE_EQ(sysctl[M], 1); ATF_REQUIRE_EQ(sysctl[L], 1);
+  FwLeaseFile::acquire(path, io, 5, false, false, live, true);
+  order.clear();
+  FwLeaseFile::release(path, io, 4, live);
+  ATF_REQUIRE(order.empty());                                          // 5 still holds them
+  FwLeaseFile::release(path, io, 5, live);
+  ATF_REQUIRE_EQ(sysctl[M], 0); ATF_REQUIRE_EQ(sysctl[L], 0);
+  FwLeaseFile::release(path, io, 3, live);
+  // one of the two was the operator's: it stays on
+  sysctl[M] = 1;
+  FwLeaseFile::acquire(path, io, 6, false, false, live, true);
+  ATF_REQUIRE_EQ(sysctl[L], 1);
+  FwLeaseFile::release(path, io, 6, live);
+  ATF_REQUIRE_EQ(sysctl[M], 1); ATF_REQUIRE_EQ(sysctl[L], 0);
+  // a jail whose run was killed gives them back at the next call
+  sysctl[M] = 0;
+  FwLeaseFile::acquire(path, io, 7, false, false, live, true);
+  ATF_REQUIRE_EQ(sysctl[M], 1);
+  FwLeaseFile::release(path, io, 99, [](unsigned) { return false; });
+  ATF_REQUIRE_EQ(sysctl[M], 0); ATF_REQUIRE_EQ(sysctl[L], 0);
+  // if_bridge is not loaded (the sysctl cannot be read): nothing is set
+  std::map<std::string, int> none;
+  FwLeaseRegistry::SysctlIo io2;
+  io2.get = [&none](const char *n) { return none.at(n); };
+  io2.set = [&order](const char *n, int v) { order.push_back(std::string(n) + "=" + std::to_string(v)); };
+  order.clear();
+  FwLeaseFile::acquire(path, io2, 8, false, false, live, true);
+  FwLeaseFile::release(path, io2, 8, live);
+  ATF_REQUIRE(order.empty());
+  std::remove(path);
+
+  // crated's registry: the same, asked through acquire()
+  {
+    FwLeaseRegistry reg(path, io);
+    FwLeaseRegistry::Result res;
+    ATF_REQUIRE_EQ(reg.acquire(11, false, true, false, res, true), std::string());
+    ATF_REQUIRE_EQ(sysctl[M], 1); ATF_REQUIRE_EQ(sysctl[L], 1);
+    ATF_REQUIRE_EQ(reg.acquire(12, false, true, false, res), std::string());   // not asked: no reference
+    reg.release(11);
+    ATF_REQUIRE_EQ(sysctl[M], 0); ATF_REQUIRE_EQ(sysctl[L], 0);
+    reg.release(12);
+  }
+  std::remove(path);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, acquire_allocates_lowest_slot_and_counts);
   ATF_ADD_TEST_CASE(tcs, release_reports_last_and_unknown);
@@ -301,4 +398,5 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, serialize_parse_round_trip_and_rejects);
   ATF_ADD_TEST_CASE(tcs, registry_flips_sysctls_and_persists);
   ATF_ADD_TEST_CASE(tcs, ipv6_forwarding_keeps_router_advertisements);
+  ATF_ADD_TEST_CASE(tcs, bridge_pfil_references);
 }

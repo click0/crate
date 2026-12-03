@@ -480,6 +480,10 @@ struct AcquireFwLeaseReq {
   bool slot = false;
   bool fwd4 = false;
   bool fwd6 = false;
+  // 1.1.85: a reference on the two bridge pfil sysctls. The daemon takes
+  // it only when ITS crate.yml has firewall_bridge_pfil: true; otherwise
+  // the field is ignored and the caller finds the sysctls as they were.
+  bool bridgePfil = false;
 };
 
 struct ReleaseFwLeaseReq {

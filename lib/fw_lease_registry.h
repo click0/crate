@@ -40,7 +40,10 @@ class FwLeaseRegistry {
   FwLeaseRegistry(std::string path, SysctlIo io);
 
   // Returns an error string ("" on success) and fills `out`.
-  std::string acquire(unsigned jid, bool wantSlot, bool want4, bool want6, Result &out);
+  // 1.1.85: wantPfil — a reference on net.link.bridge.pfil_member and
+  // pfil_local_phys (a bridge jail with a `firewall:` policy).
+  std::string acquire(unsigned jid, bool wantSlot, bool want4, bool want6, Result &out,
+                      bool wantPfil = false);
   Result release(unsigned jid);
 
   // Drop leases of dead jails (and restore the sysctls if that empties
@@ -82,7 +85,8 @@ namespace FwLeaseFile {
 // reported on stderr and replaced.
 FwLeaseRegistry::Result acquire(const std::string &path, const FwLeaseRegistry::SysctlIo &io,
                                 unsigned jid, bool want4, bool want6,
-                                const std::function<bool(unsigned jid)> &isLive);
+                                const std::function<bool(unsigned jid)> &isLive,
+                                bool wantPfil = false);   // 1.1.85
 FwLeaseRegistry::Result release(const std::string &path, const FwLeaseRegistry::SysctlIo &io,
                                 unsigned jid,
                                 const std::function<bool(unsigned jid)> &isLive);

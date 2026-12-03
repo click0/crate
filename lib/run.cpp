@@ -874,6 +874,12 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     // Bridge mode needs if_bridge
     if (optNet && optNet->mode == Spec::NetOptDetails::Mode::Bridge)
       RunNet::ensureBridgeModule();
+    // 1.1.85: so does an `extra:` bridge interface — here, not only in
+    // the extras loop, because the bridge pfil sysctls are read (and,
+    // with firewall_bridge_pfil, set) before that.
+    if (optNet)
+      for (auto &ex : optNet->extraInterfaces)
+        if (ex.mode == Spec::NetOptDetails::Mode::Bridge) { RunNet::ensureBridgeModule(); break; }
 
     // 1.1.83: net.inet.ip.forwarding is no longer switched on here, for
     // every `net:` jail and before the jail existed. The jails that route
@@ -1300,17 +1306,33 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
                                                !rootlessNet);
   }
   const bool usesSharedNat = isNatMode || bridgeFwBackend == "ipfw";
-  if (!rootlessNet && (wantFwd4 || wantFwd6)) {
-    auto users = RunNet::acquireForwardingRoot(jid, wantFwd4, wantFwd6);
-    LOG("forwarding references: ipv4=" << users.first << " ipv6=" << users.second)
+  // 1.1.85: a `firewall:` policy on a bridge member needs the two bridge
+  // pfil sysctls (requireBridgePfil below). With firewall_bridge_pfil:
+  // true in crate.yml crate holds a counted reference on them, like the
+  // forwarding ones: on with the first such jail, as they were after the
+  // last. Under rootless the reference is asked of crated, which takes
+  // it only if its own crate.yml says so.
+  bool needsBridgePfil = false;
+  if (spec.firewallPolicy && spec.optionExists("net")) {
+    auto optNet = spec.optionNet();
+    needsBridgePfil = optNet && optNet->mode == Spec::NetOptDetails::Mode::Bridge;
+    if (optNet)
+      for (auto &ex : optNet->extraInterfaces)
+        needsBridgePfil = needsBridgePfil || ex.mode == Spec::NetOptDetails::Mode::Bridge;
+  }
+  const bool wantPfil = needsBridgePfil && (rootlessNet || Config::get().firewallBridgePfil);
+  if (!rootlessNet && (wantFwd4 || wantFwd6 || wantPfil)) {
+    auto users = RunNet::acquireForwardingRoot(jid, wantFwd4, wantFwd6, wantPfil);
+    LOG("forwarding references: ipv4=" << users.first << " ipv6=" << users.second
+        << (wantPfil ? " (and the bridge pfil sysctls)" : ""))
     releaseFwLeaseAtEnd.reset([jid]() { RunNet::releaseForwardingRoot(jid); });
   }
   // 1.1.83: a lease that asks for nothing is refused by the verb
-  if (rootlessNet && (usesSharedNat || wantFwd4 || wantFwd6)) {
+  if (rootlessNet && (usesSharedNat || wantFwd4 || wantFwd6 || wantPfil)) {
     const bool wantSlot = usesSharedNat;
     std::string sock = PrivOpsClient::detectSocketPath();
     auto resp = PrivOpsClient::sendRequest(sock,
-        PrivOpsClient::buildAcquireFwLease((unsigned)jid, wantSlot, wantFwd4, wantFwd6));
+        PrivOpsClient::buildAcquireFwLease((unsigned)jid, wantSlot, wantFwd4, wantFwd6, wantPfil));
     if (!resp.transportError.empty())
       ERR("privops acquire_fw_lease transport error: " << resp.transportError)
     if (resp.status >= 400)
@@ -1498,7 +1520,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     if (!missing.empty())
       ERR("firewall: pf does not see what a jail sends into " << bridge << " on the jail's own bridge "
           "member — the policy would be loaded and not applied. Set " << missing << " (sysctl.conf; pf "
-          "then filters every bridge member of this host), or use NAT mode (options: [net])")
+          "then filters every bridge member of this host), or let crate switch them on while such a jail "
+          "runs (firewall_bridge_pfil: true in crate.yml), or use NAT mode (options: [net])")
   };
   RunAtEnd reclaimPassthroughAtEnd;
   // 1.1.82: declared here, after destroyJail, so that it runs BEFORE the

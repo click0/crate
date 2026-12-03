@@ -463,6 +463,7 @@ std::string parseAcquireFwLease(const std::string &body,
   extractBoolField(body, "slot", out.slot);
   extractBoolField(body, "fwd4", out.fwd4);
   extractBoolField(body, "fwd6", out.fwd6);
+  extractBoolField(body, "bridge_pfil", out.bridgePfil);   // 1.1.85
   return "";
 }
 

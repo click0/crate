@@ -6,6 +6,70 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.85] — 2026-12-03
+
+**crate can switch on the two bridge sysctls a `firewall:` policy needs
+by itself: `firewall_bridge_pfil: true` in `crate.yml` (TODO §3 LOW,
+left open by 1.1.84). Since 1.1.84 a bridge jail with `firewall:` runs
+only with `net.link.bridge.pfil_member=1` and
+`net.link.bridge.pfil_local_phys=1`, and crate only refused without
+them. With the switch it sets them while such a jail runs and puts them
+back when the last one stops. Off by default: both sysctls are
+host-wide. Run on FreeBSD 14.5, as root and rootless.**
+
+#### Added
+
+- **`firewall_bridge_pfil`** (`crate.yml`, boolean, default `false`).
+  When a jail with a `firewall:` section has a bridge interface
+  (`mode: bridge`, `mode: auto`, or a bridge under `extra:`), crate
+  sets `net.link.bridge.pfil_member` and
+  `net.link.bridge.pfil_local_phys` to 1 for the time the jail runs.
+  The reference is counted like the forwarding one: the first such jail
+  switches them on, the last one restores them — and only the ones
+  crate changed, so a value the operator had set to 1 stays 1. A run
+  that was killed is reconciled by the next one. While they are on, pf
+  filters every bridge member of the host (bhyve taps included); that
+  is why the switch is the operator's to turn.
+- Rootless: the reference travels in the `acquire_fw_lease` request
+  (`bridge_pfil`), and crated decides from **its own** `crate.yml` —
+  a caller cannot have a host-wide sysctl flipped on a host whose
+  operator did not ask for it. Without the switch the jail is refused
+  as in 1.1.84; the message now names the switch as the third way out.
+- `crate run` loads `if_bridge` before the lease when only an `extra:`
+  interface is a bridge (the sysctls do not exist without the module).
+
+#### File format
+
+- `/var/db/crate/fw_leases.tsv` and `/var/run/crate/ctx-forwarding`
+  carry `origpfm` / `origpfl` on the first line and a fifth field per
+  lease **only while a pfil reference is held**; without one the files
+  are byte-for-byte what 1.1.84 wrote, and files without the fields are
+  read as before.
+
+#### Checked on FreeBSD 14.5
+
+- Root, switch on: `0 0` → `1 1` at the first jail; http allowed, the
+  gateway's ping and tcp 22 dropped; a second jail (LAN bridge, DHCP)
+  shares the reference; stopping the first leaves `1 1` and the second
+  filtered; stopping the last gives `0 0` and the book in its old form.
+- Rootless through crated, switch on: the same.
+- `pfil_member=1` set by the operator beforehand: stays 1 after the
+  last jail, `pfil_local_phys` returns to 0.
+- Switch off (root's `crate.yml`, and crated's for a rootless run):
+  refused with the message above, sysctls untouched, nothing left
+  behind.
+
+#### Tests
+
+- `fw_lease_pure_test: bridge_pfil_references` — counting, both file
+  forms, rejected lines, the sysctl flips of the file book and of the
+  registry, an operator-set value, a killed run, an unreadable sysctl.
+- `privops_pure_test`, `privops_nv_pure_test`, `privops_wire_pure_test`,
+  `privops_client_pure_test` — `bridge_pfil` in the lease request,
+  including a request that asks for nothing else.
+
+---
+
 ## [1.1.84] — 2026-12-03
 
 **The `firewall:` policy is scoped on the host's end of the jail's

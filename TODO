@@ -286,23 +286,22 @@ The bhyve/VM track is in TODO2.
 * (LOW, found by 1.1.82) `ip: dhcp` waits dhclient's own timeout (60 s)
   on a segment without a server before the run fails; the spec has no
   way to shorten it (a dhclient.conf with `timeout` in the jail would).
-* (LOW, left open by 1.1.84) a bridge jail with `firewall:` needs
-  net.link.bridge.pfil_member=1 and pfil_local_phys=1, and crate only
-  refuses to run without them: they are host-wide (pf then filters
-  every bridge member of the host, bhyve taps included), so setting
-  them is left to the operator. A counted reference like the forwarding
-  one would do it for hosts that want it — behind a crate.yml switch.
-  Under `default: block` MLD reports are dropped with everything else
-  (only neighbour/router solicitation and neighbour advertisement stay
-  open). A rootless caller's add_pf_rule text may name any interface —
-  privops trusts its callers with pf (docs/trust-model.md).
+* (LOW, left open by 1.1.84) under `firewall: {default: block}` MLD
+  reports are dropped with everything else (only neighbour/router
+  solicitation and neighbour advertisement stay open). A rootless
+  caller's add_pf_rule text may name any interface — privops trusts
+  its callers with pf (docs/trust-model.md).
+* (LOW, left open by 1.1.85) firewall_bridge_pfil is all or nothing:
+  while one bridge jail with `firewall:` runs, pf filters every bridge
+  member of the host, and the host's own ruleset has to pass what its
+  other bridges carry. Nothing checks that ruleset.
 * (LOW, found by 1.1.83) root's and crated's books are separate: the
   forwarding references (/var/run/crate/ctx-forwarding vs
   /var/db/crate/fw_leases.tsv) and the users of the shared NAT
-  (Ctx::FwUsers vs the leases' nat_users). On a host that runs root
-  and rootless jails at once, the side whose last jail stops first
-  restores the sysctl / removes `nat 50000` and its rule under the
-  other. One book — root's `crate run` asking crated when it is there
+  (Ctx::FwUsers vs the leases' nat_users), and since 1.1.85 the
+  bridge pfil references. On a host that runs root and rootless jails
+  at once, the side whose last jail stops first restores the sysctl /
+  removes `nat 50000` and its rule under the other. One book — root's `crate run` asking crated when it is there
   — would close it.
 * (LOW, left open by 1.1.83) no port forward for a jail on a
   network_pool: inbound-tcp/udp are NAT-mode only (SpecPure, 1.1.71).

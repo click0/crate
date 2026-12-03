@@ -1806,6 +1806,26 @@ jexec <jid> ping -c 1 10.8.8.1     # nothing
 crate run -f brfw.crate &
 pfctl -a crate/<name>_pid<N> -sr | grep bootps    # pass in quick on epair0a inet proto udp from any port = bootpc to any port = bootps
 
+# crate sets the two sysctls (1.1.85)    crate.yml: firewall_bridge_pfil: true
+sysctl net.link.bridge.pfil_member=0 net.link.bridge.pfil_local_phys=0
+crate run -f aufw.crate &
+sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys   # 1 1
+cat /var/run/crate/ctx-forwarding  # orig4 … origpfm 0 origpfl 0, and "<jid> -1 1 0 1"
+jexec <jid> ping -c 1 10.66.0.1    # nothing: the policy is applied
+crate run -f brfw.crate &          # a second holder
+crate stop <first jid>; sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys   # still 1 1
+crate stop <second jid>; sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys  # 0 0
+cat /var/run/crate/ctx-forwarding  # no origpfm / origpfl any more
+#   a value the operator set stays:
+sysctl net.link.bridge.pfil_member=1; crate run -f aufw.crate &; crate stop <jid>
+sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys   # 1 0
+#   rootless: crated reads ITS crate.yml (restart crated after editing it)
+su -l alice -c 'crate run -f aufw.crate' &
+sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys   # 1 1
+cat /var/db/crate/fw_leases.tsv    # origpfm 0 origpfl 0, the lease with a fifth field 1
+su -l alice -c 'crate stop <jid>'  # 0 0 again
+#   without the key in crated's crate.yml the same rootless run is refused, sysctls stay 0 0
+
 # IPv6 under default: block         spec: net: {ipv6: true, outbound: all}
 crate run -f nat6fw.crate &
 (echo hi | nc -6 -l 80 &); jexec <jid> nc -6 -w 4 fd00:c7a7:e::101 80 < /dev/null   # "hi": neighbour discovery passes, port 80 is allowed
@@ -1816,7 +1836,9 @@ Pass criteria: under `default: block` a jail reaches the ports its spec
 allows and nothing else — not its gateway, not the host, not a
 neighbour on the same bridge — and that does not change when the jail
 changes its address or sends through an `extra:` interface; a bridge
-jail whose policy pf cannot see does not start.
+jail whose policy pf cannot see does not start; with
+`firewall_bridge_pfil: true` crate switches the two sysctls on for the
+first such jail and restores what it changed after the last.
 
 ---
 

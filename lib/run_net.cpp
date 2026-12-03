@@ -350,9 +350,9 @@ static bool jailIsLive(unsigned jid) {
   return j && !j->dying;
 }
 
-std::pair<unsigned, unsigned> acquireForwardingRoot(int jid, bool want4, bool want6) {
+std::pair<unsigned, unsigned> acquireForwardingRoot(int jid, bool want4, bool want6, bool wantPfil) {
   auto r = FwLeaseFile::acquire(Locations::ctxForwardingFilePath, forwardingSysctlIo(),
-                                (unsigned)jid, want4, want6, jailIsLive);
+                                (unsigned)jid, want4, want6, jailIsLive, wantPfil);
   return {r.fwd4Users, r.fwd6Users};
 }
 

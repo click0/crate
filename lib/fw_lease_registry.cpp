@@ -18,6 +18,8 @@ namespace {
 const char kSysctl4[] = "net.inet.ip.forwarding";
 const char kSysctl6[] = "net.inet6.ip6.forwarding";
 const char kSysctlRa6[] = "net.inet6.ip6.rfc6204w3";   // 1.1.83
+const char kSysctlPfilMember[] = "net.link.bridge.pfil_member";       // 1.1.85
+const char kSysctlPfilLocal[]  = "net.link.bridge.pfil_local_phys";   // 1.1.85
 
 bool slurp(const std::string &path, std::string &out) {
   std::ifstream f(path, std::ios::binary);
@@ -40,12 +42,12 @@ FwLeaseRegistry::FwLeaseRegistry(std::string path, SysctlIo io)
 }
 
 std::string FwLeaseRegistry::acquire(unsigned jid, bool wantSlot, bool want4, bool want6,
-                                     Result &out) {
+                                     Result &out, bool wantPfil) {
   std::lock_guard<std::mutex> g(m_);
   FwLeasePure::Entry e;
   FwLeasePure::Transition t;
   std::string err;
-  if (!FwLeasePure::acquire(state_, jid, wantSlot, want4, want6, e, t, err))
+  if (!FwLeasePure::acquire(state_, jid, wantSlot, want4, want6, e, t, err, wantPfil))
     return err;
   applyTransitionLocked_(t);
   persistLocked_();
@@ -130,6 +132,20 @@ void FwLeaseRegistry::applyTransition(FwLeasePure::State &state, const FwLeasePu
     if (state.orig6 == 0) set(kSysctl6, 0);
     if (state.origRa6 == 0) set(kSysctlRa6, 0);
     state.orig6 = state.origRa6 = -1;
+  }
+  // 1.1.85: the two sysctls that let pf see a bridge member's packets
+  // on the member. A sysctl that cannot be read (if_bridge not loaded)
+  // is left alone.
+  if (t.firstPfil) {
+    state.origPfilMember = state.origPfilLocal = -1;
+    if (io.set) {
+      if (get(kSysctlPfilMember, 1) == 0) { set(kSysctlPfilMember, 1); state.origPfilMember = 0; }
+      if (get(kSysctlPfilLocal, 1) == 0)  { set(kSysctlPfilLocal, 1);  state.origPfilLocal = 0; }
+    }
+  } else if (t.lastPfil) {
+    if (state.origPfilLocal == 0)  set(kSysctlPfilLocal, 0);
+    if (state.origPfilMember == 0) set(kSysctlPfilMember, 0);
+    state.origPfilMember = state.origPfilLocal = -1;
   }
 }
 
@@ -225,13 +241,13 @@ namespace FwLeaseFile {
 
 FwLeaseRegistry::Result acquire(const std::string &path, const FwLeaseRegistry::SysctlIo &io,
                                 unsigned jid, bool want4, bool want6,
-                                const std::function<bool(unsigned)> &isLive) {
+                                const std::function<bool(unsigned)> &isLive, bool wantPfil) {
   LockedFile f(path);
   auto st = loadReconciled(f, path, io, isLive);
   FwLeasePure::Entry e;
   FwLeasePure::Transition t;
   std::string err;
-  if (!FwLeasePure::acquire(st, jid, /*wantSlot=*/false, want4, want6, e, t, err))
+  if (!FwLeasePure::acquire(st, jid, /*wantSlot=*/false, want4, want6, e, t, err, wantPfil))
     throw std::runtime_error("fw lease file " + path + ": " + err);
   FwLeaseRegistry::applyTransition(st, t, io);
   f.write(FwLeasePure::serialize(st));

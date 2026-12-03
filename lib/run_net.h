@@ -94,7 +94,10 @@ RunAtEnd setupBridgeIpfwNat(const std::string &jailIp, const GatewayInfo &gw,
 // keyed by jid; leases of jails that are gone are dropped on every call.
 // acquire returns the users after the call (ipv4, ipv6); release never
 // throws.
-std::pair<unsigned, unsigned> acquireForwardingRoot(int jid, bool want4, bool want6);
+// 1.1.85: wantPfil — also a reference on net.link.bridge.pfil_member /
+// pfil_local_phys (crate.yml firewall_bridge_pfil).
+std::pair<unsigned, unsigned> acquireForwardingRoot(int jid, bool want4, bool want6,
+                                                    bool wantPfil = false);
 void releaseForwardingRoot(int jid);
 
 // 1.1.57: remove the shared outbound NAT rule (the last rootless NAT user

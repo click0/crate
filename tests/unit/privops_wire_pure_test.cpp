@@ -828,6 +828,11 @@ ATF_TEST_CASE_BODY(parse_1141_verbs_and_rctl_limits) {
   ATF_REQUIRE_EQ(parseAcquireFwLease(R"({"jid":9,"slot":true,"fwd4":true})", a), std::string());
   ATF_REQUIRE_EQ(a.jid, 9u); ATF_REQUIRE(a.slot); ATF_REQUIRE(a.fwd4); ATF_REQUIRE(!a.fwd6);
   ATF_REQUIRE(!parseAcquireFwLease(R"({"slot":true})", a).empty());
+  ATF_REQUIRE(!a.bridgePfil);   // 1.1.85
+  PrivOpsPure::AcquireFwLeaseReq ap;
+  ATF_REQUIRE_EQ(parseAcquireFwLease(R"({"jid":9,"bridge_pfil":true})", ap), std::string());
+  ATF_REQUIRE(ap.bridgePfil); ATF_REQUIRE(!ap.slot); ATF_REQUIRE(!ap.fwd4);
+  ATF_REQUIRE_EQ(parseValidateAndDispatch(Verb::AcquireFwLease, R"({"jid":9,"bridge_pfil":true})").status, 501);
   ATF_REQUIRE_EQ(parseValidateAndDispatch(Verb::AcquireFwLease, R"({"jid":9,"fwd4":true})").status, 501);
   ATF_REQUIRE_EQ(parseValidateAndDispatch(Verb::AcquireFwLease, R"({"jid":9})").status, 400);   // nothing asked
   PrivOpsPure::ReleaseFwLeaseReq rl;

@@ -377,7 +377,8 @@ PrivOpsNvPure::FieldMap buildCreateBridge(const std::string &name, bool poolGate
 
 // --- 1.1.57 ---
 
-PrivOpsNvPure::FieldMap buildAcquireFwLease(unsigned jid, bool slot, bool fwd4, bool fwd6) {
+PrivOpsNvPure::FieldMap buildAcquireFwLease(unsigned jid, bool slot, bool fwd4, bool fwd6,
+                                            bool bridgePfil) {
   PrivOpsNvPure::FieldMap m = {
     {"verb", "acquire_fw_lease"},
     {"jid", toString(jid)},
@@ -385,6 +386,7 @@ PrivOpsNvPure::FieldMap buildAcquireFwLease(unsigned jid, bool slot, bool fwd4, 
   if (slot) m["slot"] = "true";
   if (fwd4) m["fwd4"] = "true";
   if (fwd6) m["fwd6"] = "true";
+  if (bridgePfil) m["bridge_pfil"] = "true";   // 1.1.85
   return m;
 }
 

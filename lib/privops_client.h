@@ -179,7 +179,8 @@ PrivOpsNvPure::FieldMap buildCreateBridge(const std::string &name, bool poolGate
 
 // 1.1.57: shared firewall state (NAT / bridge mode under rootless).
 // Booleans are omitted from the map when false.
-PrivOpsNvPure::FieldMap buildAcquireFwLease(unsigned jid, bool slot, bool fwd4, bool fwd6);
+PrivOpsNvPure::FieldMap buildAcquireFwLease(unsigned jid, bool slot, bool fwd4, bool fwd6,
+                                            bool bridgePfil = false);   // 1.1.85
 PrivOpsNvPure::FieldMap buildReleaseFwLease(unsigned jid);
 
 // 1.1.8: configure an ipfw NAT instance. `config` is the body

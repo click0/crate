@@ -843,6 +843,12 @@ Without them a jail with a
 .Sy firewall
 section on a bridge does not start.
 With
+.Sy firewall_bridge_pfil: true
+in
+.Pa crate.yml
+.Pq since 1.1.85, see Sx CONFIGURATION
+crate sets both itself while such a jail runs.
+With
 .Cm passthrough
 and
 .Cm netgraph ,
@@ -2026,6 +2032,30 @@ or empty (auto-detect via
 .Xr kldstat 8 ,
 pf preferred) for the SNAT/rdr auto-rules of
 .Cm network: auto .
+.It Sy firewall_bridge_pfil
+Boolean, default false.
+When true, a jail that has a
+.Sy firewall
+section and a bridge interface
+.Pq Cm bridge , auto , No or a bridge under Sy extra
+makes crate set
+.Va net.link.bridge.pfil_member
+and
+.Va net.link.bridge.pfil_local_phys
+to 1 for the time it runs; pf does not see such a jail's packets
+without them, and with the key unset the jail is refused unless the
+operator has set both.
+The reference is counted: the last such jail to stop restores the
+values crate changed, a value that was already 1 stays.
+Both sysctls are host-wide \(em while they are on, pf filters every
+bridge member of the host, and the host's ruleset has to pass what its
+other bridges carry.
+For a rootless run the key is read from the
+.Pa crate.yml
+of
+.Xr crated 8 ,
+not from the caller's.
+Since 1.1.85.
 .It Sy bootstrap_method
 Base system bootstrap method.
 Default:

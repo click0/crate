@@ -53,7 +53,7 @@ static const char *const kKnownKeys[] = {
   "prefix", "cache", "logs", "zfs_enable", "zfs_zpool", "zfs_options",
   "network_interface", "default_bridge", "static_mac_default", "network_pool",
   "network_pool_user_bits", "network_pool6_user_bits", "network_pool6",
-  "firewall_backend", "bootstrap_method", "securelevel", "children_max",
+  "firewall_backend", "firewall_bridge_pfil", "bootstrap_method", "securelevel", "children_max",
   "search_path", "compress_xz_options", "audit_syslog", "networks",
 };
 
@@ -111,6 +111,7 @@ static void applyYaml(Settings &sOut, const YAML::Node &cfg) {
         "firewall_backend must be one of: '' (auto), 'pf', 'ipfw', 'none' — got '" + v + "'");
     s.firewallBackend = v;
   }
+  if (cfg["firewall_bridge_pfil"]) s.firewallBridgePfil = cfg["firewall_bridge_pfil"].as<bool>();   // 1.1.85
 
   if (cfg["bootstrap_method"]) s.bootstrapMethod = cfg["bootstrap_method"].as<std::string>();
 

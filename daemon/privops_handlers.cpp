@@ -871,7 +871,11 @@ DispatchResult handleAcquireFwLease(const PrivOpsPure::AcquireFwLeaseReq &r) {
                   "jail_not_found", "jid " + std::to_string(r.jid) + " is not a running jail")};
   FwLeaseRegistry::Result res;
   try {
-    if (auto e = g_fwLeaseRegistry->acquire(r.jid, r.slot, r.fwd4, r.fwd6, res); !e.empty())
+    // 1.1.85: the bridge pfil sysctls only when this host's crate.yml
+    // allows crate to touch them — they are host-wide, and the request
+    // is a caller's
+    const bool pfil = r.bridgePfil && ::Config::get().firewallBridgePfil;
+    if (auto e = g_fwLeaseRegistry->acquire(r.jid, r.slot, r.fwd4, r.fwd6, res, pfil); !e.empty())
       return {409, PrivOpsWirePure::formatHandlerError("fw_lease_exhausted", e)};
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("fw_lease_failed", e.what())};

@@ -321,9 +321,12 @@ neighbour discovery and, for a DHCP jail, the lease renewal stay open.
   member's packets on the member only with
   `net.link.bridge.pfil_member=1` **and**
   `net.link.bridge.pfil_local_phys=1`; both are 0 on FreeBSD 14. Put
-  them in `sysctl.conf` — pf then filters every bridge of the host.
-  Without them `crate run` refuses the jail rather than run it with a
-  policy that is not applied.
+  them in `sysctl.conf`, or let crate switch them on while such a jail
+  runs and back when the last one stops: `firewall_bridge_pfil: true`
+  in `crate.yml` (1.1.85; off by default; for rootless runs it is
+  crated's `crate.yml` that decides). Either way pf then filters every
+  bridge of the host. Without them `crate run` refuses the jail rather
+  than run it with a policy that is not applied.
 - `mode: passthrough` / `mode: netgraph`, also as an `extra:` interface:
   refused at `crate validate` — that traffic never passes the host's pf.
 

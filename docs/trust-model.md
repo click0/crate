@@ -465,7 +465,11 @@ are gated since 1.1.43, and the shared firewall *state* — ipfw slot,
 forwarding refcount — moved into the daemon as the jid-gated
 `acquire_fw_lease` / `release_fw_lease` pair in 1.1.57, so a tenant
 can take a slot only for its own jail and never flips a sysctl
-itself), the `admin`-only HTTP transport (no peer
+itself; since 1.1.85 the lease can also ask for the two bridge pfil
+sysctls a `firewall:` policy needs, `bridge_pfil`, and crated honours
+that only when its own `crate.yml` says `firewall_bridge_pfil: true` —
+whether pf filters the host's bridges is the operator's decision, not
+the caller's), the `admin`-only HTTP transport (no peer
 uid), and the
 bootstrap concession that lets jids / names absent from the registry
 through (for paths it is limited to the caller's own prefix since
