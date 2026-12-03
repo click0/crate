@@ -38,7 +38,7 @@ Crate containers contain everything needed to run the containerized software —
 * **Netgraph mode**: `ng_bridge` + `eiface` alternative to `if_bridge`
 * **DHCP**: synchronous lease acquisition (`SYNCDHCP` semantics)
 * **Static IP**: CIDR notation (e.g. `192.168.1.50/24`) with gateway
-* **IPv6**: NAT ULA (fd00:cra7:e::/48), SLAAC for bridge/passthrough/netgraph, static IPv6 addresses
+* **IPv6**: NAT ULA (fd00:c7a7:e::/48, translated to the host's address by pf), SLAAC for bridge/passthrough/netgraph, static IPv6 addresses
 * **Static MAC**: deterministic MAC address generation (SHA-256, vendor OUI `58:9c:fc`)
 * **VLAN**: 802.1Q tagging (ID 1-4094) for bridge/passthrough/netgraph modes
 * **Multiple interfaces**: primary + extra interfaces per container, each with independent mode/IP/VLAN
@@ -265,10 +265,79 @@ options:
 
 When the bridge already exists, `auto_create_bridge` is a no-op (so
 multiple containers can share `bridge0` without races). When the
-bridge is missing and the flag is set, crate creates it (`ifconfig
-bridge0 create up`) and destroys it on container teardown only if
-crate created it in this run. Without the flag, a missing bridge
+bridge is missing and the flag is set, crate creates it and marks it
+(`description: crate-auto-bridge`); a bridge with that mark is removed
+when its last member leaves — whichever container that is (before
+1.1.82 the container that created it destroyed it at its own exit,
+under the others). A bridge you created yourself is never removed.
+Under rootless the bridge is created by `crated`, which removes it with
+its last member as well (1.1.83). Without the flag, a missing bridge
 produces a clear error pointing at the option.
+
+`mode: auto` is this plus an address: the bridge is `default_bridge`
+from `crate.yml` (or `crate0`), and with a `network_pool` the jail gets
+the next free address of the pool while the bridge crate created gets
+the pool's first address as the jail's gateway. Outbound traffic is
+source-NATed by **pf**, which has to evaluate crate's per-jail anchors
+— three lines in `/etc/pf.conf`, translation before filter:
+
+```
+nat-anchor "crate/*"
+rdr-anchor "crate/*"
+anchor "crate/*"
+```
+
+`crate run` names the lines that are missing. The same `anchor` line is
+what a `firewall:` policy needs in every network mode. Without pf the
+backend is ipfw (1.1.83): the jail's address is translated by the NAT
+instance that NAT-mode jails share (`ipfw nat 50000`, removed with its
+last user), and on a host with neither firewall root loads ipfw the way
+NAT mode does, default-accept. `firewall_backend` in `crate.yml`
+(`pf`, `ipfw`, `none`) chooses explicitly.
+
+The host forwards packets (`net.inet.ip.forwarding`) only while a jail
+that needs it runs — NAT mode, or a bridge jail on a `network_pool` —
+and the last such jail puts the sysctl back. A jail bridged to a LAN, a
+passed-through NIC and a netgraph jail do not make the host a router.
+
+**IPv6 in NAT mode** (`ipv6: true`): the jail gets a unique-local address
+from `fd00:c7a7:e::/48`. The host answers it; to reach anything beyond
+the host it is translated to the host's own address by pf (the same
+`nat-anchor` / `rdr-anchor` lines; `inbound-tcp` / `inbound-udp` are
+forwarded over IPv6 too). Without pf, crate says at run time that the
+address goes no further than the host. While such a jail runs the host
+forwards IPv6 and keeps accepting router advertisements
+(`net.inet6.ip6.rfc6204w3`); both are put back by the last one.
+
+**`firewall:` and the network mode.** The policy is pf rules on the
+host, scoped on the host's end of the jail's epair (`in quick on
+epair<N>a`, every interface of the jail, `extra:` ones included) — not
+on the jail's address, which root inside the jail can change (1.1.84).
+It covers everything the jail sends; under `default: block` IPv6
+neighbour discovery and, for a DHCP jail, the lease renewal stay open.
+
+- NAT mode: applied, nothing to configure.
+- Bridge mode and `mode: auto` (LAN or `network_pool`): pf sees a bridge
+  member's packets on the member only with
+  `net.link.bridge.pfil_member=1` **and**
+  `net.link.bridge.pfil_local_phys=1`; both are 0 on FreeBSD 14. Put
+  them in `sysctl.conf`, or let crate switch them on while such a jail
+  runs and back when the last one stops: `firewall_bridge_pfil: true`
+  in `crate.yml` (1.1.85; off by default; for rootless runs it is
+  crated's `crate.yml` that decides). Either way pf then filters every
+  bridge of the host. Without them `crate run` refuses the jail rather
+  than run it with a policy that is not applied.
+- `mode: passthrough` / `mode: netgraph`, also as an `extra:` interface:
+  refused at `crate validate` — that traffic never passes the host's pf.
+
+A policy that cannot be loaded stops the run in every mode.
+
+`ip: dhcp` and `ip6: slaac` run `dhclient(8)` and `rtsol(8)` inside the
+jail; `crate create` keeps them and what `dhclient-script` needs
+(1.1.82 — a crate made by an earlier release has to be re-created, or
+list them under `base/keep`). `vlan: <id>` puts the jail's addresses on
+`<interface>.<id>`. `mode: netgraph` and `mode: passthrough` need root,
+and netgraph takes one jail per physical interface.
 
 The interface name is validated against `[A-Za-z0-9_]{1,15}` with a
 required driver prefix and a required unit number — typos like
@@ -414,6 +483,13 @@ withholds its privileged protocols — virtual keyboard and pointer,
 screen capture, clipboard managers, the list of other windows.
 `crate doctor` reports whether the compositor can do it.
 
+Until 1.1.80 neither mode put any Wayland socket in the jail (nor the
+PipeWire / PulseAudio sockets): a check that only accepts regular files
+skipped them all since 1.1.46. They arrive now as a read-only directory
+mounted inside the jail's `XDG_RUNTIME_DIR` (`/tmp/wayland`) with a
+symlink at the usual name; the operator's own `XDG_RUNTIME_DIR` has to
+be mode 0700.
+
 ```yaml
 gui:
     mode: wayland
@@ -466,6 +542,12 @@ exposes `/dev/input/*`, it is opt-in and documented as a privilege
 surface in [docs/trust-model.md](docs/trust-model.md).
 
 ### Network Modes
+
+The NAT mode needs `ipfw_nat`. On a host that has no ipfw yet, crate
+loads it with `net.inet.ip.fw.default_to_accept=1` (1.1.81) — ipfw's
+own default is deny-all, and before that the first networked crate cut
+such a host off the network, SSH included. A host with ipfw already
+loaded or configured is left alone.
 
 ```yaml
 # NAT (default) — automatic IP, ipfw NAT, outbound control

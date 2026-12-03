@@ -201,7 +201,13 @@ remain uid-blind; the gate runs ahead of them.
 > 3. **The host-global verbs.** `add_ipfw_rule`, `configure_ipfw_nat`,
 >    `delete_ipfw_nat` and `remove_ipfw_rule` act on the host's whole ipfw
 >    ruleset (any rule number, any NAT instance). `create_epair` and
->    `create_bridge` add host interfaces.
+>    `create_bridge` add host interfaces. (`create_bridge` takes a name
+>    of the form `bridge<N>` or, since 1.1.82, `crate<N>`; with
+>    `pool_gateway` the daemon gives the new bridge the gateway address
+>    of its own `network_pool` — the request carries no address. Since
+>    1.1.83 `bridge_del_member` removes a bridge that carries crate's
+>    mark once its last member is out; there is no verb that removes a
+>    bridge by name.)
 >
 > The 1.1.12 → 1.1.71 gates close cross-tenant ZFS-dataset, RCTL
 > umbrella, jid-, name-, path-scoped, create-jail-path, mount-source and
@@ -459,7 +465,11 @@ are gated since 1.1.43, and the shared firewall *state* — ipfw slot,
 forwarding refcount — moved into the daemon as the jid-gated
 `acquire_fw_lease` / `release_fw_lease` pair in 1.1.57, so a tenant
 can take a slot only for its own jail and never flips a sysctl
-itself), the `admin`-only HTTP transport (no peer
+itself; since 1.1.85 the lease can also ask for the two bridge pfil
+sysctls a `firewall:` policy needs, `bridge_pfil`, and crated honours
+that only when its own `crate.yml` says `firewall_bridge_pfil: true` —
+whether pf filters the host's bridges is the operator's decision, not
+the caller's), the `admin`-only HTTP transport (no peer
 uid), and the
 bootstrap concession that lets jids / names absent from the registry
 through (for paths it is limited to the caller's own prefix since

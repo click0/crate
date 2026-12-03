@@ -76,6 +76,15 @@ struct Settings {
   // Default empty — back-compat with 0.8.0..0.8.6.
   std::string firewallBackend;
 
+  // 1.1.85: let crate (crated under rootless) switch
+  // net.link.bridge.pfil_member and net.link.bridge.pfil_local_phys on
+  // while a bridge jail with a `firewall:` policy runs, and back after
+  // the last one. pf sees a bridge member's packets on the member only
+  // with both, and both are 0 on FreeBSD 14. Off by default: they are
+  // host-wide — pf then filters every bridge of the host, bhyve taps
+  // included — so by default crate refuses the jail and names them.
+  bool firewallBridgePfil = false;
+
   // Base system
   std::string bootstrapMethod;    // default: "base_txz"
 

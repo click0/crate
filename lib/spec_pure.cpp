@@ -153,6 +153,29 @@ bool Spec::NetOptDetails::needsDhcp() const {
   return ipMode == IpMode::Dhcp;
 }
 
+std::vector<std::string> Spec::NetOptDetails::addressingBaseFiles() const {
+  bool dhcp = false, slaac = false;
+  auto look = [&](Mode m, IpMode ip, Ip6Mode ip6) {
+    if (m == Mode::Nat) return;
+    if (ip == IpMode::Dhcp || ip == IpMode::Auto) dhcp = true;
+    if (ip6 == Ip6Mode::Slaac) slaac = true;
+  };
+  look(mode, ipMode, ip6Mode);
+  for (const auto &ex : extraInterfaces)
+    look(ex.mode, ex.ipMode, ex.ip6Mode);
+  std::vector<std::string> files;
+  if (dhcp) {
+    files = {"/sbin/dhclient", "/sbin/dhclient-script",
+             // what dhclient-script runs to set the address, the routes
+             // and resolv.conf (resolvconf_enable=NO: see RunNet::configureDhcp)
+             "/bin/hostname", "/bin/cat", "/bin/rm", "/usr/bin/cmp",
+             "/usr/sbin/chown", "/bin/chmod", "/usr/sbin/arp"};
+  }
+  if (slaac)
+    files.push_back("/sbin/rtsol");
+  return files;
+}
+
 bool Spec::optionExists(const char* opt) const {
   return options.find(opt) != options.end();
 }
@@ -487,6 +510,20 @@ void Spec::validate() const {
     for (const auto &cidr : firewallPolicy->blockIp)
       if (auto e = AutoFwPure::validatePolicyCidr(cidr); !e.empty())
         ERR(e)
+    // 1.1.83: the policy is pf rules on this host, and a passed-through
+    // NIC or a netgraph eiface carries the jail's traffic past the host's
+    // stack. Such a jail ran with no policy and no word about it.
+    if (auto optNet = optionNet())
+      if (optNet->mode == NetOptDetails::Mode::Passthrough || optNet->mode == NetOptDetails::Mode::Netgraph)
+        ERR("firewall: is not available with options/net/mode=" <<
+            (optNet->mode == NetOptDetails::Mode::Passthrough ? "passthrough" : "netgraph")
+            << " — the jail's traffic does not pass this host's pf; filter it on the network, or use mode nat/bridge/auto")
+    // 1.1.84: nor may an `extra:` interface lead around it
+    if (auto optNet = optionNet())
+      for (auto &ex : optNet->extraInterfaces)
+        if (ex.mode == NetOptDetails::Mode::Passthrough || ex.mode == NetOptDetails::Mode::Netgraph)
+          ERR("firewall: is not available with a passthrough or netgraph interface under options/net/extra"
+              " — what the jail sends through it does not pass this host's pf")
   }
 
   // terminal validation

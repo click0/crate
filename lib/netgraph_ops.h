@@ -28,6 +28,9 @@ bool connect(const std::string &path1, const std::string &path2,
 
 // Send a message to a netgraph node.
 bool msg(const std::string &path, const std::string &message);
+// 1.1.82: the same, returning what ngctl(8) printed ("" on failure) —
+// for messages that answer, such as an eiface's `getifname`.
+std::string msgReply(const std::string &path, const std::string &message);
 
 // Shutdown (destroy) a netgraph node.
 // Equivalent to: ngctl shutdown <path>:

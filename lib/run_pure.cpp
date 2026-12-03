@@ -70,6 +70,39 @@ bool jailXnameHasPid(const std::string &jailName, long pid) {
   return jailName.compare(jailName.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+std::string ifaceHasInet4Script() {
+  return "case \"$(/sbin/ifconfig \"$1\" inet 2>/dev/null)\" in *'inet '*) exit 0;; esac; exit 1";
+}
+
+std::string jlsField(const std::string &line, const std::string &key) {
+  size_t i = 0;
+  const size_t n = line.size();
+  while (i < n) {
+    while (i < n && (line[i] == ' ' || line[i] == '\t')) i++;
+    const size_t ks = i;
+    while (i < n && line[i] != '=' && line[i] != ' ' && line[i] != '\t') i++;
+    const std::string k = line.substr(ks, i - ks);
+    std::string v;
+    if (i < n && line[i] == '=') {
+      i++;
+      if (i < n && line[i] == '"') {
+        i++;
+        while (i < n && line[i] != '"') {
+          if (line[i] == '\\' && i + 1 < n) i++;
+          v += line[i++];
+        }
+        if (i < n) i++;
+      } else {
+        const size_t vs = i;
+        while (i < n && line[i] != ' ' && line[i] != '\t') i++;
+        v = line.substr(vs, i - vs);
+      }
+    }
+    if (k == key) return v;
+  }
+  return "";
+}
+
 std::string containerNameOf(const std::string &jailName) {
   static const std::string kTag = "_pid";
   const size_t at = jailName.rfind(kTag);
@@ -92,6 +125,42 @@ bool jailXnamePid(const std::string &jailName, long &pidOut) {
 
 std::string netgraphBridgeNodeName(int jid, unsigned seq) {
   return "crate_br_" + std::to_string(jid < 0 ? 0 : jid) + "_" + std::to_string(seq);
+}
+
+std::string staticMacKey(const std::string &mode, int extraIndex) {
+  if (extraIndex >= 0) return "extra" + std::to_string(extraIndex);
+  return mode == "netgraph" ? "ngeth0" : "epair0a";
+}
+
+std::string vlanIfaceName(const std::string &parentIface, int vlanId) {
+  const std::string dotted = parentIface + "." + std::to_string(vlanId);
+  // IFNAMSIZ is 16 with the NUL
+  return dotted.size() <= 15 ? dotted : "vlan" + std::to_string(vlanId);
+}
+
+std::string rcConfIfaceName(const std::string &iface) {
+  std::string s = iface;
+  for (char &c : s)
+    if (!std::isalnum((unsigned char)c)) c = '_';
+  return s;
+}
+
+std::string ngctlIfName(const std::string &reply) {
+  const auto a = reply.find("Args:");
+  if (a == std::string::npos) return "";
+  const auto b = reply.find('"', a);
+  if (b == std::string::npos) return "";
+  const auto e = reply.find('"', b + 1);
+  if (e == std::string::npos) return "";
+  const std::string name = reply.substr(b + 1, e - b - 1);
+  if (name.empty() || name.size() > 15) return "";
+  for (char c : name)
+    if (!std::isalnum((unsigned char)c) && c != '_' && c != '-') return "";
+  return name;
+}
+
+std::string netgraphEifacePath(const std::string &bridgeNode) {
+  return bridgeNode + ":link2";
 }
 
 std::string ngctlShowName(const std::string &out) {
@@ -234,12 +303,79 @@ std::string validateRunUser(const std::string &user) {
   return "";
 }
 
+namespace {
+// the lines of `ifconfig` output, each split on blanks
+std::vector<std::vector<std::string>> ifconfigWords(const std::string &out) {
+  std::vector<std::vector<std::string>> lines;
+  std::istringstream is(out);
+  std::string line;
+  while (std::getline(is, line)) {
+    std::istringstream ls(line);
+    std::vector<std::string> w;
+    for (std::string t; ls >> t;) w.push_back(t);
+    if (!w.empty()) lines.push_back(w);
+  }
+  return lines;
+}
+}
+
+bool isLoopbackResolver(const std::string &nameserver) {
+  return nameserver.rfind("127.", 0) == 0 || nameserver == "::1";
+}
+
+std::vector<std::string> unboundForwarders(const std::string &forwardConf) {
+  std::vector<std::string> out;
+  for (auto &w : ifconfigWords(forwardConf)) {
+    if (w.size() < 2 || w[0] != "forward-addr:") continue;
+    std::string a = w[1].substr(0, w[1].find('@'));
+    // dotted quad only: it goes into ipfw rules and the jail's resolv.conf
+    int dots = 0; bool ok = !a.empty() && a.size() <= 15;
+    for (char c : a) { if (c == '.') dots++; else if (c < '0' || c > '9') ok = false; }
+    if (!ok || dots != 3 || isLoopbackResolver(a)) continue;
+    out.push_back(a);
+  }
+  return out;
+}
+
+std::string dhclientLeaseAddress(const std::string &leasesText) {
+  std::string addr;
+  for (auto &w : ifconfigWords(leasesText)) {
+    if (w.size() != 2 || w[0] != "fixed-address") continue;
+    std::string a = w[1];
+    if (a.empty() || a.back() != ';') continue;
+    a.pop_back();
+    if (a.empty() || a.size() > 15 || a.find_first_not_of("0123456789.") != std::string::npos) continue;
+    addr = a;   // the last block is the newest lease
+  }
+  return addr;
+}
+
+std::string ifconfigEther(const std::string &ifconfigOut) {
+  for (auto &w : ifconfigWords(ifconfigOut))
+    if (w.size() >= 2 && w[0] == "ether") return w[1];
+  return "";
+}
+
+std::string autoFwBackend(const std::string &configured, bool pfPresent, bool ipfwPresent,
+                          bool mayLoadIpfw) {
+  if (configured == "pf" || configured == "ipfw" || configured == "none") return configured;
+  if (pfPresent) return "pf";
+  if (ipfwPresent) return "ipfw";
+  return mayLoadIpfw ? "ipfw" : "";
+}
+
+bool needsIp4Forwarding(bool natMode, bool bridgeIpAuto, bool poolConfigured) {
+  return natMode || (bridgeIpAuto && poolConfigured);
+}
+
 std::string epairIp6(unsigned num, unsigned idx) {
   // 4 addresses per pair: [base+0 .. base+3] is one /126; host gets
   // +1, jail +2 (+0 is the network address, +3 stays free).
   const unsigned long long offset = 0x100ull + 4ull * num + 1ull + (idx ? 1ull : 0ull);
   std::ostringstream ss;
-  ss << "fd00:cra7:e::";
+  // 1.1.83: was "fd00:cra7:e::" — 'r' is not a hex digit, so no address
+  // of NAT `ipv6: true` was ever accepted by ifconfig.
+  ss << kNatUlaPrefix << "::";
   if (offset > 0xffffull)
     ss << std::hex << (offset >> 16) << ":" << std::hex << (offset & 0xffffull);
   else

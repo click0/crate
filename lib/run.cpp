@@ -856,7 +856,6 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   }
 
   // check the pre-conditions for networking
-  int origIpForwarding = -1;
   bool isNatMode = false;
   if (spec.optionExists("net")) {
     // VNET/VIMAGE is a loader tunable: set kern.features.vimage=1 in loader.conf
@@ -868,27 +867,24 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     isNatMode = !optNet || optNet->isNatMode();
 
     // NAT mode needs ipfw_nat; bridge/passthrough/netgraph don't
+    // 1.1.81: without turning the host's network off (Util::ensureIpfwNatIsLoaded)
     if (isNatMode)
-      Util::ensureKernelModuleIsLoaded("ipfw_nat");
+      Util::ensureIpfwNatIsLoaded();
 
     // Bridge mode needs if_bridge
     if (optNet && optNet->mode == Spec::NetOptDetails::Mode::Bridge)
       RunNet::ensureBridgeModule();
+    // 1.1.85: so does an `extra:` bridge interface — here, not only in
+    // the extras loop, because the bridge pfil sysctls are read (and,
+    // with firewall_bridge_pfil, set) before that.
+    if (optNet)
+      for (auto &ex : optNet->extraInterfaces)
+        if (ex.mode == Spec::NetOptDetails::Mode::Bridge) { RunNet::ensureBridgeModule(); break; }
 
-    // net.inet.ip.forwarding needs to be 1 for networking to work
-    origIpForwarding = Util::getSysctlInt("net.inet.ip.forwarding");
-    if (origIpForwarding == 0) {
-      // 1.1.57: unprivileged crate cannot set sysctls; the daemon takes a
-      // forwarding reference for us in acquire_fw_lease once the jail
-      // exists (bridge/passthrough/netgraph too — this line used to fail
-      // with EACCES for every rootless `net:` on a host with forwarding=0).
-      if (!PrivOpsClient::detectSocketPath().empty()) {
-        LOG("net.inet.ip.forwarding is 0; crated will enable it for this jail (acquire_fw_lease)")
-      } else {
-        LOG("enabling net.inet.ip.forwarding (was 0, will restore on exit)")
-        Util::setSysctlInt("net.inet.ip.forwarding", 1);
-      }
-    }
+    // 1.1.83: net.inet.ip.forwarding is no longer switched on here, for
+    // every `net:` jail and before the jail existed. The jails that route
+    // through the host take a counted reference once they have a jid
+    // (below, next to the rootless lease) and the last one restores it.
     // Detect container-vs-host FreeBSD version mismatch for ipfw compatibility (NAT mode only)
     if (isNatMode) {
       int hostMajor = Util::getFreeBSDMajorVersion();
@@ -1272,27 +1268,71 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // one. 0.8.20: same for the IPv6 pool lease (network_pool6).
   RunAtEnd releaseLeaseAtEnd;
   RunAtEnd releaseLease6AtEnd;
-  RunAtEnd destroyNetgraphAtEnd;
   RunAtEnd destroyFirewallRulesAtEnd;
   RunAtEnd destroyPfAnchor;
   RunAtEnd releaseFwSlot;
-  // 1.1.38: put net.inet6.ip6.forwarding back the way we found it.
-  RunAtEnd restoreIp6ForwardingAtEnd;
   // 1.1.57: rootless — the shared firewall state (ipfw slot, forwarding
   // refcount) lives in crated, keyed by this jid. Acquired here, as soon
   // as the jid exists; released after the rules are gone. destroy_jail
   // also returns it, so a killed `crate run` leaks nothing.
   RunAtEnd releaseFwLeaseAtEnd;
   int      fwLeaseSlot = -1;
-  unsigned fwLeaseFwd4Users = 0;
+  unsigned fwLeaseNatUsers = 0;   // 1.1.83: was the fwd4 count
   const bool rootlessNet = spec.optionExists("net") && !PrivOpsClient::detectSocketPath().empty();
-  if (rootlessNet) {
+  // 1.1.83: who needs the host to route. NAT mode does, and so does a
+  // bridge jail addressed from network_pool (the pool's gateway is on the
+  // bridge, pf/ipfw translate behind it). A jail bridged to a LAN, a
+  // passed-through NIC and a netgraph jail talk on layer 2: 1.1.82 still
+  // turned the host into a router for them, and never turned it back.
+  bool wantFwd4 = false, wantFwd6 = false;
+  // 1.1.83: which firewall translates for a bridge jail on a pool —
+  // firewall_backend of crate.yml ("pf", "ipfw", "none"), else what the
+  // kernel has, pf first. With neither, root takes ipfw and loads it the
+  // way NAT mode does (default-accept, 1.1.81); an unprivileged run gets
+  // "" and the warning. Decided here because a jail that translates
+  // through ipfw is a user of the shared NAT instance and has to say so
+  // when it takes its lease.
+  std::string bridgeFwBackend;
+  if (spec.optionExists("net")) {
     auto optNet = spec.optionNet();
-    const bool wantSlot = isNatMode;
-    const bool want6 = isNatMode && optNet && optNet->ipv6;
+    const bool bridgeOnPool = optNet && optNet->mode == Spec::NetOptDetails::Mode::Bridge
+                              && optNet->ipMode == Spec::NetOptDetails::IpMode::Auto
+                              && !Config::get().networkPool.empty();
+    wantFwd4 = RunPure::needsIp4Forwarding(isNatMode, bridgeOnPool, true);
+    wantFwd6 = isNatMode && optNet && optNet->ipv6;
+    if (bridgeOnPool)
+      bridgeFwBackend = RunPure::autoFwBackend(Config::get().firewallBackend,
+                                               PfctlOps::present(), IpfwOps::present(),
+                                               !rootlessNet);
+  }
+  const bool usesSharedNat = isNatMode || bridgeFwBackend == "ipfw";
+  // 1.1.85: a `firewall:` policy on a bridge member needs the two bridge
+  // pfil sysctls (requireBridgePfil below). With firewall_bridge_pfil:
+  // true in crate.yml crate holds a counted reference on them, like the
+  // forwarding ones: on with the first such jail, as they were after the
+  // last. Under rootless the reference is asked of crated, which takes
+  // it only if its own crate.yml says so.
+  bool needsBridgePfil = false;
+  if (spec.firewallPolicy && spec.optionExists("net")) {
+    auto optNet = spec.optionNet();
+    needsBridgePfil = optNet && optNet->mode == Spec::NetOptDetails::Mode::Bridge;
+    if (optNet)
+      for (auto &ex : optNet->extraInterfaces)
+        needsBridgePfil = needsBridgePfil || ex.mode == Spec::NetOptDetails::Mode::Bridge;
+  }
+  const bool wantPfil = needsBridgePfil && (rootlessNet || Config::get().firewallBridgePfil);
+  if (!rootlessNet && (wantFwd4 || wantFwd6 || wantPfil)) {
+    auto users = RunNet::acquireForwardingRoot(jid, wantFwd4, wantFwd6, wantPfil);
+    LOG("forwarding references: ipv4=" << users.first << " ipv6=" << users.second
+        << (wantPfil ? " (and the bridge pfil sysctls)" : ""))
+    releaseFwLeaseAtEnd.reset([jid]() { RunNet::releaseForwardingRoot(jid); });
+  }
+  // 1.1.83: a lease that asks for nothing is refused by the verb
+  if (rootlessNet && (usesSharedNat || wantFwd4 || wantFwd6 || wantPfil)) {
+    const bool wantSlot = usesSharedNat;
     std::string sock = PrivOpsClient::detectSocketPath();
     auto resp = PrivOpsClient::sendRequest(sock,
-        PrivOpsClient::buildAcquireFwLease((unsigned)jid, wantSlot, /*fwd4=*/true, want6));
+        PrivOpsClient::buildAcquireFwLease((unsigned)jid, wantSlot, wantFwd4, wantFwd6, wantPfil));
     if (!resp.transportError.empty())
       ERR("privops acquire_fw_lease transport error: " << resp.transportError)
     if (resp.status >= 400)
@@ -1301,12 +1341,15 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     if (PrivOpsWirePure::extractLongField(resp.body, "slot", slotL) != PrivOpsWirePure::kPresent
         || PrivOpsWirePure::extractLongField(resp.body, "fwd4_users", users4) != PrivOpsWirePure::kPresent)
       ERR("privops acquire_fw_lease: malformed response: " << resp.body)
+    // 1.1.83: the shared NAT rule follows the NAT-mode jails (nat_users);
+    // a crated older than that has fwd4_users only.
+    PrivOpsWirePure::extractLongField(resp.body, "nat_users", users4);
     fwLeaseSlot = (int)slotL;
-    fwLeaseFwd4Users = users4 < 0 ? 0u : (unsigned)users4;
+    fwLeaseNatUsers = users4 < 0 ? 0u : (unsigned)users4;
     if (wantSlot && fwLeaseSlot < 0)
       ERR("privops acquire_fw_lease returned no firewall slot")
-    LOG("fw lease: slot=" << fwLeaseSlot << " fwd4_users=" << fwLeaseFwd4Users)
-    releaseFwLeaseAtEnd.reset([jid, isNatMode, &args]() {
+    LOG("fw lease: slot=" << fwLeaseSlot << " nat_users=" << fwLeaseNatUsers)
+    releaseFwLeaseAtEnd.reset([jid, usesSharedNat, &args]() {
       std::string sock = PrivOpsClient::detectSocketPath();
       if (sock.empty()) return;
       auto resp = PrivOpsClient::sendRequest(sock, PrivOpsClient::buildReleaseFwLease((unsigned)jid));
@@ -1318,7 +1361,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       }
       long users4 = 1;
       PrivOpsWirePure::extractLongField(resp.body, "fwd4_users", users4);
-      if (isNatMode && users4 == 0) {
+      PrivOpsWirePure::extractLongField(resp.body, "nat_users", users4);   // 1.1.83
+      if (usesSharedNat && users4 == 0) {
         LOG("fw lease: last NAT user, removing the shared outbound rule")
         try { RunNet::removeCommonOutRule(); }
         catch (const std::exception &e) { WARN("remove shared outbound rule: " << e.what()) }
@@ -1455,7 +1499,37 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // running ipfw (not pf). Declared next to the other auto-fw
   // teardown so the destruction ordering matches.
   RunAtEnd ipfwAutoFwCleanup;
+  // 1.1.84: what the `firewall:` policy is scoped on — the host-side
+  // half of every epair the jail gets (main and `extra:`), collected by
+  // the branches below and loaded once after the last of them. 1.1.74
+  // scoped the rules on the jail's address, and root in a vnet jail can
+  // give its interface another one.
+  std::vector<std::string> policyIfaces;
+  bool policyDhcp = false;          // the jail renews a DHCP lease through one of them
+  std::string policyTranslation;    // the nat/rdr text already in the anchor: a load replaces it
+  // pf sees a bridge member's packets on the member only with both
+  // sysctls on (seen on 14.5: with pfil_member alone a jail on a
+  // network_pool still reached its gateway and beyond past a `block in
+  // on epair0a`). Both are 0 on FreeBSD 14, and they are the host's to
+  // set: pf then filters every bridge of this host.
+  auto requireBridgePfil = [](const std::string &bridge) {
+    int member = 0, localPhys = 0;   // unreadable counts as off: fail closed
+    try { member = Util::getSysctlInt("net.link.bridge.pfil_member"); } catch (...) {}
+    try { localPhys = Util::getSysctlInt("net.link.bridge.pfil_local_phys"); } catch (...) {}
+    auto missing = AutoFwPure::bridgePolicyMissingSysctls(member, localPhys);
+    if (!missing.empty())
+      ERR("firewall: pf does not see what a jail sends into " << bridge << " on the jail's own bridge "
+          "member — the policy would be loaded and not applied. Set " << missing << " (sysctl.conf; pf "
+          "then filters every bridge member of this host), or let crate switch them on while such a jail "
+          "runs (firewall_bridge_pfil: true in crate.yml), or use NAT mode (options: [net])")
+  };
   RunAtEnd reclaimPassthroughAtEnd;
+  // 1.1.82: declared here, after destroyJail, so that it runs BEFORE the
+  // jail is removed. Shut down after it, the eiface was on its way back
+  // from the dying vnet: the kernel was left with an "ether" node named
+  // ngeth<N> without an interface, the next eiface could not take that
+  // name, and no netgraph jail started again until a reboot.
+  RunAtEnd destroyNetgraphAtEnd;
   std::vector<RunAtEnd> destroyExtraInterfaces;
   auto optionNet = spec.optionNet();
   std::string jailSideIface; // jail-side network interface name (for all modes)
@@ -1466,6 +1540,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     // Bridge mode: epair → user's bridge, no NAT, L2 connectivity
     //
     LOG("bridge mode: using bridge " << optionNet->bridgeIface)
+    if (spec.firewallPolicy)   // 1.1.84: before anything is created
+      requireBridgePfil(optionNet->bridgeIface);
 
     // Auto-create the bridge if the spec opted in and it's missing.
     bool weCreatedBridge = false;
@@ -1484,30 +1560,42 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         std::string sock = PrivOpsClient::detectSocketPath();
         if (!sock.empty()) {
           auto resp = PrivOpsClient::sendRequest(sock,
-              PrivOpsClient::buildCreateBridge(optionNet->bridgeIface));
+              PrivOpsClient::buildCreateBridge(optionNet->bridgeIface,
+                  // 1.1.82: with a pool the jail's gateway is the bridge
+                  optionNet->ipMode == Spec::NetOptDetails::IpMode::Auto
+                    && !Config::get().networkPool.empty()));
           if (!resp.transportError.empty())
             ERR("bridge mode: privops create_bridge transport error: " << resp.transportError)
           if (resp.status != 200)
             ERR("bridge mode: privops create_bridge '" << optionNet->bridgeIface
                 << "' failed (status " << resp.status << "): " << resp.body
-                << " — create it once as root (`ifconfig " << optionNet->bridgeIface
-                << " create up`, or cloned_interfaces in rc.conf)")
+                << " — create it once as root (`ifconfig "
+                << BridgePure::createCommandArgs(optionNet->bridgeIface)   // 1.1.82
+                << " up`, or cloned_interfaces in rc.conf)")
         } else {
           IfconfigOps::createNamedInterface(optionNet->bridgeIface);
+          // 1.1.82: marked as crate's (the daemon marks the one it creates)
+          IfconfigOps::setDescription(optionNet->bridgeIface, BridgePure::kAutoBridgeDescription);
           IfconfigOps::setUp(optionNet->bridgeIface);
         }
         weCreatedBridge = true;
-        // 1.1.51: registered immediately — a throw in createBridgeEpair /
-        // static-mac / VLAN below used to leak the bridge.
-        destroyAutoBridgeAtEnd.reset([optionNet]() {
-          try { RunNet::teardownIface(optionNet->bridgeIface); }   // 1.1.39: privops-aware
-          catch (...) { /* best-effort while possibly unwinding */ }
-        });
         LOG("bridge mode: auto-created bridge " << optionNet->bridgeIface)
       }
     }
+    // 1.1.82: a bridge crate created goes when its LAST member leaves,
+    // whichever jail that is. The creating jail destroyed it at its own
+    // exit (1.1.51): every other jail on it lost its network, and their
+    // teardown stopped at `deletem` on a bridge that no longer existed.
+    // Armed before the epair exists, so a throw below leaves no bridge.
+    auto ownBridgeMember = std::make_shared<std::string>();
+    if (optionNet->autoCreateBridge)
+      destroyAutoBridgeAtEnd.reset([optionNet, ownBridgeMember]() {
+        try { RunNet::destroyAutoBridgeIfUnused(optionNet->bridgeIface, *ownBridgeMember); }
+        catch (...) { /* best-effort while possibly unwinding */ }
+      });
 
     auto bridgeInfo = RunNet::createBridgeEpair(jid, jidStr, optionNet->bridgeIface, execInJail);
+    *ownBridgeMember = bridgeInfo.ifaceA;
     jailSideIface = bridgeInfo.ifaceB;
     // 1.1.51: epair teardown armed right here, not after MAC/VLAN/IP
     // configuration — any throw in between leaked an epair pair per run.
@@ -1521,7 +1609,10 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     // every run and DHCP reservations never matched. crate.5 promised a
     // stable MAC all along.
     if (optionNet->staticMac) {
-      auto [macA, macB] = RunNet::generateStaticMac(nameComponent, bridgeInfo.ifaceA);
+      // 1.1.82: keyed on the interface's role, not on the epair's name —
+      // epair<N> depends on what else runs on the host, so the "stable"
+      // MAC changed whenever another jail had taken epair0.
+      auto [macA, macB] = RunNet::generateStaticMac(nameComponent, RunPure::staticMacKey("bridge", -1));
       RunNet::setMacAddress(bridgeInfo.ifaceA, macA);
       execInJail({CRATE_PATH_IFCONFIG, bridgeInfo.ifaceB, "ether", macB},
         "set static MAC on jail-side epair");
@@ -1529,17 +1620,23 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     }
 
     // VLAN interface inside jail
+    // 1.1.82: the addresses go on the VLAN interface. They went on the
+    // epair itself: vlan<id> was created and left without an address, so
+    // nothing the jail sent was tagged.
+    std::string bridgeAddrIface = bridgeInfo.ifaceB;
     if (optionNet->vlanId >= 0) {
-      RunNet::createVlanInJail(jid, bridgeInfo.ifaceB, optionNet->vlanId, execInJail);
-      LOG("bridge mode: VLAN " << optionNet->vlanId << " on " << bridgeInfo.ifaceB)
+      bridgeAddrIface = RunNet::createVlanInJail(jid, bridgeInfo.ifaceB, optionNet->vlanId, execInJail);
+      jailSideIface = bridgeAddrIface;
+      LOG("bridge mode: VLAN " << optionNet->vlanId << " on " << bridgeInfo.ifaceB << " (" << bridgeAddrIface << ")")
     }
 
     (void)weCreatedBridge;   // 1.1.51: bridge + epair teardown are armed above, at acquisition
 
-    // 1.1.38: the jail's IPv4 address once known (static or pool) —
-    // feeds the per-container firewall policy below. Empty for DHCP
-    // (address not known at this point) and for ip: none.
+    // 1.1.38: the jail's IPv4 address once known (static, pool or, since
+    // 1.1.83, the DHCP lease's) — for `crate list`. Until 1.1.84 the
+    // firewall policy was scoped on it.
     std::string bridgeJailIp;
+    bool bridgeAddressFromDhcp = false;   // 1.1.83
     // 1.1.74: the SNAT/rdr text loaded into crate/<jail> — `pfctl -a X -f -`
     // replaces the whole anchor, so the firewall policy loaded after it
     // used to wipe it; the policy load now carries it along.
@@ -1548,10 +1645,11 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     // Configure IP addressing
     if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Dhcp) {
       // DHCP provides its own resolv.conf — don't copy host's
-      RunNet::configureDhcp(bridgeInfo.ifaceB, jailPath, jid, jidStr, execInJail);
-      LOG("bridge mode: DHCP lease acquired on " << bridgeInfo.ifaceB)
+      bridgeJailIp = RunNet::configureDhcp(bridgeAddrIface, jailPath, jid, jidStr, execInJail);   // 1.1.83
+      bridgeAddressFromDhcp = true;
+      LOG("bridge mode: DHCP lease " << bridgeJailIp << " acquired on " << bridgeInfo.ifaceB)
     } else if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Static) {
-      RunNet::configureStaticIp(bridgeInfo.ifaceB, optionNet->staticIp, optionNet->gateway, jid, execInJail);
+      RunNet::configureStaticIp(bridgeAddrIface, optionNet->staticIp, optionNet->gateway, jid, execInJail);
       // Copy resolv.conf for static IP (no DHCP to provide it)
       FsBeneath::copyIn("/etc/resolv.conf", jailPath, "/etc/resolv.conf", 0644);   // 1.1.76
       LOG("bridge mode: static IP " << optionNet->staticIp << " on " << bridgeInfo.ifaceB)
@@ -1607,7 +1705,13 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         auto ipBare = IpAllocPure::formatIp(addr);
         auto ip = ipBare + "/" + std::to_string(pool.prefixLen);
         auto gw = IpAllocPure::formatIp(IpAllocPure::gatewayFor(pool));
-        RunNet::configureStaticIp(bridgeInfo.ifaceB, ip, gw, jid, execInJail);
+        // 1.1.82: the gateway has to be somewhere — on the bridge crate
+        // made, crate puts it there
+        if (optionNet->autoCreateBridge) {
+          try { RunNet::ensureAutoBridgeGateway(optionNet->bridgeIface, gw, pool.prefixLen); }
+          catch (const std::exception &e) { WARN("bridge " << optionNet->bridgeIface << ": " << e.what()) }
+        }
+        RunNet::configureStaticIp(bridgeAddrIface, ip, gw, jid, execInJail);
         FsBeneath::copyIn("/etc/resolv.conf", jailPath, "/etc/resolv.conf", 0644);   // 1.1.76
         LOG("bridge mode: auto-allocated IP " << ip
             << " (gw " << gw << ") on " << bridgeInfo.ifaceB)
@@ -1650,7 +1754,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           });
           auto ip6Bare = Ip6AllocPure::formatIp6(addr6);
           auto ip6 = ip6Bare + "/" + std::to_string(pool6.prefixLen);
-          RunNet::configureStaticIp6(bridgeInfo.ifaceB, ip6, jid, execInJail);
+          RunNet::configureStaticIp6(bridgeAddrIface, ip6, jid, execInJail);
           LOG("bridge mode: auto-allocated IPv6 " << ip6
               << " on " << bridgeInfo.ifaceB)
         }
@@ -1683,33 +1787,9 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
             ERR("auto-fw: jail IP failed validation: " << e)
           auto rule = AutoFwPure::formatSnatAnchorLine(externalIface, ipBare);
 
-          // 0.8.1: also emit per-port rdr rules from the spec's
-          // inbound: declarations. Same anchor as SNAT — both
-          // flushed together at jail teardown.
-          for (const auto &[host, jail] : optionNet->inboundPortsTcp) {
-            if (AutoFwPure::validatePort(host.first).empty()
-                && AutoFwPure::validatePort(host.second).empty()
-                && AutoFwPure::validatePort(jail.first).empty()
-                && AutoFwPure::validatePort(jail.second).empty()) {
-              rule += AutoFwPure::formatRdrAnchorLine(
-                externalIface, "tcp",
-                host.first, host.second,
-                ipBare,
-                jail.first, jail.second);
-            }
-          }
-          for (const auto &[host, jail] : optionNet->inboundPortsUdp) {
-            if (AutoFwPure::validatePort(host.first).empty()
-                && AutoFwPure::validatePort(host.second).empty()
-                && AutoFwPure::validatePort(jail.first).empty()
-                && AutoFwPure::validatePort(jail.second).empty()) {
-              rule += AutoFwPure::formatRdrAnchorLine(
-                externalIface, "udp",
-                host.first, host.second,
-                ipBare,
-                jail.first, jail.second);
-            }
-          }
+          // 1.1.83: no rdr lines here. 0.8.1 formatted one per
+          // inbound-tcp/udp entry, and SpecPure has refused inbound-*
+          // outside NAT mode since 1.1.71 — the loops never ran.
 
           // 0.8.2: detect firewall backend. pf preferred (matches
           // 0.8.0/0.8.1 behaviour). If only ipfw loaded, use the
@@ -1719,33 +1799,19 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           // crate.yml — "pf"/"ipfw" forces that path, "none" skips
           // auto-fw entirely (operator owns pf/ipfw rules), ""
           // keeps the kldstat-based auto-detect.
-          int pfStatus = 1, ipfwStatus = 1;
-          if (cfg.firewallBackend == "pf") {
-            pfStatus = 0;  // force pf path
-          } else if (cfg.firewallBackend == "ipfw") {
-            ipfwStatus = 0;  // force ipfw path
-          } else if (cfg.firewallBackend == "none") {
-            // Skip both branches; the existing else clause warns.
-          } else {
-            // "" or unset — auto-detect via kldstat.
-            try {
-              pfStatus   = Util::execCommandGetStatus({"/sbin/kldstat", "-n", "pf"},   "kldstat pf");
-            } catch (...) { pfStatus = 1; }
-            try {
-              ipfwStatus = Util::execCommandGetStatus({"/sbin/kldstat", "-n", "ipfw"}, "kldstat ipfw");
-            } catch (...) { ipfwStatus = 1; }
-          }
+          // 1.1.82: asked of the kernel, not of `kldstat -n` (its table
+          // and "can't find file ipfw" in every run; a firewall compiled
+          // into the kernel was missed).
+          // 1.1.83: decided once, before the lease (autoFwBackend).
+          const int pfStatus   = bridgeFwBackend == "pf"   ? 0 : 1;
+          const int ipfwStatus = bridgeFwBackend == "ipfw" ? 0 : 1;
 
           if (cfg.firewallBackend == "none") {
             LOG("auto-fw: firewall_backend=none in crate.yml; "
                 "skipping SNAT/rdr auto-rules per operator request")
           } else if (pfStatus == 0) {
             auto anchor = std::string("crate/") + jailXname;
-            // 1.1.38: warn when another crate anchor already forwards
-            // one of our host ports — pf takes the first match, so the
-            // second rdr silently never fires. Best-effort: listing
-            // anchors needs /dev/pf, so under rootless this is skipped.
-            warnOnRdrHostPortCollision(optionNet, anchor);
+            PfctlOps::warnIfCrateAnchorsMissing();   // 1.1.82: nat-anchor too
             try {
               addPfRulePrivopsOrLocal(anchor, rule);
               bridgePfTranslation = rule;   // 1.1.74: see its declaration
@@ -1769,138 +1835,66 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
                         << " — outbound traffic may not work; configure pf manually"
                         << rang::style::reset << std::endl;
             }
-          } else if (ipfwStatus == 0 && !AutoFwPure::validateIpfwIdsForJid(jid).empty()) {
-            // 1.1.38: the ipfw id layout covers jids 1..9999; beyond
-            // that the NAT instance id would run into the rule range.
-            std::cerr << rang::fg::yellow
-                      << "auto-fw[ipfw]: " << AutoFwPure::validateIpfwIdsForJid(jid)
-                      << " — skipping SNAT/redir auto-rules for this jail; "
-                         "reboot (resets jids) or configure ipfw manually"
-                      << rang::style::reset << std::endl;
           } else if (ipfwStatus == 0) {
-            // 0.8.2 + 0.8.3: ipfw alternative. SNAT (always) plus
-            // redir_port clauses for each inbound: declaration.
-            unsigned natId  = AutoFwPure::natIdForJail(jid);
-            unsigned ruleId = AutoFwPure::ruleIdForJail(jid);
-            // Build redirs from spec inbound declarations.
-            std::vector<AutoFwPure::RedirPort> redirs;
-            for (const auto &[host, jail] : optionNet->inboundPortsTcp) {
-              if (AutoFwPure::validatePort(host.first).empty()
-                  && AutoFwPure::validatePort(host.second).empty()
-                  && AutoFwPure::validatePort(jail.first).empty()
-                  && AutoFwPure::validatePort(jail.second).empty()) {
-                redirs.push_back({"tcp",
-                  host.first, host.second, ipBare,
-                  jail.first, jail.second});
-              }
-            }
-            for (const auto &[host, jail] : optionNet->inboundPortsUdp) {
-              if (AutoFwPure::validatePort(host.first).empty()
-                  && AutoFwPure::validatePort(host.second).empty()
-                  && AutoFwPure::validatePort(jail.first).empty()
-                  && AutoFwPure::validatePort(jail.second).empty()) {
-                redirs.push_back({"udp",
-                  host.first, host.second, ipBare,
-                  jail.first, jail.second});
-              }
-            }
+            // 1.1.83: the shared NAT of NAT mode. 0.8.2 gave every jail
+            // an instance of its own (`nat 30000+jid config if <ext>`)
+            // with one rule, for what the jail sends; nothing handed
+            // the answers back to it, and a second rule per jail could
+            // not — with one_pass the first jail's would take every
+            // inbound packet. The instance NAT mode shares has that one
+            // inbound rule, counted by users (Ctx::FwUsers, or the
+            // lease's nat_users under rootless); the jail adds its
+            // outbound rule in a slot, as a NAT-mode jail does. Gone
+            // with it: the redirect_port clauses (inbound-* is refused
+            // outside NAT mode since 1.1.71) and the `nat … tcp from me
+            // to me` hairpin, which sent the host's own loopback TCP
+            // through the jail's NAT.
             try {
-              // 0.8.30: route NAT config through IpfwOps::configureNat
-              // instead of inline Util::execCommand so the (currently
-              // shell-only) implementation has a single replacement
-              // point when the native IP_FW3 path lands. configureNat
-              // also warns if the natInstance is already in use,
-              // catching cross-tool ID collisions early. The argv
-              // builder still produces the canonical "ipfw nat <id>
-              // config <…>" tokenization; we strip the
-              // ["/sbin/ipfw", "nat", "<id>", "config"] prefix and
-              // pass the rest as a single config string.
-              auto natArgv = AutoFwPure::buildIpfwNatConfigWithRedirsArgv(
-                natId, externalIface, redirs);
-              std::string natConfig;
-              for (size_t i = 4; i < natArgv.size(); i++) {
-                if (!natConfig.empty()) natConfig += ' ';
-                natConfig += natArgv[i];
-              }
-              // 1.1.39: through privops when unprivileged (was a direct
-              // ipfw exec that EACCES'd under rootless).
-              RunNet::ipfwExec({"nat", std::to_string(natId), "config", natConfig},
-                               "ipfw nat config");
-              {
-                auto a = AutoFwPure::buildIpfwNatRuleArgv(ruleId, natId, ipBare, externalIface);
-                RunNet::ipfwExec(std::vector<std::string>(a.begin() + 1, a.end()), "ipfw add nat rule");
-              }
-              // 0.8.39 (bug#239590): hairpin rule so connections
-              // from the host itself to its own LAN address reach
-              // the jail. Best-effort — soft-warn if it fails;
-              // the SNAT/redir for external clients still works.
-              unsigned loopbackId = AutoFwPure::loopbackRuleIdForJail(jid);
-              bool loopbackInstalled = false;
-              try {
-                auto a = AutoFwPure::buildIpfwHostLoopbackNatArgv(loopbackId, natId);
-                RunNet::ipfwExec(std::vector<std::string>(a.begin() + 1, a.end()),
-                                 "ipfw add host-loopback nat rule");
-                loopbackInstalled = true;
-              } catch (const std::exception &ex) {
+              Util::ensureIpfwNatIsLoaded();
+              auto gw = RunNet::detectGateway();
+              if (externalIface != gw.iface)
                 std::cerr << rang::fg::yellow
-                          << "auto-fw[ipfw]: host-loopback rule install failed: "
-                          << ex.what()
-                          << " — `nc <host-LAN-IP> <port>` from the host "
-                             "itself may be rejected; external LAN clients "
-                             "still work"
+                          << "auto-fw[ipfw]: network_interface is " << externalIface
+                          << ", the host's default route leaves through " << gw.iface
+                          << " — ipfw translates on " << gw.iface
+                          << " (one NAT instance per host); for another interface use pf"
                           << rang::style::reset << std::endl;
+              unsigned fwSlot = 0;
+              int sharedMode = 0;
+              if (rootlessNet) {
+                if (fwLeaseSlot < 0)
+                  ERR("no firewall slot in the lease")
+                fwSlot = (unsigned)fwLeaseSlot;
+                sharedMode = fwLeaseNatUsers == 1 ? 1 : 2;
+              } else {
+                std::unique_ptr<Ctx::FwSlots> fwSlots(Ctx::FwSlots::lock());
+                fwSlot = fwSlots->allocate(::getpid());
+                fwSlots->unlock();
+                releaseFwSlot.reset([]() {
+                  std::unique_ptr<Ctx::FwSlots> fwSlots(Ctx::FwSlots::lock());
+                  fwSlots->release(::getpid());
+                  fwSlots->unlock();
+                });
               }
-              LOG("auto-fw[ipfw]: NAT instance " << natId << " + rule " << ruleId
-                  << (loopbackInstalled ? " + loopback " + std::to_string(loopbackId) : "")
-                  << " (" << ipBare << " -> " << externalIface << ", "
-                  << redirs.size() << " redir_port clauses)")
-              // Cleanup: delete loopback rule, main rule, NAT instance.
-              ipfwAutoFwCleanup.reset([natId, ruleId, loopbackId,
-                                       loopbackInstalled, &args]() {
-                LOG("auto-fw[ipfw]: cleanup rule " << ruleId
-                    << (loopbackInstalled ? " + loopback " + std::to_string(loopbackId) : "")
-                    << " + nat " << natId)
-                if (loopbackInstalled) {
-                  try {
-                    RunNet::ipfwExec({"delete", std::to_string(loopbackId)},
-                                     "ipfw delete host-loopback rule");
-                  } catch (...) {}
-                }
-                try {
-                  RunNet::ipfwExec({"delete", std::to_string(ruleId)}, "ipfw delete rule");
-                } catch (...) {}
-                // 0.8.30: ditto for the cleanup path. deleteNat
-                // already swallows its own exceptions and warns,
-                // so the outer try/catch is now redundant — kept
-                // for safety in case a future implementation
-                // changes behaviour.
-                // 1.1.41: delete_ipfw_nat verb under rootless (1.1.39
-                // left the instance in place with a warning).
-                std::string sock = PrivOpsClient::detectSocketPath();
-                if (!sock.empty()) {
-                  auto resp = PrivOpsClient::sendRequest(sock,
-                      PrivOpsClient::buildDeleteIpfwNat(natId));
-                  if (!resp.transportError.empty() || resp.status != 200)
-                    WARN("auto-fw[ipfw]: privops delete_ipfw_nat " << natId << " failed: "
-                         << (resp.transportError.empty()
-                               ? "status " + std::to_string(resp.status) + " " + resp.body
-                               : resp.transportError))
-                } else {
-                  try {
-                    IpfwOps::deleteNat(natId);
-                  } catch (...) {}
-                }
-              });
+              ipfwAutoFwCleanup = RunNet::setupBridgeIpfwNat(ipBare, gw, fwSlot, sharedMode);
+              LOG("auto-fw[ipfw]: " << ipBare << " -> " << gw.hostIP << " on " << gw.iface
+                  << " (shared NAT, slot " << fwSlot << ")")
             } catch (const std::exception &ex) {
+              // Under rootless this jail is counted among the users of
+              // the shared NAT (its lease holds a slot): if it ran on
+              // without having made the rule, the next NAT jail would be
+              // told it is not the first and skip it too.
+              if (rootlessNet)
+                ERR("auto-fw[ipfw]: SNAT setup failed: " << ex.what())
               std::cerr << rang::fg::yellow
-                        << "auto-fw[ipfw]: SNAT/redir setup failed: " << ex.what()
-                        << " — outbound + port-forward traffic may not work"
+                        << "auto-fw[ipfw]: SNAT setup failed: " << ex.what()
+                        << " — outbound traffic may not work"
                         << rang::style::reset << std::endl;
             }
           } else {
             std::cerr << rang::fg::yellow
-                      << "auto-fw: neither pf nor ipfw loaded; skipping "
-                         "SNAT/rdr auto-rules — outbound traffic from "
+                      << "auto-fw: neither pf nor ipfw is loaded (kldload pf, or ipfw_nat); "
+                         "skipping the SNAT rules — outbound traffic from "
                       << ipBare << " will require manual firewall config"
                       << rang::style::reset << std::endl;
           }
@@ -1915,60 +1909,30 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         }
       } else {
         // No pool configured -- fall back to DHCP (pre-0.7.17 default).
-        RunNet::configureDhcp(bridgeInfo.ifaceB, jailPath, jid, jidStr, execInJail);
+        bridgeJailIp = RunNet::configureDhcp(bridgeAddrIface, jailPath, jid, jidStr, execInJail);   // 1.1.83
+        bridgeAddressFromDhcp = true;
         LOG("bridge mode: DHCP (auto) on " << bridgeInfo.ifaceB)
       }
     }
 
     // IPv6 configuration
     if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Slaac) {
-      RunNet::configureSlaac(bridgeInfo.ifaceB, jailPath, jid, jidStr, execInJail);
+      RunNet::configureSlaac(bridgeAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("bridge mode: IPv6 SLAAC on " << bridgeInfo.ifaceB)
     } else if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Static) {
-      RunNet::configureStaticIp6(bridgeInfo.ifaceB, optionNet->staticIp6, jid, execInJail);
+      RunNet::configureStaticIp6(bridgeAddrIface, optionNet->staticIp6, jid, execInJail);
       LOG("bridge mode: static IPv6 " << optionNet->staticIp6 << " on " << bridgeInfo.ifaceB)
     }
 
     statusJailIp = bridgeJailIp;
 
-    // 1.1.38: per-container firewall policy in bridge/auto mode. It
-    // was composed only in the NAT branch, so a bridge jail with
-    // `firewall: {default: block}` ran wide open while crate.5 promised
-    // the policy for every mode. Needs the jail's IPv4 (static or
-    // pool); with DHCP the address is not known here, so say so.
+    // 1.1.84: the `firewall:` policy is loaded below, once every
+    // interface of the jail exists (loadFirewallPolicy). This branch
+    // names its host-side interface and what the anchor already holds.
     if (spec.firewallPolicy) {
-      if (bridgeJailIp.empty()) {
-        std::cerr << rang::fg::yellow
-                  << "firewall: policy NOT applied — bridge mode with DHCP/none "
-                     "addressing gives no jail IP to anchor the rules on; use a "
-                     "static IP or network_pool"
-                  << rang::style::reset << std::endl;
-      } else {
-        std::string v6 = (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Static)
-                           ? optionNet->staticIp6.substr(0, optionNet->staticIp6.find('/'))
-                           : std::string();
-        auto composed = PfctlOps::composeContainerPolicy(spec, jailXname, bridgeJailIp, v6);
-        if (!composed.anchor.empty()) {
-          try {
-            // 1.1.74: translation rules first (pf wants nat/rdr before
-            // filter rules in a ruleset), then the policy
-            addPfRulePrivopsOrLocal(composed.anchor, bridgePfTranslation + composed.rulesText);
-            LOG("pf anchor '" << composed.anchor << "' policy loaded (bridge mode)")
-            if (!destroyPfAnchor) {
-              auto anchorName = composed.anchor;
-              destroyPfAnchor.reset([anchorName, &args]() {
-                LOG("flushing pf anchor '" << anchorName << "'")
-                flushPfAnchorPrivopsOrLocal(anchorName);
-              });
-            }
-          } catch (const std::exception &ex) {
-            std::cerr << rang::fg::yellow
-                      << "firewall: policy load failed: " << ex.what()
-                      << " — the jail runs WITHOUT its firewall policy"
-                      << rang::style::reset << std::endl;
-          }
-        }
-      }
+      policyIfaces.push_back(bridgeInfo.ifaceA);
+      policyDhcp = policyDhcp || bridgeAddressFromDhcp;
+      policyTranslation = bridgePfTranslation;
     }
 
   } else if (optionNet && optionNet->mode == Spec::NetOptDetails::Mode::Passthrough) {
@@ -1980,6 +1944,16 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     auto ptInfo = RunNet::passthroughInterface(jid, jidStr, optionNet->passthroughIface, execInJail);
     jailSideIface = ptInfo.iface;
 
+    // CRITICAL: reclaim MUST happen before jail destruction
+    // 1.1.82: by jid. jailXname ("<name>_pid<N>") is the kernel's name
+    // of a rootless jail only; a root-path jail is named by its jid, so
+    // `ifconfig vtnet1 -vnet pt_pid4586` failed and the exception cut
+    // the teardown short.
+    // 1.1.83: armed before the MAC and the VLAN are set, not after.
+    reclaimPassthroughAtEnd.reset([ptInfo, jidStr]() {
+      RunNet::reclaimPassthroughInterface(ptInfo, jidStr);
+    });
+
     // Static MAC
     if (optionNet->staticMac) {
       auto [macA, macB] = RunNet::generateStaticMac(nameComponent, ptInfo.iface);
@@ -1990,35 +1964,32 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     }
 
     // VLAN
+    std::string ptAddrIface = ptInfo.iface;   // 1.1.82: the VLAN interface when there is one
     if (optionNet->vlanId >= 0) {
-      RunNet::createVlanInJail(jid, ptInfo.iface, optionNet->vlanId, execInJail);
-      LOG("passthrough mode: VLAN " << optionNet->vlanId << " on " << ptInfo.iface)
+      ptAddrIface = RunNet::createVlanInJail(jid, ptInfo.iface, optionNet->vlanId, execInJail);
+      jailSideIface = ptAddrIface;
+      LOG("passthrough mode: VLAN " << optionNet->vlanId << " on " << ptInfo.iface << " (" << ptAddrIface << ")")
     }
-
-    // CRITICAL: reclaim MUST happen before jail destruction
-    reclaimPassthroughAtEnd.reset([ptInfo, jailXname]() {
-      RunNet::reclaimPassthroughInterface(ptInfo, jailXname);
-    });
 
     // Configure IP addressing
     if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Dhcp) {
-      RunNet::configureDhcp(ptInfo.iface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureDhcp(ptAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("passthrough mode: DHCP lease acquired on " << ptInfo.iface)
     } else if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Static) {
-      RunNet::configureStaticIp(ptInfo.iface, optionNet->staticIp, optionNet->gateway, jid, execInJail);
+      RunNet::configureStaticIp(ptAddrIface, optionNet->staticIp, optionNet->gateway, jid, execInJail);
       FsBeneath::copyIn("/etc/resolv.conf", jailPath, "/etc/resolv.conf", 0644);   // 1.1.76
       LOG("passthrough mode: static IP " << optionNet->staticIp)
     } else if (optionNet->ipMode != Spec::NetOptDetails::IpMode::None) {
-      RunNet::configureDhcp(ptInfo.iface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureDhcp(ptAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("passthrough mode: DHCP (auto) on " << ptInfo.iface)
     }
 
     // IPv6 configuration
     if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Slaac) {
-      RunNet::configureSlaac(ptInfo.iface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureSlaac(ptAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("passthrough mode: IPv6 SLAAC on " << ptInfo.iface)
     } else if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Static) {
-      RunNet::configureStaticIp6(ptInfo.iface, optionNet->staticIp6, jid, execInJail);
+      RunNet::configureStaticIp6(ptAddrIface, optionNet->staticIp6, jid, execInJail);
       LOG("passthrough mode: static IPv6 " << optionNet->staticIp6)
     }
 
@@ -2027,6 +1998,11 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     // Netgraph mode: ng_bridge + eiface, alternative to if_bridge
     //
     LOG("netgraph mode: using interface " << optionNet->netgraphIface)
+    // 1.1.82: said up front. It used to get as far as "ngctl: can't
+    // create node: Operation not permitted".
+    if (::geteuid() != 0)
+      ERR("netgraph mode needs root: crated has no verb that builds netgraph nodes "
+          "— run as root, or use mode: bridge")
     RunNet::ensureNetgraphModules();
 
     auto ngInfo = RunNet::createNetgraphInterface(jid, jidStr, optionNet->netgraphIface, jailXname, execInJail);
@@ -2039,37 +2015,39 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
 
     // Static MAC
     if (optionNet->staticMac) {
-      auto [macA, macB] = RunNet::generateStaticMac(nameComponent, ngInfo.ngIface);
+      auto [macA, macB] = RunNet::generateStaticMac(nameComponent, RunPure::staticMacKey("netgraph", -1));   // 1.1.82
       execInJail({CRATE_PATH_IFCONFIG, ngInfo.ngIface, "ether", macB},
         "set static MAC on netgraph eiface");
       LOG("netgraph mode: static MAC " << macB)
     }
 
     // VLAN
+    std::string ngAddrIface = ngInfo.ngIface;   // 1.1.82: the VLAN interface when there is one
     if (optionNet->vlanId >= 0) {
-      RunNet::createVlanInJail(jid, ngInfo.ngIface, optionNet->vlanId, execInJail);
-      LOG("netgraph mode: VLAN " << optionNet->vlanId)
+      ngAddrIface = RunNet::createVlanInJail(jid, ngInfo.ngIface, optionNet->vlanId, execInJail);
+      jailSideIface = ngAddrIface;
+      LOG("netgraph mode: VLAN " << optionNet->vlanId << " (" << ngAddrIface << ")")
     }
 
     // Configure IP addressing
     if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Dhcp) {
-      RunNet::configureDhcp(ngInfo.ngIface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureDhcp(ngAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("netgraph mode: DHCP lease acquired on " << ngInfo.ngIface)
     } else if (optionNet->ipMode == Spec::NetOptDetails::IpMode::Static) {
-      RunNet::configureStaticIp(ngInfo.ngIface, optionNet->staticIp, optionNet->gateway, jid, execInJail);
+      RunNet::configureStaticIp(ngAddrIface, optionNet->staticIp, optionNet->gateway, jid, execInJail);
       FsBeneath::copyIn("/etc/resolv.conf", jailPath, "/etc/resolv.conf", 0644);   // 1.1.76
       LOG("netgraph mode: static IP " << optionNet->staticIp)
     } else if (optionNet->ipMode != Spec::NetOptDetails::IpMode::None) {
-      RunNet::configureDhcp(ngInfo.ngIface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureDhcp(ngAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("netgraph mode: DHCP (auto) on " << ngInfo.ngIface)
     }
 
     // IPv6 configuration
     if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Slaac) {
-      RunNet::configureSlaac(ngInfo.ngIface, jailPath, jid, jidStr, execInJail);
+      RunNet::configureSlaac(ngAddrIface, jailPath, jid, jidStr, execInJail);
       LOG("netgraph mode: IPv6 SLAAC on " << ngInfo.ngIface)
     } else if (optionNet->ip6Mode == Spec::NetOptDetails::Ip6Mode::Static) {
-      RunNet::configureStaticIp6(ngInfo.ngIface, optionNet->staticIp6, jid, execInJail);
+      RunNet::configureStaticIp6(ngAddrIface, optionNet->staticIp6, jid, execInJail);
       LOG("netgraph mode: static IPv6 " << optionNet->staticIp6)
     }
 
@@ -2116,11 +2094,46 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     }
     auto nameserverIp = Net::getNameserverIp();
 
-    if (optionNet->outboundDns)
-      FsBeneath::copyIn("/etc/resolv.conf", jailPath, "/etc/resolv.conf", 0644);   // 1.1.76
+    // 1.1.83: a host on local_unbound resolves through 127.0.0.1. Copied
+    // into the jail that address is the jail itself, and the DNS rule
+    // below was written for a packet that never leaves: the jail had no
+    // DNS. It gets the resolvers unbound forwards to instead.
+    std::string jailResolvConf;
+    if (optionNet->outboundDns && RunPure::isLoopbackResolver(nameserverIp)) {
+      std::string forwardConf;
+      {
+        std::ifstream f("/var/unbound/forward.conf");
+        if (f.is_open()) { std::ostringstream b; b << f.rdbuf(); forwardConf = b.str(); }
+      }
+      auto forwarders = RunPure::unboundForwarders(forwardConf);
+      if (forwarders.empty()) {
+        std::cerr << rang::fg::yellow
+                  << "net: this host resolves through " << nameserverIp << ", which the jail cannot reach, and "
+                     "/var/unbound/forward.conf names no IPv4 forwarder to use instead — the jail will have "
+                     "no DNS. Put a reachable `nameserver` first in /etc/resolv.conf."
+                  << rang::style::reset << std::endl;
+      } else {
+        LOG("host resolver is " << nameserverIp << " (local_unbound); the jail uses its forwarder " << forwarders[0])
+        nameserverIp = forwarders[0];
+        // the first one only: the rules below let the jail reach one resolver
+        jailResolvConf = "nameserver " + forwarders[0] + "\n";
+      }
+    }
+
+    if (optionNet->outboundDns) {
+      if (jailResolvConf.empty())
+        FsBeneath::copyIn("/etc/resolv.conf", jailPath, "/etc/resolv.conf", 0644);   // 1.1.76
+      else
+        FsBeneath::writeFile(jailPath, "/etc/resolv.conf", jailResolvConf);
+    }
 
     auto epair = RunNet::createEpair(jid, jidStr, execInJail);
     jailSideIface = epair.ifaceB;
+    // 1.1.83: armed here, not after the IPv6 set-up — a failure in it
+    // (and every restart-policy retry of it) left the epair pair.
+    destroyEpipeAtEnd.reset([ifaceA=epair.ifaceA]() {
+      RunNet::destroyEpair(ifaceA);
+    });
 
     // IPv6 pass-through networking
     std::string epipeIp6A, epipeIp6B;
@@ -2135,21 +2148,12 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       execInJail({CRATE_PATH_IFCONFIG, epair.ifaceB, "inet6", epipeIp6B, "prefixlen", "126"},
                  "set up IPv6 on jail-side epair");
       execInJail({CRATE_PATH_ROUTE, "-6", "add", "default", epipeIp6A}, "set IPv6 default route in jail");
-      auto origIp6Forwarding = Util::getSysctlInt("net.inet6.ip6.forwarding");
-      if (origIp6Forwarding == 0 && !rootlessNet) {   // 1.1.57: rootless -> fwd6 reference in the lease
-        LOG("enabling net.inet6.ip6.forwarding")
-        Util::setSysctlInt("net.inet6.ip6.forwarding", 1);
-        restoreIp6ForwardingAtEnd.reset([&args]() {
-          LOG("restoring net.inet6.ip6.forwarding=0")
-          try { Util::setSysctlInt("net.inet6.ip6.forwarding", 0); } catch (...) {}
-        });
-      }
+      // 1.1.83: net.inet6.ip6.forwarding is a counted reference of the
+      // lease taken above (root: RunNet::acquireForwardingRoot). It was
+      // set here and put back to 0 at this run's end, under any other
+      // IPv6 jail still running.
       LOG("IPv6 networking configured: " << epipeIp6A << " <-> " << epipeIp6B)
     }
-
-    destroyEpipeAtEnd.reset([ifaceA=epair.ifaceA]() {
-      RunNet::destroyEpair(ifaceA);
-    });
 
     // enable firewall in jail
     appendFileInJail(STR(
@@ -2164,7 +2168,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     int sharedMode = 0;
     if (rootlessNet) {
       fwSlot = (unsigned)fwLeaseSlot;
-      sharedMode = fwLeaseFwd4Users == 1 ? 1 : 2;
+      sharedMode = fwLeaseNatUsers == 1 ? 1 : 2;
     } else {
       std::unique_ptr<Ctx::FwSlots> fwSlots(Ctx::FwSlots::lock());
       fwSlot = fwSlots->allocate(::getpid());
@@ -2179,38 +2183,73 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     {
       auto v6addr  = (optionNet->ipv6 && !epipeIp6B.empty()) ? epipeIp6B : std::string();
       auto v6iface = (optionNet->ipv6 && !epipeIp6B.empty()) ? (gwIface6.empty() ? gwIface : gwIface6) : std::string();
+      // 1.1.83: the host's IPv6 LAN, for `outbound` without `lan`
+      auto hostLan6 = (!v6addr.empty() && !hostIP6.empty())
+                        ? hostIP6 + "/" + std::to_string(hostIP6Prefix) : std::string();
       destroyFirewallRulesAtEnd = RunNet::setupFirewallRules(spec, epair, gw, fwSlot, nameserverIp,
-                                                             origIpForwarding, args.logProgress,
-                                                             v6addr, v6iface, sharedMode);
+                                                             v6addr, v6iface, sharedMode, hostLan6);
       if (!v6addr.empty())
         LOG("IPv6 firewall rules configured for " << v6addr)
     }
 
-    // Per-container firewall policy via pf anchors (§3).
-    // 1.1.0: compose rules locally (pure), then push them via privops
-    // when the rootless socket is detected so `crate(1)` doesn't need
-    // /dev/pf access. Teardown likewise routes through flush_pf_anchor.
-    if (spec.firewallPolicy) {
-      auto v6addr = (optionNet->ipv6 && !epipeIp6B.empty()) ? epipeIp6B : std::string();
-      auto composed = PfctlOps::composeContainerPolicy(
-                          spec, jailXname, epair.ipB, v6addr);
-      if (!composed.anchor.empty()) {
-        // 1.1.74: fail closed with the reason — a jail whose spec asks for
-        // a firewall must not run without it, but "pfctl failed" said
-        // nothing about pf missing on an ipfw-only host.
-        try {
-          addPfRulePrivopsOrLocal(composed.anchor, composed.rulesText);
-        } catch (const std::exception &e) {
-          ERR("firewall: the spec's policy needs pf (kldload pf, and `anchor \"crate/*\"` in "
-              "pf.conf) and could not be loaded: " << e.what())
+    // 1.1.83: IPv6 beyond the host. The jail's address is unique-local
+    // (RunPure::kNatUlaPrefix): the host answers it, nothing past the
+    // host can. ipfw has no NAT66, so the translation is pf's — one nat
+    // line and one rdr line per forwarded port in the jail's anchor,
+    // next to the `firewall:` policy that is loaded below. Without pf
+    // the jail is told what it has.
+    std::string natPfTranslation;
+    if (optionNet->ipv6 && !epipeIp6B.empty()) {
+      const auto ext6 = gwIface6.empty() ? gwIface : gwIface6;
+      const auto &backend = Config::get().firewallBackend;
+      const std::string ulaNote = "net/ipv6: the jail's address " + epipeIp6B
+        + " is unique-local — this host answers it, nothing beyond the host does";
+      if (backend == "none") {
+        LOG("net/ipv6: firewall_backend=none in crate.yml; no NAT66 for " << epipeIp6B)
+      } else if (hostIP6.empty()) {
+        std::cerr << rang::fg::yellow << ulaNote << " (no global IPv6 address on " << ext6
+                  << " to translate it to)" << rang::style::reset << std::endl;
+      } else if (backend == "ipfw" || !PfctlOps::present()) {
+        std::cerr << rang::fg::yellow << ulaNote << ". crate translates it through pf: load pf with "
+                  << "`nat-anchor \"crate/*\"` and `rdr-anchor \"crate/*\"` in /etc/pf.conf, or route "
+                  << RunPure::kNatUlaPrefix << "::/48 to this host on your router"
+                  << rang::style::reset << std::endl;
+      } else {
+        if (optionNet->allowOutbound() && optionNet->outboundWan)
+          natPfTranslation += AutoFwPure::formatSnat6AnchorLine(ext6, epipeIp6B, hostIP6);
+        for (const auto &[host, jail] : optionNet->inboundPortsTcp)
+          natPfTranslation += AutoFwPure::formatRdr6AnchorLine("tcp", hostIP6, host.first, host.second,
+                                                               epipeIp6B, jail.first, jail.second);
+        for (const auto &[host, jail] : optionNet->inboundPortsUdp)
+          natPfTranslation += AutoFwPure::formatRdr6AnchorLine("udp", hostIP6, host.first, host.second,
+                                                               epipeIp6B, jail.first, jail.second);
+        if (!natPfTranslation.empty()) {
+          auto anchor = std::string("crate/") + jailXname;
+          PfctlOps::warnIfCrateAnchorsMissing();
+          // 1.1.38: warn when another crate anchor already forwards one
+          // of our host ports — pf takes the first match, so the second
+          // rdr never fires. Best-effort: listing anchors needs /dev/pf.
+          warnOnRdrHostPortCollision(optionNet, anchor);
+          try {
+            addPfRulePrivopsOrLocal(anchor, natPfTranslation);
+            LOG("net/ipv6[pf]: " << epipeIp6B << " translated to " << hostIP6 << " on " << ext6)
+            destroyPfAnchor.reset([anchor, &args]() {
+              LOG("flushing pf anchor '" << anchor << "'")
+              flushPfAnchorPrivopsOrLocal(anchor);
+            });
+          } catch (const std::exception &ex) {
+            natPfTranslation.clear();
+            std::cerr << rang::fg::yellow << "net/ipv6[pf]: the NAT66/rdr rules could not be loaded: "
+                      << ex.what() << " — " << ulaNote << rang::style::reset << std::endl;
+          }
         }
-        auto anchorName = composed.anchor;
-        LOG("pf anchor '" << anchorName << "' loaded")
-        destroyPfAnchor.reset([anchorName, &args]() {
-          LOG("flushing pf anchor '" << anchorName << "'")
-          flushPfAnchorPrivopsOrLocal(anchorName);
-        });
       }
+    }
+
+    // 1.1.84: the `firewall:` policy is loaded below (loadFirewallPolicy)
+    if (spec.firewallPolicy) {
+      policyIfaces.push_back(epair.ifaceA);
+      policyTranslation = natPfTranslation;
     }
   }
 
@@ -2231,15 +2270,23 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           ERR("extra[" << i << "] bridge mode: " << reason
               << " (got '" << ex.bridgeIface << "')")
         RunNet::ensureBridgeModule();
+        if (spec.firewallPolicy)   // 1.1.84: before the interface exists
+          requireBridgePfil(ex.bridgeIface);
         auto bi = RunNet::createBridgeEpair(jid, jidStr, ex.bridgeIface, execInJail);
         extraIface = bi.ifaceB;
+        // 1.1.84: an `extra:` interface was a way around the policy
+        if (spec.firewallPolicy) {
+          policyIfaces.push_back(bi.ifaceA);
+          policyDhcp = policyDhcp || ex.ipMode == Spec::NetOptDetails::IpMode::Dhcp
+                                  || ex.ipMode == Spec::NetOptDetails::IpMode::Auto;
+        }
         if (ex.staticMac) {
-          auto [macA, macB] = RunNet::generateStaticMac(nameComponent, bi.ifaceA);
+          auto [macA, macB] = RunNet::generateStaticMac(nameComponent, RunPure::staticMacKey("bridge", (int)i));   // 1.1.82
           RunNet::setMacAddress(bi.ifaceA, macA);
           execInJail({CRATE_PATH_IFCONFIG, bi.ifaceB, "ether", macB}, "set static MAC on extra bridge epair");
         }
-        if (ex.vlanId >= 0)
-          RunNet::createVlanInJail(jid, bi.ifaceB, ex.vlanId, execInJail);
+        if (ex.vlanId >= 0)   // 1.1.82: addressed below
+          extraIface = RunNet::createVlanInJail(jid, bi.ifaceB, ex.vlanId, execInJail);
         destroyExtraInterfaces.emplace_back([bi]() { RunNet::destroyBridgeEpair(bi); });
         LOG("extra[" << i << "]: bridge " << ex.bridgeIface << " via " << bi.ifaceB)
 
@@ -2250,22 +2297,24 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           auto [macA, macB] = RunNet::generateStaticMac(nameComponent, pi.iface);
           execInJail({CRATE_PATH_IFCONFIG, pi.iface, "ether", macB}, "set static MAC on extra passthrough");
         }
-        if (ex.vlanId >= 0)
-          RunNet::createVlanInJail(jid, pi.iface, ex.vlanId, execInJail);
-        destroyExtraInterfaces.emplace_back([pi, jailXname]() { RunNet::reclaimPassthroughInterface(pi, jailXname); });
+        if (ex.vlanId >= 0)   // 1.1.82: addressed below
+          extraIface = RunNet::createVlanInJail(jid, pi.iface, ex.vlanId, execInJail);
+        destroyExtraInterfaces.emplace_back([pi, jidStr]() { RunNet::reclaimPassthroughInterface(pi, jidStr); });   // 1.1.82: by jid
         LOG("extra[" << i << "]: passthrough " << pi.iface)
 
       } else if (ex.mode == Spec::NetOptDetails::Mode::Netgraph) {
+        if (::geteuid() != 0)   // 1.1.82
+          ERR("extra[" << i << "]: netgraph mode needs root — run as root, or use mode: bridge")
         RunNet::ensureNetgraphModules();
         auto ni = RunNet::createNetgraphInterface(jid, jidStr, ex.netgraphIface, jailXname, execInJail);
         extraIface = ni.ngIface;
         destroyExtraInterfaces.emplace_back([ni]() { RunNet::destroyNetgraphInterface(ni); });   // 1.1.74: at once
         if (ex.staticMac) {
-          auto [macA, macB] = RunNet::generateStaticMac(nameComponent, ni.ngIface);
+          auto [macA, macB] = RunNet::generateStaticMac(nameComponent, RunPure::staticMacKey("netgraph", (int)i));   // 1.1.82
           execInJail({CRATE_PATH_IFCONFIG, ni.ngIface, "ether", macB}, "set static MAC on extra netgraph");
         }
-        if (ex.vlanId >= 0)
-          RunNet::createVlanInJail(jid, ni.ngIface, ex.vlanId, execInJail);
+        if (ex.vlanId >= 0)   // 1.1.82: addressed below
+          extraIface = RunNet::createVlanInJail(jid, ni.ngIface, ex.vlanId, execInJail);
         LOG("extra[" << i << "]: netgraph via " << ni.ngIface)
       }
 
@@ -2283,6 +2332,34 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         RunNet::configureSlaac(extraIface, jailPath, jid, jidStr, execInJail);
       } else if (ex.ip6Mode == Spec::NetOptDetails::Ip6Mode::Static) {
         RunNet::configureStaticIp6(extraIface, ex.staticIp6, jid, execInJail);
+      }
+    }
+  }
+
+  // 1.1.84: the `firewall:` policy, on every host-side interface the
+  // jail has. Nothing of the spec has run in the jail yet. A policy that
+  // cannot be loaded stops the run in every mode (1.1.74 did so for NAT
+  // mode; a bridge jail went on with a yellow line and no policy).
+  if (spec.firewallPolicy && !policyIfaces.empty()) {
+    auto composed = PfctlOps::composeContainerPolicy(spec, jailXname, policyIfaces, policyDhcp);
+    if (!composed.anchor.empty() && !composed.rulesText.empty()) {
+      try {
+        // translation first: pf wants nat/rdr before the filter rules,
+        // and a load replaces whatever the anchor held (1.1.74)
+        addPfRulePrivopsOrLocal(composed.anchor, policyTranslation + composed.rulesText);
+      } catch (const std::exception &e) {
+        ERR("firewall: the spec's policy needs pf (kldload pf, and `anchor \"crate/*\"` in "
+            "pf.conf) and could not be loaded: " << e.what())
+      }
+      std::string on;
+      for (auto &ifn : policyIfaces) on += (on.empty() ? "" : ", ") + ifn;
+      LOG("pf anchor '" << composed.anchor << "': firewall policy on " << on)
+      if (!destroyPfAnchor) {
+        auto anchorName = composed.anchor;
+        destroyPfAnchor.reset([anchorName, &args]() {
+          LOG("flushing pf anchor '" << anchorName << "'")
+          flushPfAnchorPrivopsOrLocal(anchorName);
+        });
       }
     }
   }
@@ -2441,10 +2518,16 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
 
   // Socket proxying (§15)
   RunAtEnd destroySocatProxies = RunServices::setupSocketProxy(spec, jailPath, args.logProgress);
-  // Also mount shared sockets via nullfs (setupSocketProxy created the files)
+  // Also bring the shared sockets in (setupSocketProxy checked the paths)
+  // 1.1.81: as a mounted directory and a symlink
+  // (RunGui::bindHostSocketAtSamePath). This mounted the socket over an
+  // empty file, which nullfs refuses: a spec with socket_proxy/share
+  // never started ("nmount … failed: Invalid argument").
+  auto sharedSocketDirs = std::make_shared<std::vector<RunAtEnd>>();
+  RunAtEnd removeSharedSocketDirs([sharedSocketDirs]() { sharedSocketDirs->clear(); });
   if (spec.socketProxy) {
     for (auto &sockPath : spec.socketProxy->share)
-      mount(new Mount("nullfs", J(sockPath), sockPath, MNT_IGNORE));
+      sharedSocketDirs->push_back(RunGui::bindHostSocketAtSamePath(jailPath, mounts, sockPath));
   }
 
   // DNS filtering (§4)
@@ -2743,7 +2826,6 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     destroyEpipeAtEnd.doNow();
     releaseFwSlot.doNow();
     releaseFwLeaseAtEnd.doNow();   // 1.1.57
-    restoreIp6ForwardingAtEnd.doNow();
   }
   removeMacRules.doNow();
   if (spec.cowOptions)

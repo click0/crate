@@ -138,6 +138,14 @@ ATF_TEST_CASE_BODY(probe_script_shape) {
   ATF_REQUIRE(s.find("nc -v -z -w 3") != std::string::npos);   // 1.1.71: -v, else a refusal prints nothing
   // base-system paths only, no /usr/local
   ATF_REQUIRE(s.find("/usr/local") == std::string::npos);
+  // 1.1.80: says which tools the jail lacks, and needs no awk(1) itself
+  ATF_REQUIRE(s.find("@@missing") != std::string::npos);
+  ATF_REQUIRE(s.find("command -v") != std::string::npos);
+  ATF_REQUIRE(s.find("awk") == std::string::npos);
+  // 1.1.81: ps(1) with one -o per column, mount(8) without its stderr
+  ATF_REQUIRE(s.find("ps -ax -o user= -o pid= -o ucomm=") != std::string::npos);
+  ATF_REQUIRE(s.find("user=,pid=") == std::string::npos);
+  ATF_REQUIRE(s.find("mount -p 2>/dev/null") != std::string::npos);
 
   auto off = probeScript(true, "www.freebsd.org");
   ATF_REQUIRE(off.find("@@connect") == std::string::npos);
@@ -524,6 +532,121 @@ ATF_TEST_CASE_BODY(wayland_context_socket) {
   ATF_REQUIRE(c->detail.find("host Wayland compositor socket") != std::string::npos);
 }
 
+// 1.1.80: a stripped jail. "sh: mount: not found" was parsed as a mount
+// table with nothing writable (PASS), no sockstat as "no listeners" (PASS).
+ATF_TEST_CASE_WITHOUT_HEAD(report_missing_tools);
+ATF_TEST_CASE_BODY(report_missing_tools) {
+  HostContext ctx;
+  ctx.offline = true;
+  const std::string probe =
+    "@@missing mount netstat sockstat ps\n"
+    "@@id\nuid=0(root) gid=0(wheel)\n"
+    "@@sysctl\nsecurity.jail.jailed=1\nkern.securelevel=-1\n"
+    "@@mount\nsh: mount: not found\n"
+    "@@ifconfig\nlo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> metric 0 mtu 16384\n"
+    "@@routes\n"
+    "@@dev\nnull\nzero\nrandom\n"
+    "@@sockets\nsh: sockstat: not found\n"
+    "@@fssockets\n"
+    "@@ps\nsh: ps: not found\n"
+    "@@resolv\n"
+    "@@gw \n";
+  auto r = buildReport(probe, ctx);
+  for (const char *group : {"mounts", "interfaces", "sockets", "processes"}) {
+    const Check *c = find(r, group, "not-checked");
+    ATF_REQUIRE(c != nullptr);
+    ATF_REQUIRE(c->severity == Severity::Warn);
+    ATF_REQUIRE(c->detail.find("not in the jail") != std::string::npos);
+    // and nothing else is claimed about that group
+    for (const auto &other : r.checks)
+      if (other.category == group)
+        ATF_REQUIRE_EQ(other.name, "not-checked");
+  }
+  ATF_REQUIRE(find(r, "mounts", "not-checked")->detail.find("mount(8)") != std::string::npos);
+  ATF_REQUIRE(find(r, "interfaces", "not-checked")->detail.find("netstat(1)") != std::string::npos);
+  ATF_REQUIRE(find(r, "interfaces", "not-checked")->detail.find("ifconfig") == std::string::npos);
+  // what the jail does have is still read
+  ATF_REQUIRE(find(r, "jail", "jailed")->severity == Severity::Pass);
+  ATF_REQUIRE(find(r, "devfs", "entries") != nullptr);
+  ATF_REQUIRE(find(r, "devfs", "not-checked") == nullptr);
+  ATF_REQUIRE_EQ(DoctorPure::exitCodeFor(r), 1);   // warnings, no failure
+
+  // a jail with every tool: the line is there and empty, nothing is skipped
+  auto full = buildReport(std::string("@@missing\n") + kDesktopProbe, ctx);
+  for (const char *group : {"mounts", "interfaces", "sockets", "processes", "devfs", "jail"})
+    ATF_REQUIRE(find(full, group, "not-checked") == nullptr);
+  ATF_REQUIRE(find(full, "mounts", "/") != nullptr);
+}
+
+// 1.1.81: the jail's mounts come from the host's table. Under
+// enforce_statfs=2 the in-jail mount(8) shows "/" only: no share, no
+// tmpfs, and a shared host socket looked like the jail's own.
+ATF_TEST_CASE_WITHOUT_HEAD(report_host_mounts);
+ATF_TEST_CASE_BODY(report_host_mounts) {
+  const std::string J = "/var/run/crate/0/jail-net-970a0dab";
+  const std::string host =
+    "zroot/ROOT/default\t/\t\t\tzfs\trw,nfsv4acls\t0 0\n"
+    "devfs\t\t\t/dev\t\t\tdevfs\trw\t\t0 0\n"
+    "devfs\t\t\t" + J + "/dev devfs\trw\t\t0 0\n"
+    "/root/shared-data\t" + J + "/data nullfs\trw\t\t0 0\n"
+    "tmpfs\t\t\t" + J + "/scratch tmpfs\trw\t\t0 0\n"
+    "/var/run/.crate-sock-5pY2q6TC " + J + "/var/run/.crate-sock-hostsvc.sock nullfs\tro\t\t0 0\n"
+    // another jail whose name starts the same, and the host's own mounts
+    "/x\t" + J + "2/data nullfs\trw\t\t0 0\n"
+    "tmpfs\t\t\t/tmp\t\t\ttmpfs\trw\t\t0 0\n";
+  const std::string rel = JailAuditPure::hostMountsForJail(host, J + "/");
+  ATF_REQUIRE(rel.find("\t/dev\tdevfs\t") != std::string::npos);
+  ATF_REQUIRE(rel.find("/root/shared-data\t/data\tnullfs\trw") != std::string::npos);
+  ATF_REQUIRE(rel.find("tmpfs\t/scratch\ttmpfs") != std::string::npos);
+  ATF_REQUIRE(rel.find("\t/var/run/.crate-sock-hostsvc.sock\tnullfs\tro") != std::string::npos);
+  ATF_REQUIRE(rel.find("2/data") == std::string::npos);
+  ATF_REQUIRE(rel.find("zroot") == std::string::npos);
+  ATF_REQUIRE(rel.find("\t/tmp\t") == std::string::npos);
+  ATF_REQUIRE_EQ(JailAuditPure::hostMountsForJail("", J), "");
+
+  // the probe of that jail: mount(8) shows the root alone
+  const std::string probe =
+    "@@missing\n"
+    "@@id\nuid=0(root) gid=0(wheel)\n"
+    "@@sysctl\nsecurity.jail.jailed=1\nsecurity.jail.enforce_statfs=2\n"
+    "@@mount\nzroot/ROOT/default\t/\t\t\tzfs\trw,nfsv4acls \t0 0\n"
+    "@@ifconfig\nlo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> metric 0 mtu 16384\n"
+    "@@routes\n"
+    "@@dev\nnull\nzero\nrandom\n"
+    "@@sockets\n"
+    "@@fssockets\n/var/run/.crate-sock-hostsvc.sock/hostsvc.sock\n/var/run/own.sock\n"
+    "@@ps\nroot  1805 sleep\nroot  1993 ps\n"
+    "@@resolv\n"
+    "@@gw \n";
+  HostContext ctx;
+  ctx.offline = true;
+  auto blind = buildReport(probe, ctx);
+  ATF_REQUIRE(find(blind, "mounts", "/data") == nullptr);
+  // (the shared host socket is "jail-local" for the blind report)
+  ATF_REQUIRE(find(blind, "sockets", "/var/run/.crate-sock-hostsvc.sock/hostsvc.sock") == nullptr);
+
+  ctx.haveHostMounts = true;
+  ctx.hostMounts = rel;
+  auto r = buildReport(probe, ctx);
+  ATF_REQUIRE(find(r, "mounts", "/") != nullptr);
+  const Check *data = find(r, "mounts", "/data");
+  ATF_REQUIRE(data != nullptr);
+  ATF_REQUIRE(data->detail.find("/root/shared-data") != std::string::npos);
+  ATF_REQUIRE(find(r, "mounts", "/scratch") != nullptr);
+  // the socket that comes from the host is a host socket now
+  const Check *sock = find(r, "sockets", "/var/run/.crate-sock-hostsvc.sock/hostsvc.sock");
+  ATF_REQUIRE(sock != nullptr);
+  ATF_REQUIRE(sock->severity == Severity::Warn);
+  ATF_REQUIRE(sock->detail.find("host") != std::string::npos);
+  // the processes are read (one -o per column)
+  ATF_REQUIRE(find(r, "processes", "running")->detail.find("2 process") != std::string::npos);
+
+  // a jail without mount(8): with the host's table there is nothing unchecked
+  auto nomount = buildReport("@@missing mount\n" + probe.substr(probe.find("@@id")), ctx);
+  ATF_REQUIRE(find(nomount, "mounts", "not-checked") == nullptr);
+  ATF_REQUIRE(find(nomount, "mounts", "/data") != nullptr);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, own_x_socket_dir);
   ATF_ADD_TEST_CASE(tcs, wayland_context_socket);
@@ -535,4 +658,6 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, classify_nc_devices_paths);
   ATF_ADD_TEST_CASE(tcs, report_desktop_jail);
   ATF_ADD_TEST_CASE(tcs, report_edge_cases);
+  ATF_ADD_TEST_CASE(tcs, report_missing_tools);
+  ATF_ADD_TEST_CASE(tcs, report_host_mounts);
 }

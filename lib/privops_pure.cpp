@@ -801,6 +801,14 @@ std::string validateSignalJail(const SignalJailReq &r) {
   return "";
 }
 
+int signalNumber(const std::string &name) {
+  if (name == "TERM") return 15;
+  if (name == "KILL") return 9;
+  if (name == "HUP")  return 1;
+  if (name == "INT")  return 2;
+  return 0;
+}
+
 // devfs(8) `path` glob: alnum + dot + slash + hyphen + underscore +
 // asterisk. Leading slash NOT allowed (devfs paths are relative to the
 // mount, e.g. "dri/*", not "/dev/dri/*"). Shell metas explicitly
@@ -968,19 +976,25 @@ std::string validateCreateBridge(const CreateBridgeReq &r) {
   // Cloner name only: `ifconfig <name> create` works for "bridge<N>";
   // anything else would need create + rename, and a tenant must not
   // be able to ask the host for an arbitrary interface name.
-  static const std::string kPrefix = "bridge";
-  if (r.name.compare(0, kPrefix.size(), kPrefix) != 0 || r.name.size() == kPrefix.size())
-    return "name: must be bridge<N>";
-  for (size_t i = kPrefix.size(); i < r.name.size(); i++)
-    if (!std::isdigit((unsigned char)r.name[i])) return "name: must be bridge<N>";
-  return "";
+  // 1.1.82: or crate<N> — the default bridge of `mode: auto` is crate0
+  // (made with `ifconfig bridge create name crate0`); still nothing a
+  // tenant chooses beyond the unit number.
+  for (const std::string kPrefix : {"bridge", "crate"}) {
+    if (r.name.size() <= kPrefix.size() || r.name.compare(0, kPrefix.size(), kPrefix) != 0) continue;
+    bool digits = true;
+    for (size_t i = kPrefix.size(); i < r.name.size(); i++)
+      if (!std::isdigit((unsigned char)r.name[i])) digits = false;
+    if (digits) return "";
+  }
+  return "name: must be bridge<N> or crate<N>";
 }
 
 // --- 1.1.57 ---
 
 std::string validateAcquireFwLease(const AcquireFwLeaseReq &r) {
   if (r.jid == 0 || r.jid > 65535) return "jid: out of range (1..65535)";
-  if (!r.slot && !r.fwd4 && !r.fwd6) return "nothing requested (slot, fwd4 or fwd6)";
+  if (!r.slot && !r.fwd4 && !r.fwd6 && !r.bridgePfil)
+    return "nothing requested (slot, fwd4, fwd6 or bridge_pfil)";
   return "";
 }
 

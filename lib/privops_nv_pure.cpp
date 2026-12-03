@@ -298,6 +298,7 @@ std::string parseDeleteIpfwNat(const FieldMap &m,
 std::string parseCreateBridge(const FieldMap &m,
                               PrivOpsPure::CreateBridgeReq &out) {
   if (auto e = requireString(m, "name", out.name); !e.empty()) return e;
+  if (auto e = optionalBool(m, "pool_gateway", out.poolGateway); !e.empty()) return e;   // 1.1.82
   return "";
 }
 
@@ -309,6 +310,7 @@ std::string parseAcquireFwLease(const FieldMap &m,
   if (auto e = optionalBool(m, "slot", out.slot); !e.empty()) return e;
   if (auto e = optionalBool(m, "fwd4", out.fwd4); !e.empty()) return e;
   if (auto e = optionalBool(m, "fwd6", out.fwd6); !e.empty()) return e;
+  if (auto e = optionalBool(m, "bridge_pfil", out.bridgePfil); !e.empty()) return e;   // 1.1.85
   return "";
 }
 

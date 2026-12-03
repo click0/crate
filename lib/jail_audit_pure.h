@@ -144,7 +144,20 @@ struct HostContext {
   std::string hostHostname;   // host's kern.hostname
   bool        offline = false;
   std::string dnsName;        // the name the probe looked up
+  // 1.1.81: the jail's mounts as the HOST sees them (hostMountsForJail).
+  // A crate jail has enforce_statfs=2: from inside, mount(8) shows "/"
+  // and nothing else, so the report had no share, no tmpfs and no
+  // socket directory in it — and every host socket counted as the
+  // jail's own.
+  bool        haveHostMounts = false;
+  std::string hostMounts;     // `mount -p` lines, paths relative to the jail's root
 };
+
+// 1.1.81: the lines of the host's `mount -p` that are mounted under
+// jailPath, their mount point rewritten to what it is inside the jail
+// ("/var/run/crate/0/jail-x/data" -> "/data"). The jail's root
+// directory itself is left out: "/" is the in-jail probe's.
+std::string hostMountsForJail(const std::string &hostMountP, const std::string &jailPath);
 
 // The whole thing: probe stdout -> checks. Categories (see
 // DoctorPure::categoryRank): jail, mounts, devfs, interfaces, sockets,

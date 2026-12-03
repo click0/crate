@@ -6,6 +6,767 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.85] — 2026-12-03
+
+**crate can switch on the two bridge sysctls a `firewall:` policy needs
+by itself: `firewall_bridge_pfil: true` in `crate.yml` (TODO §3 LOW,
+left open by 1.1.84). Since 1.1.84 a bridge jail with `firewall:` runs
+only with `net.link.bridge.pfil_member=1` and
+`net.link.bridge.pfil_local_phys=1`, and crate only refused without
+them. With the switch it sets them while such a jail runs and puts them
+back when the last one stops. Off by default: both sysctls are
+host-wide. Run on FreeBSD 14.5, as root and rootless.**
+
+#### Added
+
+- **`firewall_bridge_pfil`** (`crate.yml`, boolean, default `false`).
+  When a jail with a `firewall:` section has a bridge interface
+  (`mode: bridge`, `mode: auto`, or a bridge under `extra:`), crate
+  sets `net.link.bridge.pfil_member` and
+  `net.link.bridge.pfil_local_phys` to 1 for the time the jail runs.
+  The reference is counted like the forwarding one: the first such jail
+  switches them on, the last one restores them — and only the ones
+  crate changed, so a value the operator had set to 1 stays 1. A run
+  that was killed is reconciled by the next one. While they are on, pf
+  filters every bridge member of the host (bhyve taps included); that
+  is why the switch is the operator's to turn.
+- Rootless: the reference travels in the `acquire_fw_lease` request
+  (`bridge_pfil`), and crated decides from **its own** `crate.yml` —
+  a caller cannot have a host-wide sysctl flipped on a host whose
+  operator did not ask for it. Without the switch the jail is refused
+  as in 1.1.84; the message now names the switch as the third way out.
+- `crate run` loads `if_bridge` before the lease when only an `extra:`
+  interface is a bridge (the sysctls do not exist without the module).
+
+#### File format
+
+- `/var/db/crate/fw_leases.tsv` and `/var/run/crate/ctx-forwarding`
+  carry `origpfm` / `origpfl` on the first line and a fifth field per
+  lease **only while a pfil reference is held**; without one the files
+  are byte-for-byte what 1.1.84 wrote, and files without the fields are
+  read as before.
+
+#### Checked on FreeBSD 14.5
+
+- Root, switch on: `0 0` → `1 1` at the first jail; http allowed, the
+  gateway's ping and tcp 22 dropped; a second jail (LAN bridge, DHCP)
+  shares the reference; stopping the first leaves `1 1` and the second
+  filtered; stopping the last gives `0 0` and the book in its old form.
+- Rootless through crated, switch on: the same.
+- `pfil_member=1` set by the operator beforehand: stays 1 after the
+  last jail, `pfil_local_phys` returns to 0.
+- Switch off (root's `crate.yml`, and crated's for a rootless run):
+  refused with the message above, sysctls untouched, nothing left
+  behind.
+
+#### Tests
+
+- `fw_lease_pure_test: bridge_pfil_references` — counting, both file
+  forms, rejected lines, the sysctl flips of the file book and of the
+  registry, an operator-set value, a killed run, an unreadable sysctl.
+- `privops_pure_test`, `privops_nv_pure_test`, `privops_wire_pure_test`,
+  `privops_client_pure_test` — `bridge_pfil` in the lease request,
+  including a request that asks for nothing else.
+
+---
+
+## [1.1.84] — 2026-12-03
+
+**The `firewall:` policy is scoped on the host's end of the jail's
+interfaces, not on the jail's address (TODO §3 MED, left open by
+1.1.83). Root in a vnet jail runs ifconfig on its own interface: with
+another address of the subnet a jail on a bridge was past every rule of
+its policy. Run on FreeBSD 14.5 — a jail under `default: block` on a
+`network_pool` took a second pool address and pinged its gateway and
+its neighbour; with the rules on `epair<N>a` it does not.**
+
+#### Changed behaviour — read before upgrading
+
+- **A bridge jail with `firewall:` needs two sysctls on the host**:
+  `net.link.bridge.pfil_member=1` and
+  `net.link.bridge.pfil_local_phys=1` (`sysctl.conf`; both are 0 on
+  FreeBSD 14, and pf then filters every bridge member of the host).
+  That includes `mode: auto` on a `network_pool`, which 1.1.83 started
+  with a warning: without both, pf does not see the jail's packets on
+  the jail's own bridge member, and `crate run` refuses the jail. NAT
+  mode needs nothing.
+- The rules of an anchor read `… in quick on epair<N>a …` instead of
+  `… from <jail ip> …`; anything that parsed them has to follow.
+- `default: block` now covers ALL the jail sends, IPv6 included. Before,
+  the block was written for the addresses crate knew: a bridge jail with
+  `ip6: slaac` had no IPv6 rule at all. Three ICMPv6 neighbour-discovery
+  types stay open, and udp 68 → 67 for a jail addressed by DHCP.
+- A policy that cannot be loaded stops a bridge jail as it stops a
+  NAT-mode one (it used to go on with a yellow line).
+- `firewall:` with a passthrough or netgraph interface under
+  `options/net/extra` is refused by `crate validate`.
+
+#### Fixed
+
+- **The policy could be left behind by changing the jail's address**
+  (`lib/auto_fw_pure.cpp`, `lib/pfctl_ops.cpp`, `lib/run.cpp`).
+  `composeFirewallPolicyRules` wrote `block drop quick from <ip> to
+  any` and `pass quick … from <ip> …`; a packet from any other source
+  address matched none of them. The rules are `block drop in quick on
+  <ifA> …` / `pass in quick on <ifA> …` for the host-side half of each
+  epair: what arrives there is the jail's, whatever it claims to be.
+- **An `extra:` interface was a way around the policy** (`lib/run.cpp`,
+  `lib/spec_pure.cpp`). The rules covered the main interface's address
+  only. The policy is loaded once, after every interface of the jail
+  exists and before anything of the spec runs in it, on all of their
+  host-side halves.
+- **`default: block` and IPv6** — see "Changed behaviour". Under the
+  new block a jail still resolves its neighbours (seen: a NAT jail with
+  `ipv6: true` reaches an allowed port of the host over IPv6, and not
+  sshd's).
+- **A jail on a `network_pool` was filtered on its way out only**
+  (`lib/run.cpp`). What it sent to the bridge's own address and to the
+  other jails on the bridge reached pf, if at all, on the bridge
+  interface, where nothing tells one jail from another but the source
+  address. `pfil_member` alone is not enough for the first: seen on
+  14.5, a `block in on epair0a` stopped a pool jail's ping to its
+  gateway only with `pfil_local_phys` on as well. Both are required
+  (`AutoFwPure::bridgePolicyMissingSysctls`); unreadable counts as off.
+- `PfctlOps::loadContainerPolicy`, the root-only entry point nothing
+  called since 1.1.0, is removed.
+
+#### Checked on FreeBSD 14.5 (the QEMU guest; pf; root and through crated)
+
+Spec for all: `firewall: {default: block, allow_tcp: [80], allow_udp: [53]}`.
+
+- NAT mode: HTTP out passes; ping and tcp 22 to the host are dropped;
+  after `ifconfig epair0b inet <other address>` in the jail the ping is
+  still dropped and the anchor's block rule counts it.
+- `mode: auto` on a pool: refused with the sysctls at 0, and with
+  `pfil_member` alone (the message names what is missing); with both —
+  HTTP passes, the gateway, the host's sshd and a neighbour jail on
+  `crate0` are not reachable. The jail takes another pool address:
+  still nothing. The same anchor reloaded with 1.1.83's two rules
+  (`from 10.66.0.2`): gateway and neighbour answer.
+- A jail bridged to a LAN with an `extra:` interface on a second
+  bridge: both `epair0a` and `epair1a` carry the rules; nothing gets
+  out through the extra one.
+- A DHCP bridge jail: the lease, then the policy with the renewal rule.
+- NAT with `ipv6: true`: the allowed port of the host answers over
+  IPv6, sshd does not; IPv4 as above.
+- Rootless (`mode: auto`): the same through `add_pf_rule`, the anchor
+  flushed at stop.
+
+#### Left open
+
+- crate does not set the two bridge sysctls itself: they change what pf
+  sees on every bridge of the host. TODO §3.
+- Under `default: block` multicast listener reports are dropped with
+  the rest (a switch that snoops MLD may stop forwarding IPv6 multicast
+  to the jail); ARP is not pf's to filter.
+
+#### Tests
+
+- `auto_fw_pure_test: firewall_policy_scoped_to_jail` rewritten for the
+  interface scope (the exact rule text, two interfaces, the DHCP rule,
+  bad ports and interface names, `bridgePolicyMissingSysctls`);
+  `spec_validate_test: firewall_needs_a_mode_the_host_filters` (the
+  extras).
+
+---
+
+## [1.1.83] — 2026-12-02
+
+**The second pass over the network on FreeBSD 14.5: what 1.1.82 left
+open in TODO §3, and what running it found. NAT `ipv6: true` could not
+give a jail an address (the prefix was not hexadecimal) and, once it
+could, took the host's own IPv6 default route away. With ipfw as the
+backend a bridge/auto jail had no way out. The host stayed a router
+after the jails were gone. And a `firewall:` policy on a jail bridged to
+a LAN was loaded and never applied.**
+
+#### Changed behaviour — read before upgrading
+
+- **A `firewall:` section the host cannot enforce is an error.**
+  `mode: passthrough` / `mode: netgraph` with `firewall:` is refused by
+  `crate validate`; a jail bridged to a LAN (static address or DHCP)
+  with `firewall:` does not start while
+  `net.link.bridge.pfil_member` is 0 (the FreeBSD 14 default) — set it
+  to 1 in `sysctl.conf`, or use `mode: auto` with a `network_pool`. Such
+  jails ran before, unfiltered.
+- The NAT-mode IPv6 prefix is `fd00:c7a7:e::/48` (it was
+  `fd00:cra7:e::/48`, which no ifconfig accepts). Beyond the host the
+  address is translated by pf; `/etc/pf.conf` needs the `nat-anchor`
+  and `rdr-anchor` lines of 1.1.82.
+- `net.inet.ip.forwarding` is switched on only for jails the host
+  routes for — NAT mode, and a bridge jail on a `network_pool` — and is
+  put back by the last of them. A host whose jails are bridged to a
+  LAN, passed through or on netgraph is no longer made a router; if you
+  relied on that side effect, set the sysctl yourself.
+- With ipfw as the backend, a bridge/auto jail's outbound rule is in a
+  slot of the 50000 range (`nat 50000 … from <jail> … out xmit`), not at
+  40000+2·jid with a NAT instance 30000+jid of its own.
+- Under rootless an auto-created bridge is removed with its last
+  member.
+
+#### Fixed
+
+- **NAT `ipv6: true` never worked** (`lib/run_pure.cpp`, `lib/run.cpp`).
+  `RunPure::epairIp6` built `fd00:cra7:e::…` — 'r' is not a hex digit —
+  and every address was refused. The epair's teardown was armed after
+  the IPv6 set-up, so each attempt, and each restart-policy retry, left
+  an epair pair. The prefix is `fd00:c7a7:e` (`kNatUlaPrefix`), and the
+  teardown is armed when the pair exists.
+- **A jail with `ipv6: true` cut the host off IPv6** (`lib/fw_lease_*`).
+  It needs `net.inet6.ip6.forwarding=1`, and a FreeBSD host that
+  forwards drops the default router of every router advertisement
+  (`nd6_ra_input`) — seen on 14.5: after the next RA the host's default
+  route had moved off its uplink. `net.inet6.ip6.rfc6204w3` is set with
+  it and restored with it.
+- **The jail's unique-local address reached nothing beyond the host**
+  (`lib/run.cpp`, `lib/auto_fw_pure`). The design was "no NAT, IPv6
+  addresses are global", with an address nobody routes back to. pf
+  translates it: `nat on <ext> inet6 from <jail6> to any -> <host6>` in
+  the jail's anchor (`formatSnat6AnchorLine`), loaded together with the
+  `firewall:` policy. Without pf, or with no global address on the
+  uplink, crate says what the jail has.
+- **IPv6 port forwards did nothing** (`lib/run_net.cpp`). The rule was
+  `ipfw fwd <jail6>,<port> … to me6 <port> in`; fwd changes the next
+  hop, not the destination, and ignores the port for an address that is
+  not local. They are pf `rdr inet6` lines (`formatRdr6AnchorLine`).
+  `outbound` without `lan` now also denies the host's IPv6 LAN.
+- **ipfw as the backend of a bridge/auto jail: no outbound connectivity**
+  (`lib/run_net.cpp`, `lib/run.cpp`; TODO §3 MED). Each jail had a NAT
+  instance of its own with one rule, for what it sends; nothing handed
+  the answers back. The jail is a user of the NAT instance that
+  NAT-mode jails share — it has the inbound rule, counted by users —
+  and adds its outbound rule in a slot (`RunNet::setupBridgeIpfwNat`).
+  Gone with the old path: its `redirect_port` clauses (inbound-* is
+  refused outside NAT mode since 1.1.71) and the `nat … tcp from me to
+  me` hairpin, which sent the host's own loopback TCP through the
+  jail's NAT. On a host with neither pf nor ipfw root loads ipfw the
+  way NAT mode does (1.1.81). `crate doctor` looks for the shared
+  instance.
+- **The host stayed a router** (`lib/run.cpp`, `lib/fw_lease_registry`;
+  TODO §3 MED). Root's `crate run` switched `net.inet.ip.forwarding`
+  on for every `net:` jail and restored it from the outbound teardown
+  of the one jail that had seen it 0: an inbound-only jail, any
+  bridge / passthrough / netgraph jail, and two jails stopped in the
+  "wrong" order all left it at 1. `net.inet6.ip6.forwarding` went back
+  to 0 under any other IPv6 jail still running. Both are counted
+  references now — `FwLeaseFile`, crated's lease model in a flock'ed
+  `/var/run/crate/ctx-forwarding` for the root path, with the leases of
+  jails that are gone dropped on every call.
+- **Rootless: a NAT jail started next to a bridge jail had no NAT**
+  (`lib/fw_lease_pure`, `lib/privops_wire_pure`). The shared NAT rule
+  was made by "the first holder of an IPv4 forwarding reference", and
+  bridge jails held one too. The lease replies carry `nat_users`, the
+  leases with a slot, and the rule follows that.
+- **`firewall:` on a jail bridged to a LAN was never applied**
+  (`lib/run.cpp`). pf sees a bridge's traffic only where the host
+  routes it, unless `net.link.bridge.pfil_member` is on — 0 on FreeBSD
+  14. Seen on 14.5: `Evaluations: 0` on the anchor's rules, and the
+  "blocked" ping answered. See "Changed behaviour". With DHCP the
+  policy was skipped with a warning; it is scoped on the lease's
+  address, which `configureDhcp` reads from dhclient's lease file.
+- **`firewall:` with passthrough or netgraph: no policy, no word**
+  (`lib/spec_pure.cpp`). The traffic never passes the host's pf.
+- **ipfw NAT instances were never deleted** (`lib/run_net.cpp`).
+  `nat 50000 config ip <host>` stayed after the last jail, and so did
+  every inbound instance with its `redirect_port` table.
+- **Under rootless the auto-created bridge stayed for good**
+  (`daemon/privops_handlers.cpp`, `lib/bridge_pure`). crated removes a
+  bridge that carries crate's mark when `bridge_del_member` takes its
+  last member out; no verb removes a bridge by name.
+- **passthrough with `static-mac`: the NIC came back with the jail's
+  MAC** (`lib/run_net.cpp`). The host's MAC is remembered and put back.
+  The reclaim is armed before the MAC and the VLAN are set.
+- **A host on local_unbound gave its NAT jails no DNS** (`lib/run.cpp`,
+  `lib/run_pure.cpp`). `nameserver 127.0.0.1`, copied into the jail, is
+  the jail itself. The jail gets the first IPv4 `forward-addr` of
+  `/var/unbound/forward.conf`; without one crate says so.
+- `FwLeasePure::parse` took jids up to 65535: a lease of a later jail
+  was written and then refused at crated's next start (FreeBSD's limit
+  is 999999).
+
+#### Checked on FreeBSD 14.5 (the QEMU guest of 1.1.82; root and rootless)
+
+- NAT `ipv6: true`: addresses, ping6 to the host's side; without pf the
+  note; with pf ping6 to the gateway beyond the host and a TCP port
+  forward reached from a second jail; `rtsol` with the jail running —
+  the host's default route stays (and goes with `rfc6204w3` at 0); two
+  jails stopped one after the other — the sysctls go back with the
+  last. The same through crated.
+- auto + pool through ipfw: ping, DNS and HTTP out; two jails, the one
+  that made the bridge and the NAT rule stopped first, the other still
+  online; nothing left after the second. Rootless next to a NAT-mode
+  jail, either stopped first.
+- An inbound-only NAT jail: forwarding back to 0, no NAT instance left.
+- `firewall:` on a DHCP bridge jail: refused with `pfil_member=0`
+  (nothing left behind); with 1 — HTTP and DNS pass, ping is dropped.
+  auto + pool: applied, with the note. passthrough: refused by
+  `validate`.
+- passthrough with `static-mac` and `ip6: slaac`: the NIC's MAC back.
+  The IPv6 address and `accept_rtadv` it "came back with" in 1.1.82
+  are the host's own rc.conf (`ifconfig_DEFAULT`), applied by devd when
+  the interface returns: with RA off for that NIC in rc.conf it returns
+  clean. The kernel resets both when an interface changes vnet.
+- A host resolver of 127.0.0.1 with and without a forward.conf.
+
+#### Left open
+
+- The `firewall:` policy is scoped on the jail's source address, and a
+  vnet jail's root can change its address (TODO §3, MED).
+- `ip: dhcp` still waits dhclient's 60 s on a segment without a server;
+  netgraph takes one jail per NIC; port forwards for a jail on a
+  `network_pool`. Root's and crated's forwarding references are two
+  books. All in TODO.
+- Still not run anywhere: `gui/mode: gpu`, the `drm` backend and seatd,
+  real PipeWire / PulseAudio, a spec with `pkg/install`, IPsec /
+  WireGuard, `network_pool6`.
+
+#### Tests
+
+- `run_pure_test` (the prefix is hexadecimal, `needsIp4Forwarding`,
+  `autoFwBackend`, `dhclientLeaseAddress`, `ifconfigEther`,
+  `unboundForwarders`); `auto_fw_pure_test: nat66_anchor_lines`;
+  `fw_lease_pure_test: ipv6_forwarding_keeps_router_advertisements`
+  (FwLeaseFile, `origra6`, `nat_users`, jids past 65535);
+  `bridge_pure_test` (`isUnusedAutoBridge`); `spec_validate_test:
+  firewall_needs_a_mode_the_host_filters`; the lease replies in
+  `privops_wire_pure_test`.
+
+---
+
+## [1.1.82] — 2026-12-02
+
+**The network modes that had never been run — bridge, auto, netgraph,
+passthrough — and the pf backend, on FreeBSD 14.5 (the QEMU guest, two
+spare NICs). Most of them did not start: `ip: dhcp` called dhclient with
+an option FreeBSD's does not have, `ip6: slaac` called rtsol at a path
+where it is not, neither tool was in the crate, netgraph mode asked
+ngctl for a path it refuses, and `mode: auto` could not create its
+default bridge. What did start had gaps: `vlan:` tagged nothing, the
+bridge crate created was destroyed under the other jails on it, and the
+"stable" MAC of `static-mac` changed with the host's load.**
+
+#### Changed behaviour — read before upgrading
+
+- **A crate with `ip: dhcp` or `ip6: slaac` has to be created again**
+  (or list the tools under `base/keep`): `crate create` now keeps
+  `/sbin/dhclient`, `/sbin/dhclient-script`, what that script runs, and
+  `/sbin/rtsol`. A run without a DHCP lease after dhclient's timeout
+  (60 s) is an error.
+- `vlan: <id>` — the jail's addresses are on `<interface>.<id>`
+  (`epair0b.10`), not on the untagged parent, and the interface is no
+  longer called `vlan<id>`. Anything in a spec's scripts that named
+  `vlan<id>` has to follow.
+- `static-mac` — hashed over the container's name and the interface's
+  role. A container that ran alone on its host keeps its MAC; one that
+  shared the host gets the MAC it would have had alone, and an `extra`
+  interface gets a new one, once.
+- A bridge crate created (`auto_create_bridge`, `mode: auto`) is marked
+  `description: crate-auto-bridge` and is removed when its LAST member
+  leaves. With a `network_pool` it carries the pool's first address.
+  Under rootless it is created by crated and stays.
+- `mode: netgraph` is refused for an unprivileged user up front. While
+  a netgraph jail runs, its physical interface is promiscuous with
+  `autosrc` off; both are restored at exit.
+
+#### Fixed
+
+- **`ip: dhcp` never got a lease** (`lib/run_net.cpp`,
+  `lib/spec_pure.cpp`, `lib/create.cpp`). The call was `dhclient -T 10
+  <iface>`; FreeBSD's dhclient has no `-T` ("illegal option -- T").
+  And `/sbin/dhclient` was not in the crate unless its spec kept it.
+  `Spec::NetOptDetails::addressingBaseFiles()` names what the
+  addressing needs — also for `ip:` left out, which is DHCP outside NAT
+  mode — and `crate create` keeps it. dhclient-script hands resolv.conf
+  to resolvconf(8), which a crate's base does not have: crate writes
+  `resolvconf_enable="NO"` into the jail's `/etc/dhclient-enter-hooks`,
+  and the script writes the file itself. dhclient exits 0 with or
+  without a lease, so the address is checked afterwards.
+- **`ip6: slaac` failed with status 127** (`lib/pathnames.h`).
+  `CRATE_PATH_RTSOL` was `/usr/sbin/rtsol`; rtsol(8) is in `/sbin`
+  (`/usr/sbin` has rtsold). It is kept in the crate now, too.
+- **netgraph mode did not start** (`lib/netgraph_ops.cpp`,
+  `lib/run_net.cpp`, `lib/run.cpp`). `NetgraphOps::show` appended ':'
+  to a path that ended in a hook — `ngctl show crate_br_5_0:link2:`,
+  "send msg: Invalid argument" — so the eiface's name was never read;
+  the ngctl fallbacks of connect, msg and shutdown doubled the ':' the
+  same way. Past that:
+  - the interface's name is asked of the eiface (`getifname`); the
+    node's name is `<unnamed>` whenever another node holds it;
+  - the physical interface was left non-promiscuous and rewriting
+    source MACs: the jail got its DHCP lease (broadcast) and no unicast
+    answer after it. `setpromisc 1`, `setautosrc 0`, undone at exit;
+  - the eiface was never shut down (an ng_eiface outlives its bridge):
+    one `ngeth<N>` stayed per run, and one per failed start;
+  - the teardown ran after the jail was removed, while the interface
+    was on its way back from the dying vnet: the kernel was left with
+    an `ether` node named `ngeth<N>` and no interface behind it. It runs
+    before the jail goes now, and when `crate stop` removed the jail
+    first it waits for the interface to arrive on the host.
+- **`mode: auto` on a host without `default_bridge`** (`lib/bridge_pure`,
+  `lib/ifconfig_ops.cpp`, `lib/privops_pure.cpp`). The default bridge is
+  `crate0`, and `ifconfig crate0 create` is "SIOCIFCREATE2: Invalid
+  argument" — only cloner names are created that way. It is `ifconfig
+  bridge create name crate0`; `create_bridge` accepts `crate<N>` next to
+  `bridge<N>`.
+- **`mode: auto` with a `network_pool`: a default route to nowhere**
+  (`lib/run_net.cpp`, `daemon/privops_handlers.cpp`). The jail got
+  10.66.0.2 and the gateway 10.66.0.1, which was on no interface. The
+  bridge crate creates gets it; under rootless `create_bridge` carries
+  `pool_gateway` and the daemon sets the gateway of its OWN
+  `network_pool` — the request names no address. On a bridge crate did
+  not create, the missing gateway is a warning with the command.
+- **The jail that created the bridge destroyed it under the others**
+  (`lib/run.cpp`, `lib/run_net.cpp`). The second jail on `crate0` lost
+  its network when the first one stopped, and its own teardown then
+  threw at `deletem` on a bridge that no longer existed and left its
+  epair pair. The bridge goes with its last member
+  (`destroyAutoBridgeIfUnused`), and `destroyBridgeEpair` destroys the
+  epair whatever `deletem` says.
+- **`vlan:` tagged nothing** (`lib/run.cpp`, `lib/run_net.cpp`).
+  `vlan<id>` was created in the jail and the address went on the epair
+  under it. `createVlanInJail` returns the interface the addresses
+  belong on; it is `<parent>.<id>`, so a main and an extra interface
+  can carry the same id. Seen on the wire: `ethertype 802.1Q, vlan 10`.
+  rc.conf gets `ifconfig_epair0b_10`, not a name with a '.' in it.
+- **`static-mac` was not stable** (`lib/run.cpp`). The hash took the
+  epair's kernel name, and that is `epair2a` instead of `epair0a` when
+  two other epairs exist: the same container came up as
+  58:9c:fc:1b:54:2b alone and 58:9c:fc:bc:a8:4b next to another jail.
+  `RunPure::staticMacKey` — the interface's role.
+- **passthrough: the teardown threw** (`lib/run.cpp`,
+  `lib/run_net.cpp`). The NIC was reclaimed from the jail named
+  `<name>_pid<N>`, which is the kernel's name of a rootless jail only;
+  a root-path jail is named by its jid. By jid now, skipped when the
+  interface is back already, and a failure is a warning.
+- **ipfw as the backend of a bridge/auto jail: `ipfw: unrecognised
+  option ``if vtnet0''`** (`lib/run.cpp`). The NAT config went to
+  ipfw(8) as one argument. With that fixed the instance and the rule are
+  installed — and the jail still reaches nothing, as TODO §3 had as
+  "plausible": answers are not translated back. crate says so at run
+  time and points at pf; see "Left open".
+- **The pf anchor warning was wrong both ways** (`lib/pfctl_ops.cpp`,
+  `lib/auto_fw_pure`). It read `pfctl -s Anchors`, which lists anchors
+  that hold rules: the first jail of a boot was told `anchor "crate"` is
+  missing from a pf.conf that had it, and a pf.conf without
+  `nat-anchor` — no SNAT at all — was never mentioned. The main ruleset
+  is read (`pfctl -sr`, `-sn`) and the missing lines are named, also
+  before the SNAT of a bridge/auto jail is loaded.
+- An unprivileged `crate run` with `vlan:` was told to `kldload if_vlan`
+  on GENERIC, where vlan is compiled in: `ensureKernelModuleIsLoaded`
+  asks modfind(2) as well as kldfind(2).
+- Noise: the pf/ipfw detection printed kldstat's table and "kldstat:
+  can't find file ipfw" into every bridge/auto run (the kernel is asked
+  now: `PfctlOps::present`, `IpfwOps::present`); `crate clean` on a host
+  without ipfw or pf printed "ipfw: retrieving config failed" and told
+  root to "run as root".
+
+#### Checked on FreeBSD 14.5 (the QEMU guest; pf, if_bridge, netgraph; slirp DHCP and RA on two spare NICs)
+
+- bridge: static address and SLAAC with a static MAC; DHCP and SLAAC —
+  lease, default route, resolv.conf, HTTP out, ping6; `vlan: 10` on the
+  main and on an extra interface at once; an auto-created bridge next
+  to an operator's one. The same as an unprivileged user through
+  crated.
+- auto: `crate0` created, marked, with the pool's gateway; two jails,
+  the creator stopped first, the second still online; the bridge gone
+  with the last one. pf: `nat on vtnet0 from 10.66.0.2` and the
+  `firewall:` rules in one anchor, HTTP out through it, the anchor
+  flushed at stop. Rootless: bridge, lease, anchor and gateway through
+  crated.
+- `firewall:` policy by traffic, in auto and in NAT mode: an allowed
+  port passes, `block-ip` and the default drop the rest (ping, DNS, tcp
+  22), counted on the anchor's rules. NAT mode on a host with pf and no
+  ipfw: ipfw comes in with default-accept (1.1.81) and the SSH session
+  stays.
+- netgraph: DHCP, SLAAC, static MAC, HTTP out; five start/stop cycles,
+  the NIC's flags back each time. passthrough: static address, SLAAC,
+  HTTP out; the NIC back on the host, no exception.
+- Refusals: netgraph and passthrough for an unprivileged user (the
+  first by crate, the second by crated's interface gate).
+
+#### Left open
+
+- ipfw as the backend of bridge/auto jails gives no outbound
+  connectivity (TODO §3): use pf.
+- netgraph takes one jail per physical interface; a passthrough NIC
+  comes back with the IPv6 state the jail gave it; under rootless the
+  auto-created bridge is never removed. All in TODO.
+- Still not run anywhere: `gui/mode: gpu`, the `drm` backend and seatd,
+  real PipeWire / PulseAudio, a spec with `pkg/install`.
+
+#### Tests
+
+- `spec_netopt_test: addressing_base_files`; `run_pure_test:
+  net_mode_names` (netgraph paths and replies, VLAN and rc.conf names,
+  the static-MAC key, the lease check); `bridge_pure_test: auto_bridge`;
+  `auto_fw_pure_test: missing_crate_anchor_lines`; `create_bridge` with
+  `crate<N>` and `pool_gateway` in the privops pure, nv, wire and
+  client tests.
+
+---
+
+## [1.1.81] — 2026-12-02
+
+**The rest of the run on FreeBSD 14.5 (the QEMU guest of 1.1.80):
+network, shares, the socket proxy, warm templates, nested X and Wayland
+— as root and rootless. One thing in it could cost an operator the
+machine: the first `crate run` of a crate with `options: [net]` on a
+host without ipfw loaded it with its deny-all default and cut the host
+off the network. `socket_proxy/share` had never worked, and `crate
+audit` could not see a single mount of the jail it looked into.**
+
+#### Changed behaviour — read before upgrading
+
+- **crate no longer takes the host off the network to give a jail
+  NAT.** When ipfw is not on the host yet (no module, not in the
+  kernel) and `net.inet.ip.fw.default_to_accept` is not set in the
+  kernel environment, crate sets it to 1 before it loads `ipfw_nat`,
+  and says so: the host's traffic stays as it was. A host that has ipfw
+  already — whatever its rules — is not touched, and neither is one
+  whose loader.conf sets the tunable. If you relied on crate's first
+  run to turn a deny-all firewall on, configure one (rc.conf
+  `firewall_enable` / `firewall_type`).
+- `crate audit` lists the jail's mounts — shares, tmpfs, socket
+  directories — and counts its processes; a shared host socket is a
+  WARN where it was "jail-local". Expect a longer report and, for a
+  jail with host sockets, exit status 1.
+
+#### Fixed
+
+- **`options: [net]` on a host without ipfw cut it off the network**
+  (`lib/util.cpp`, `lib/run.cpp`). The NAT mode loads `ipfw_nat`, which
+  pulls ipfw in; ipfw starts with `65535 deny ip from any to any`. On
+  such a host the run then died of its own missing traffic — and so did
+  every SSH session. Under rootless the message told the operator to
+  run the same bare `kldload ipfw_nat` as root. See above for what
+  happens now (`Util::ensureIpfwNatIsLoaded`, `ipfwNatLoadAdvice`).
+- **`socket_proxy/share` never started a jail** (`lib/run.cpp`,
+  `lib/run_gui.cpp`, `lib/run_services.cpp`): "nmount of
+  '/var/run/x.sock' on '…/var/run/x.sock' failed: Invalid argument" —
+  the socket was mounted over an empty file, which nullfs refuses, the
+  fault 1.1.80 found behind the Wayland socket. It goes in the same
+  way now: a private directory beside the socket on the host with a
+  hard link to it, mounted read-only at `<dir>/.crate-sock-<name>` in
+  the jail, and a symlink at the socket's path
+  (`RunGui::bindHostSocketAtSamePath`, which the seatd bind of the
+  `drm` backend uses too).
+- **`socket_proxy/proxy` on a tree that had run before** — a warm
+  template taken from a running jail — stopped with `"x.sock" exists`
+  and the jail ran without its proxy. socat gets `unlink-early`.
+- **`crate audit` saw no mounts and no processes**
+  (`lib/jail_audit.cpp`, `lib/jail_audit_pure.cpp`). A crate jail has
+  `enforce_statfs=2`: mount(8) inside shows `/` alone, so no share, no
+  tmpfs and no X11 or socket directory was in the report, the 1.1.74 /
+  1.1.78 lines about the X11 socket never appeared, and a host socket
+  counted as the jail's own. The mounts under the jail's root are
+  taken from the host's table now (`hostMountsForJail`; no mount(8)
+  needed in the jail). The process list was asked for with
+  `ps -axo user=,pid=,ucomm=`, which FreeBSD reads as one column with
+  a long header: "0 processes", always. And `mount -p`'s stderr
+  ("fstab: /etc/fstab:0: No such file or directory") was parsed as two
+  mounts.
+
+#### Checked on FreeBSD 14.5 (the QEMU guest; ipfw NAT, sway 1.12, Xephyr 21.1)
+
+- Network, as root and rootless through crated: epair, `ipfw nat`, the
+  default route, ping, HTTP and DNS from inside; the rules and the
+  epair gone after `crate stop`.
+- `dirs/share` (a trailing slash; `$HOME`), `files/share`, `tmpfs`,
+  `socket_proxy` share and proxy; `crate logs` refuses a linked
+  `/var/log/messages`.
+- Warm templates (1.1.75–1.1.77): a hand-made template is refused
+  until `crate template trust`; `run --warm-base` starts in seconds
+  from a clone; `template warm` of a running jail takes its spec from
+  the template it runs from; a rewritten `+CRATE.SPEC` in the template
+  is not used; a template whose `/etc` is a link to the host's is
+  refused ("'etc' is a symbolic link") with the host's rc.conf
+  untouched, and so are a linked share file and a linked proxy
+  directory.
+- GUI: `nested` (Xephyr with its cookie, its own socket alone in the
+  jail); `gui.mode: wayland` rootless against the user's own sway — the
+  mount passes crated's path gate, a client in the jail connects;
+  `wayland_security_context: off` with its warning and the audit's
+  "host Wayland compositor socket".
+- Rootless refuses `cow/backend: unionfs` up front.
+- Still not run anywhere: `gui/mode: gpu`, the `drm` backend and seatd
+  (no GPU in a guest), real PipeWire / PulseAudio, the bridge,
+  passthrough and netgraph network modes, the pf backend, a spec with
+  `pkg/install` (the guest's HTTPS is intercepted).
+
+#### Tests
+
+- `jail_audit_pure_test: report_host_mounts` (and the probe's ps and
+  mount lines); `util_test: ipfw_nat_load_advice`;
+  `run_gui_pure_test`: the shared-socket directory names.
+
+---
+
+## [1.1.80] — 2026-12-01
+
+**The first run of crate on a real FreeBSD kernel since the functional
+tests stopped gating — 14.5-RELEASE in a QEMU guest
+(docs/on-hardware-validation.md §0a) — and what it found: `crate
+create` did not work on 14.5 at all; a rootless `crate run` had never
+got past creating its jail, on any FreeBSD; a `gui:` under rootless
+died on the registry; and no Wayland, PipeWire, PulseAudio or seatd
+socket ever reached a jail. All of that is fixed and was run there, as
+root and as an unprivileged user. 1.1.79's IPv6 fix and most of 1.1.78
+were confirmed on the way.**
+
+#### Changed behaviour — read before upgrading
+
+- **`gui: auto` on a Wayland host and `gui.mode: wayland` now do what
+  they say.** Since 1.1.46 they bound nothing (below); the jail gets the
+  restricted Wayland socket of 1.1.78 again — and the host's PipeWire
+  and PulseAudio sockets, which are one shared bus (TODO §7).
+  `gui.mode: wayland` with no socket at `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`
+  is an error now, not a jail without a display.
+- **`XDG_RUNTIME_DIR` must be mode 0700** for any of those sockets to be
+  handed over (it is, wherever a login manager made it).
+- **The GUI registry is per user.** root's stays
+  `/var/run/crate/ctx-gui-registry`; a user's is
+  `/var/run/crate/<uid>/ctx-gui-registry`, and `crate gui list` shows
+  the caller's sessions.
+- **`crate audit` says WARN `not-checked`** for what it could not look
+  at, where it said PASS — its exit status is 1 for such a jail.
+- **`crated` refuses arguments it does not know** and has `-V` /
+  `--version`.
+
+#### Fixed
+
+- **`crate create` failed on FreeBSD 14.5** (`lib/create.cpp`):
+  "remove directory: cannot stat '…/usr/share/pc-sysinstall'". The list
+  of base directories a crate does not need named one that base.txz no
+  longer has, and the removal helpers fail on a missing path. Every
+  entry is now removed only if it is there.
+- **No jail lookup by jid or name ever worked**
+  (`lib/jail_query.cpp`). The parameter list of the query held its key
+  twice — `{"name", "jid", "name", …}` — the second time without a
+  value, and libjail takes the last one as the key: `jailparam_get()`
+  answered "no jail specified" every time. Everything fell back to
+  parsing `jls -N`, whose first column is the jail's NAME: fine for
+  root's jails, which have none, and useless for a rootless one. So a
+  rootless `crate run` stopped right after `create_jail` ("returned ok
+  but … found no jail"), crated recorded no owner for the jail and
+  answered 403 to every verb that followed, and the jail was left
+  behind. The key is in the list once; the fallback reads
+  `jls -n jid name path host.hostname ip4.addr` (`RunPure::jlsField`).
+- **A non-root operator's run failed on `/usr/bin/id`**
+  (`lib/run_jail.cpp`). After `pw useradd` the mirrored account was
+  checked with id(1), which `crate create` does not keep in a crate
+  (pw(8) it does): status 127. The check uses `pw usershow`.
+- **GUI under rootless** (`lib/gui_registry.cpp`,
+  `lib/runtime_paths_pure.cpp`): "gui registry: failed to open file
+  /var/run/crate/ctx-gui-registry: Permission denied" — the file is
+  root's, in a directory users cannot write. Per user now; and since
+  display numbers are host-wide while the registries no longer are, a
+  number whose `/tmp/.X11-unix/X<N>` or `/tmp/.X<N>-lock` exists is
+  skipped.
+- **No host socket was ever bound into a jail's XDG_RUNTIME_DIR**
+  (`lib/run_gui.cpp`, `lib/util_pure.cpp`). Two faults, one behind the
+  other. `Util::Fs::fileExists()` has meant "a regular file" since
+  1.1.46, and the checks for the Wayland, PipeWire, PulseAudio and seatd
+  sockets used it — none was found, silently unless progress logging
+  was on. And behind that, the mount itself: nullfs mounts a directory
+  or a regular file, and refuses a socket ("must be either a file or
+  directory"). New `Util::Fs::socketExists()`; and the sockets get into
+  the jail the way the X11 socket has since 1.1.74 — a private host
+  directory holding the socket (the security context's own directory)
+  or a hard link to it (the raw compositor socket; the sound sockets),
+  mounted read-only at a dot-named directory of `/tmp/wayland`, with a
+  symlink at the socket's usual name. `WAYLAND_DISPLAY` and
+  `XDG_RUNTIME_DIR` in the jail are what they were. The same for the
+  seatd socket of the `drm` backend (not run: it needs a GPU). So the
+  1.1.77 warning and the 1.1.78 security context guarded a path that
+  bound nothing — and the raw compositor socket was not exposed either,
+  between 1.1.46 and now.
+- **`crate stop` never sent SIGTERM** to a jail without `/bin/kill`
+  (`lib/lifecycle.cpp`, `lib/jail_query.cpp`,
+  `daemon/privops_handlers.cpp`) — which is most crates: it ran
+  `jexec <jid> /bin/kill -TERM -1`, printed "execvp: /bin/kill: No such
+  file or directory", waited out its timeout and killed the jail; under
+  rootless crated's `signal_jail` answered 500 for the same reason.
+  `JailExec::signalAll` signals from a child attached to the jail
+  (`kill(-1, sig)`); nothing of the jail is executed. A stop takes a
+  second or two.
+- **A foreground `crate run` whose jail was stopped from elsewhere**
+  ended with "EXCEPTION while another error is in progress: jail:
+  failed to remove jail: Invalid argument" (`lib/run_jail.cpp`). A jail
+  that is already gone counts as removed.
+- **noVNC's page was not served on FreeBSD** (`lib/run_gui.cpp`): the
+  www/novnc package installs `/usr/local/libexec/novnc`, the code
+  looked in two `share/` directories, websockify ran without `--web`
+  and answered `vnc.html` with 405. The first directory that holds
+  `vnc.html` is used, and a missing one is said.
+- **`crate gui url NAME`** (and `focus`, `screenshot`, …) found no
+  session by container name (`lib/gui_registry.cpp`): the registry
+  holds the jail name `NAME_pid<N>`, the lookup still expected the
+  older `jail-NAME-<hex>`.
+- **`crate audit` passed what it had not looked at**
+  (`lib/jail_audit_pure.cpp`). Its probe runs mount(8), sockstat(1),
+  netstat(1), ps(1) … inside the jail, and a crate's base rarely has
+  them: "sh: mount: not found" was read as a mount table with nothing
+  writable in it, no sockstat as no listener. The probe now reports
+  which tools the jail lacks and each such section is a WARN; it no
+  longer needs awk(1); sound sockets are told from the Wayland one.
+- **`crated --version` started a second daemon** (`daemon/main.cpp`) —
+  the flag did not exist and unknown arguments were skipped — which
+  took the listening sockets over from the running one and removed
+  them when it stopped. The validation runbook told operators to type
+  exactly that.
+- `crate validate`: a spec with `gui/mode: headless` was told to "set
+  gui/mode=headless" (the `x11` option's warning ignored `gui/mode`).
+  The websockify hint named `py311-websockify`; the package follows the
+  default Python (`py312-` now).
+
+#### Checked on FreeBSD 14.5 (QEMU guest; x11vnc 0.9.17, libvncserver 0.9.15, sway 1.12)
+
+- 1.1.79: release 1.1.78 has x11vnc on `tcp6 *:5900` and `*:<port>` and
+  answers "RFB 003.008" on the guest's global IPv6 address; 1.1.79 has
+  it on `127.0.0.1:<port>` alone; `gui/vnc_bind6: "::1"` adds
+  `[::1]:<port>` for x11vnc and a second websockify, nothing on the
+  global address; the three spec refusals.
+- 1.1.78: Xvfb with `-auth` — no cookie: "Authorization required", with
+  it: fine; the cookie in the jail 0600, the jail's `/tmp/.X11-unix`
+  with one socket; hooks see `DISPLAY` and `XAUTHORITY`; the `x11`
+  shared mode shows the jail the one socket `DISPLAY` names, read-only;
+  the security context against sway: 35 of 55 globals on the restricted
+  socket (withheld: virtual keyboard and pointer, screencopy and image
+  capture, data-control, foreign-toplevel, layer-shell, session-lock,
+  input-method, output management, the manager itself, …), clients in
+  the jail connect through the symlink, `kill -9` of the run makes the
+  compositor refuse the socket.
+- 1.1.75: hooks from `run:after-create-jail` on run in the jail (its
+  interfaces, uid 0); `run:begin` in a throw-away jail; rootless
+  refuses a spec with `run:begin`.
+- Rootless, through crated's privops socket: `crate run` of a headless
+  GUI crate, `crate gui list`, `crate stop`.
+- Not run there: the `drm` backend and seatd, `gui/mode: gpu` and
+  `nested`, real PipeWire / PulseAudio (stand-in sockets), warm
+  templates, §4r and §4s, the network modes, a spec with `pkg/install`.
+
+#### Tests
+
+- `run_pure_test: jls_field`; `runtime_paths_pure_test:
+  gui_registry_file`; `util_test`: `socketExists` next to the
+  `fileExists` case that pinned the socket rejection;
+  `run_gui_pure_test`: `host_socket_dirs`, `novnc_web_dirs`;
+  `jail_audit_pure_test: report_missing_tools`; `privops_pure_test`:
+  `signalNumber`; `validate_pure_test`: the `x11` warning under
+  `gui/mode`.
+
+#### Left open (TODO)
+
+- CI runs no `crate create` / `crate run` on any FreeBSD: every item
+  above passed it.
+- Root's jails have no kernel name (`crate list` and `crate stop` show
+  the jid); `crate audit` still needs the jail's own tools; `crate gui
+  url` prints `localhost` whatever `gui/vnc_bind` is; `kill -9` of a
+  run leaves its jail and its socket directories; rootless Wayland
+  (crated's path gate for a source under XDG_RUNTIME_DIR) was not tried.
+
+---
+
 ## [1.1.79] — 2026-11-24
 
 **A VNC server crate starts no longer listens on IPv6 behind the

@@ -630,6 +630,64 @@ ATF_TEST_CASE_BODY(firewall_port_zero_throws)
 	ATF_REQUIRE_THROW(Exception, s.validate());
 }
 
+// 1.1.83: the policy is pf on this host; a passed-through NIC and a
+// netgraph eiface carry the jail's traffic past it
+ATF_TEST_CASE_WITHOUT_HEAD(firewall_needs_a_mode_the_host_filters);
+ATF_TEST_CASE_BODY(firewall_needs_a_mode_the_host_filters)
+{
+	for (auto mode : {Spec::NetOptDetails::Mode::Passthrough, Spec::NetOptDetails::Mode::Netgraph}) {
+		auto s = mkValid();
+		auto net = Spec::NetOptDetails::createDefault();
+		net->mode = mode;
+		net->passthroughIface = "vtnet1";
+		net->netgraphIface = "vtnet1";
+		s.options["net"] = net;
+		s.validate();                                   // fine without a policy
+		s.firewallPolicy = std::make_unique<Spec::FirewallPolicy>();
+		s.firewallPolicy->allowTcp.push_back(443);
+		try {
+			s.validate();
+			ATF_FAIL("firewall: with passthrough/netgraph was accepted");
+		} catch (const Exception &e) {
+			ATF_REQUIRE(std::string(e.what()).find("firewall: is not available") != std::string::npos);
+		}
+	}
+	// NAT (the default) and bridge keep their policy
+	auto s = mkValid();
+	s.options["net"] = Spec::NetOptDetails::createDefault();
+	s.firewallPolicy = std::make_unique<Spec::FirewallPolicy>();
+	s.firewallPolicy->allowTcp.push_back(443);
+	s.validate();
+	auto b = mkValid();
+	auto net = Spec::NetOptDetails::createDefault();
+	net->mode = Spec::NetOptDetails::Mode::Bridge;
+	net->bridgeIface = "bridge0";
+	b.options["net"] = net;
+	b.firewallPolicy = std::make_unique<Spec::FirewallPolicy>();
+	b.firewallPolicy->allowTcp.push_back(443);
+	b.validate();
+	// 1.1.84: nor may an `extra:` interface lead around the policy
+	Spec::NetOptDetails::ExtraInterface exBridge;
+	exBridge.mode = Spec::NetOptDetails::Mode::Bridge;
+	exBridge.bridgeIface = "bridge1";
+	net->extraInterfaces.push_back(exBridge);
+	b.validate();                                       // a bridge extra is filtered like the main one
+	for (auto mode : {Spec::NetOptDetails::Mode::Passthrough, Spec::NetOptDetails::Mode::Netgraph}) {
+		Spec::NetOptDetails::ExtraInterface ex;
+		ex.mode = mode;
+		ex.passthroughIface = "vtnet2";
+		ex.netgraphIface = "vtnet2";
+		net->extraInterfaces.push_back(ex);
+		try {
+			b.validate();
+			ATF_FAIL("firewall: with a passthrough/netgraph extra was accepted");
+		} catch (const Exception &e) {
+			ATF_REQUIRE(std::string(e.what()).find("options/net/extra") != std::string::npos);
+		}
+		net->extraInterfaces.pop_back();
+	}
+}
+
 ATF_TEST_CASE_WITHOUT_HEAD(firewall_port_too_large_throws);
 ATF_TEST_CASE_BODY(firewall_port_too_large_throws)
 {
@@ -840,6 +898,7 @@ ATF_INIT_TEST_CASES(tcs)
 	// firewall
 	ATF_ADD_TEST_CASE(tcs, firewall_port_zero_throws);
 	ATF_ADD_TEST_CASE(tcs, firewall_port_too_large_throws);
+	ATF_ADD_TEST_CASE(tcs, firewall_needs_a_mode_the_host_filters);
 	ATF_ADD_TEST_CASE(tcs, firewall_valid_ports_ok);
 
 	// terminal devfs

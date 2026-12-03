@@ -15,6 +15,9 @@
 #include "err.h"
 #include <rang.hpp>
 #include "locs.h"
+#include "run_pure.h"   // 1.1.80: containerNameOf
+#include "runtime_paths_pure.h"   // 1.1.80: guiRegistryFile
+#include <sys/stat.h>
 
 #define ERR(msg...) ERR2("gui registry", msg)
 
@@ -57,8 +60,16 @@ unsigned GuiRegistry::allocateDisplay(pid_t ownerPid) {
   std::set<unsigned> usedDisplays;
   for (auto &kv : entries)
     usedDisplays.insert(kv.second.displayNum);
+  // 1.1.80: and not one an X server already has — the registries are
+  // per user now, and a display of another user (or of an X server
+  // crate did not start) is not in this one
+  auto taken = [](unsigned n) {
+    struct stat st;
+    return ::lstat(("/tmp/.X11-unix/X" + std::to_string(n)).c_str(), &st) == 0 ||
+           ::lstat(("/tmp/.X" + std::to_string(n) + "-lock").c_str(), &st) == 0;
+  };
   unsigned disp = 10;
-  while (usedDisplays.count(disp))
+  while (usedDisplays.count(disp) || taken(disp))
     disp++;
   return disp;
 }
@@ -94,6 +105,13 @@ const GuiEntry* GuiRegistry::findByTarget(const std::string &target) const {
   for (auto &kv : entries)
     if (kv.second.jailName == target)
       return &kv.second;
+  // 1.1.80: the container name. The registry holds the jail's name,
+  // "<name>_pid<N>" since 1.1.70, so `crate gui url firefox` — what the
+  // README shows — matched nothing: the pass below still looked for the
+  // older "jail-<name>-<hex>".
+  for (auto &kv : entries)
+    if (RunPure::containerNameOf(kv.second.jailName) == target)
+      return &kv.second;
   for (auto &kv : entries)
     if (kv.second.jailName.find("jail-" + target) == 0)
       return &kv.second;
@@ -111,7 +129,9 @@ const GuiEntry* GuiRegistry::findByTarget(const std::string &target) const {
 }
 
 std::string GuiRegistry::file() {
-  return Locations::ctxGuiRegistryFilePath;
+  // 1.1.80: per user (RuntimePathsPure::guiRegistryFile); root's is
+  // still Locations::ctxGuiRegistryFilePath
+  return RuntimePathsPure::guiRegistryFile((uint32_t)::geteuid());
 }
 
 void GuiRegistry::readIntoMemory() {

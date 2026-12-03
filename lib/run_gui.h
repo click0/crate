@@ -30,6 +30,19 @@ RunAtEnd setupX11(const Spec &spec, const std::string &jailPath,
 // runs as — when crate may chown ((uid_t)-1: leave it to the jail's
 // root); 0644 when it may not (rootless with a run/user that is not the
 // operator). The display is the jail's own either way.
+// 1.1.81: a host Unix socket reachable in the jail at the same path.
+// nullfs mounts a directory or a regular file, not a socket, so the
+// socket cannot be mounted over a file in the jail (EINVAL — what
+// socket_proxy/share and the seatd bind did). A private directory is
+// made beside the socket on the host, holding a hard link to it; it is
+// mounted read-only at <dir>/.crate-sock-<name> in the jail and a
+// symlink at the socket's path points into it. The returned action
+// removes the host directory; the mount is the caller's (its `mounts`).
+// Throws when the path is not a socket or the link cannot be made.
+RunAtEnd bindHostSocketAtSamePath(const std::string &jailPath,
+                                  std::list<std::unique_ptr<Mount>> &mounts,
+                                  const std::string &sockPath);
+
 std::string installOwnXCookie(const std::string &jailPath, const std::string &hostCookieFile,
                               uid_t uid, gid_t gid);
 

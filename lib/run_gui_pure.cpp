@@ -281,6 +281,10 @@ std::string websockifyTargetArg(const std::string &bind, unsigned vncPort) {
   return bracketed(host) + ":" + std::to_string(vncPort);
 }
 
+std::vector<std::string> novncWebDirCandidates() {
+  return {"/usr/local/libexec/novnc", "/usr/local/share/novnc", "/usr/local/share/noVNC"};
+}
+
 bool parseWaylandContextMode(const std::string &s, WaylandContextMode &out) {
   if (s.empty() || s == "auto") { out = WaylandContextMode::Auto; return true; }
   if (s == "require") { out = WaylandContextMode::Require; return true; }
@@ -303,6 +307,39 @@ bool isWaylandContextDir(const std::string &hostPath) {
   const auto p = hostPath.find(mark);
   // "<dir>/crate-wl-<8 chars>" itself or something inside it
   return p != std::string::npos && hostPath.size() >= p + mark.size() + 8;
+}
+
+std::string waylandRawDirTemplate(const std::string &xdgRuntimeDir) {
+  return xdgRuntimeDir + "/crate-wlraw-XXXXXXXX";
+}
+
+std::string audioSocketDirTemplate(const std::string &xdgRuntimeDir) {
+  return xdgRuntimeDir + "/crate-au-XXXXXXXX";
+}
+
+std::string hostSocketDirTemplate(const std::string &sockPath) {
+  return sockPath.substr(0, sockPath.rfind('/')) + "/.crate-sock-XXXXXXXX";
+}
+
+std::string jailSocketMountName(const std::string &sockPath) {
+  return ".crate-sock-" + sockPath.substr(sockPath.rfind('/') + 1);
+}
+
+const char *const kJailWaylandMount = ".crate-wl";
+const char *const kJailAudioMount = ".crate-audio";
+
+std::string flatSocketLeaf(const std::string &rel) {
+  std::string leaf = rel;
+  for (auto &c : leaf)
+    if (c == '/') c = '-';
+  return leaf;
+}
+
+std::string jailSocketLinkTarget(const std::string &mountName, const std::string &rel) {
+  std::string up;
+  for (char c : rel)
+    if (c == '/') up += "../";
+  return up + mountName + "/" + flatSocketLeaf(rel);
 }
 
 std::string waylandContextKeyError(const std::string &guiMode, const std::string &value) {

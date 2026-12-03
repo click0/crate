@@ -451,6 +451,7 @@ std::string parseDeleteIpfwNat(const std::string &body,
 std::string parseCreateBridge(const std::string &body,
                               PrivOpsPure::CreateBridgeReq &out) {
   if (auto e = requireStringField(body, "name", out.name); !e.empty()) return e;
+  extractBoolField(body, "pool_gateway", out.poolGateway);   // 1.1.82
   return "";
 }
 
@@ -462,6 +463,7 @@ std::string parseAcquireFwLease(const std::string &body,
   extractBoolField(body, "slot", out.slot);
   extractBoolField(body, "fwd4", out.fwd4);
   extractBoolField(body, "fwd6", out.fwd6);
+  extractBoolField(body, "bridge_pfil", out.bridgePfil);   // 1.1.85
   return "";
 }
 
@@ -993,18 +995,22 @@ std::string formatCreateBridgeSuccess(const std::string &name) {
 }
 
 std::string formatAcquireFwLeaseSuccess(unsigned jid, int slot,
-                                        unsigned fwd4Users, unsigned fwd6Users) {
+                                        unsigned fwd4Users, unsigned fwd6Users,
+                                        unsigned natUsers) {
   std::ostringstream o;
   o << "{\"jid\":" << jid << ",\"slot\":" << slot
-    << ",\"fwd4_users\":" << fwd4Users << ",\"fwd6_users\":" << fwd6Users << "}";
+    << ",\"fwd4_users\":" << fwd4Users << ",\"fwd6_users\":" << fwd6Users
+    << ",\"nat_users\":" << natUsers << "}";
   return o.str();
 }
 
 std::string formatReleaseFwLeaseSuccess(unsigned jid, bool released,
-                                        unsigned fwd4Users, unsigned fwd6Users) {
+                                        unsigned fwd4Users, unsigned fwd6Users,
+                                        unsigned natUsers) {
   std::ostringstream o;
   o << "{\"jid\":" << jid << ",\"released\":" << (released ? "true" : "false")
-    << ",\"fwd4_users\":" << fwd4Users << ",\"fwd6_users\":" << fwd6Users << "}";
+    << ",\"fwd4_users\":" << fwd4Users << ",\"fwd6_users\":" << fwd6Users
+    << ",\"nat_users\":" << natUsers << "}";
   return o.str();
 }
 

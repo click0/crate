@@ -57,8 +57,8 @@ void ipfwExec(const std::vector<std::string> &args, const std::string &what);
 // ipv6Addr / ipv6Iface: jail-side IPv6 address and outbound interface
 // (pass empty strings to skip IPv6 rules).
 // sharedMode (1.1.57): 0 = legacy root mode — the shared outbound NAT
-// instance + rule and net.inet.ip.forwarding are refcounted through
-// Ctx::FwUsers in /var/run/crate; 1 = rootless, this caller is the FIRST
+// instance + rule are refcounted through Ctx::FwUsers in /var/run/crate
+// (net.inet.ip.forwarding: acquireForwardingRoot, 1.1.83); 1 = rootless, this caller is the FIRST
 // user (crated said so through acquire_fw_lease) and creates the shared
 // NAT instance + rule; 2 = rootless, not the first — skip them. In modes
 // 1/2 the teardown never touches FwUsers or the sysctl: the daemon
@@ -67,10 +67,38 @@ void ipfwExec(const std::vector<std::string> &args, const std::string &what);
 RunAtEnd setupFirewallRules(const Spec &spec, const EpairInfo &epair,
                             const GatewayInfo &gw, unsigned fwSlot,
                             const std::string &nameserverIp,
-                            int origIpForwarding, bool logProgress,
                             const std::string &ipv6Addr = {},
                             const std::string &ipv6Iface = {},
-                            int sharedMode = 0);
+                            int sharedMode = 0,
+                            const std::string &hostLan6 = {});   // 1.1.83: <host6>/<prefix>, for `outbound` without lan
+
+// 1.1.83: number of the NAT instance the jails of a host share (and of
+// its inbound rule): CRATE_IPFW_RULE_BASE_OUT, 50000 by default.
+unsigned sharedNatNumber();
+
+// 1.1.83: `ipfw nat <N> delete`, through delete_ipfw_nat when
+// unprivileged. Never throws.
+void deleteIpfwNatPrivopsOrLocal(unsigned natId);
+
+// 1.1.83: outbound NAT, through ipfw, of a bridge jail that took its
+// address from network_pool: the shared instance of NAT mode (it has the
+// inbound rule that translates the answers back, counted by users) and
+// one `nat … from <jailIp> … out xmit` rule in the jail's slot. The
+// per-jail instance this replaces had an outbound rule only — the jail
+// reached nothing. fwSlot / sharedMode as for setupFirewallRules.
+RunAtEnd setupBridgeIpfwNat(const std::string &jailIp, const GatewayInfo &gw,
+                            unsigned fwSlot, int sharedMode);
+
+// 1.1.83: the root path's counted references on net.inet.ip.forwarding /
+// net.inet6.ip6.forwarding (FwLeaseFile, /var/run/crate/ctx-forwarding),
+// keyed by jid; leases of jails that are gone are dropped on every call.
+// acquire returns the users after the call (ipv4, ipv6); release never
+// throws.
+// 1.1.85: wantPfil — also a reference on net.link.bridge.pfil_member /
+// pfil_local_phys (crate.yml firewall_bridge_pfil).
+std::pair<unsigned, unsigned> acquireForwardingRoot(int jid, bool want4, bool want6,
+                                                    bool wantPfil = false);
+void releaseForwardingRoot(int jid);
 
 // 1.1.57: remove the shared outbound NAT rule (the last rootless NAT user
 // does this after release_fw_lease says fwd4_users == 0).
@@ -82,12 +110,18 @@ void setInet6AddrPrivopsOrLocal(const std::string &iface, const std::string &add
 
 struct PassthroughInfo {
   std::string iface;  // e.g. "vtnet1" — MUST reclaim before jail destruction
+  // 1.1.83: the MAC the host had on it, to put back after static-mac
+  std::string hostMac;             // "" when it could not be read
 };
+
+// 1.1.83: called by reclaimPassthroughInterface. Never throws.
+void restorePassthroughHostState(const PassthroughInfo &info);
 
 struct NetgraphInfo {
   std::string ngIface;    // eiface name inside jail, e.g. "ngeth0"
   std::string physIface;  // physical interface, e.g. "em0"
   std::string bridgeNode; // ng_bridge node name for cleanup
+  int jid = -1;           // 1.1.82: the jail the eiface was moved into
 };
 
 // Bridge mode: create epair, add to existing bridge, move b-side into jail
@@ -97,6 +131,18 @@ BridgeInfo createBridgeEpair(int jid, const std::string &jidStr,
 
 // Bridge mode: remove epair from bridge and destroy it
 void destroyBridgeEpair(const BridgeInfo &info);
+
+// 1.1.82: remove a bridge crate created (BridgePure::isAutoCreated) once
+// nothing but ownMember ("" for none) is on it. The jail that created
+// the bridge used to destroy it at its own exit, under every other jail
+// on it.
+void destroyAutoBridgeIfUnused(const std::string &bridgeIface, const std::string &ownMember);
+// 1.1.82: the pool's gateway address on a bridge crate created — without
+// it the jails of `mode: auto` have a default route to nowhere. On a
+// bridge crate did not create, and under rootless, only says what is
+// missing.
+void ensureAutoBridgeGateway(const std::string &bridgeIface, const std::string &gateway,
+                             unsigned prefixLen);
 
 // Passthrough mode: pass a physical interface directly into jail
 PassthroughInfo passthroughInterface(int jid, const std::string &jidStr,
@@ -123,7 +169,9 @@ NetgraphInfo createNetgraphInterface(int jid, const std::string &jidStr,
 void destroyNetgraphInterface(const NetgraphInfo &info);
 
 // Configure DHCP on jail-side interface (runs dhclient inside jail)
-void configureDhcp(const std::string &jailSideIface,
+// 1.1.83: returns the leased address (from dhclient's lease file in the
+// jail's tree), "" when it could not be read.
+std::string configureDhcp(const std::string &jailSideIface,
     const std::string &jailPath, int jid, const std::string &jidStr,
     const std::function<void(const std::vector<std::string>&, const std::string&)> &execInJail);
 
@@ -150,8 +198,10 @@ std::pair<std::string,std::string> generateStaticMac(
 // Set MAC address on an interface
 void setMacAddress(const std::string &iface, const std::string &mac);
 
-// Create a VLAN interface inside the jail on top of a parent interface
-void createVlanInJail(int jid, const std::string &parentIface, int vlanId,
+// Create a VLAN interface inside the jail on top of a parent interface.
+// 1.1.82: returns its name (RunPure::vlanIfaceName) — the interface the
+// jail's addresses belong on.
+std::string createVlanInJail(int jid, const std::string &parentIface, int vlanId,
     const std::function<void(const std::vector<std::string>&, const std::string&)> &execInJail);
 
 }

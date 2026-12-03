@@ -145,68 +145,59 @@ void flushRules(const std::string &anchor) {
 
 static bool g_anchorChecked = false;
 
-static void warnIfParentAnchorMissing() {
+bool present() {
+  return ::access("/dev/pf", F_OK) == 0;
+}
+
+void warnIfCrateAnchorsMissing() {
   if (g_anchorChecked)
     return;
   g_anchorChecked = true;
+  // /dev/pf is root's: under rootless the daemon loads the rules and
+  // this process cannot look.
+  if (::geteuid() != 0)
+    return;
+  // 1.1.82: the main ruleset is read (`pfctl -sr`, `pfctl -sn`). It was
+  // `pfctl -s Anchors`, which lists anchors that HOLD rules: the first
+  // crate jail of a boot got "anchor "crate" is not present" from a
+  // pf.conf that had the line, and a pf.conf without nat-anchor (so no
+  // SNAT at all) was never mentioned.
   try {
-    auto output = Util::execCommandGetOutput(
-      {CRATE_PATH_PFCTL, "-s", "Anchors"}, "list pf anchors");
-    bool found = false;
-    std::istringstream iss(output);
-    std::string line;
-    while (std::getline(iss, line)) {
-      if (line == "crate" || line.substr(0, 6) == "crate/") {
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      WARN("pf anchor \"crate\" is not present in the main ruleset.\n"
-           "  Per-container firewall policy will load rules into anchors\n"
-           "  but pf will not evaluate them until you add to /etc/pf.conf:\n"
-           "    anchor \"crate/*\"\n"
-           "  and reload: pfctl -f /etc/pf.conf")
+    auto filter = Util::execCommandGetOutput({CRATE_PATH_PFCTL, "-sr"}, "list pf rules");
+    auto nat    = Util::execCommandGetOutput({CRATE_PATH_PFCTL, "-sn"}, "list pf translation rules");
+    auto missing = AutoFwPure::missingCrateAnchorLines(filter, nat);
+    if (!missing.empty()) {
+      std::string lines;
+      for (const auto &l : missing) lines += "    " + l + "\n";
+      WARN("pf's main ruleset does not evaluate crate's per-jail anchors.\n"
+           "  Missing in /etc/pf.conf (translation lines before filter lines):\n"
+           << lines <<
+           "  then reload: pfctl -f /etc/pf.conf")
     }
   } catch (...) {
-    WARN("could not verify pf anchor hierarchy (pfctl -s Anchors failed)")
+    WARN("could not read pf's main ruleset (pfctl -sr / -sn failed)")
   }
 }
 
 ComposedPolicy composeContainerPolicy(const Spec &spec,
                                       const std::string &jailXname,
-                                      const std::string &ipv4,
-                                      const std::string &ipv6) {
+                                      const std::vector<std::string> &hostIfaces,
+                                      bool dhcp) {
   ComposedPolicy out;
   if (!spec.firewallPolicy)
     return out;
 
-  warnIfParentAnchorMissing();
+  warnIfCrateAnchorsMissing();
 
   out.anchor = STR("crate/" << jailXname);
-  // 1.1.74: scoped to the jail (AutoFwPure::composeFirewallPolicyRules)
+  // 1.1.84: scoped on the jail's host-side interfaces
   std::string err;
   out.rulesText = AutoFwPure::composeFirewallPolicyRules(
       spec.firewallPolicy->blockIp, spec.firewallPolicy->allowTcp, spec.firewallPolicy->allowUdp,
-      spec.firewallPolicy->defaultPolicy, ipv4, ipv6, err);
+      spec.firewallPolicy->defaultPolicy, hostIfaces, dhcp, err);
   if (!err.empty())
     ERR2("firewall", err)
   return out;
-}
-
-std::string loadContainerPolicy(const Spec &spec,
-                                const std::string &jailXname,
-                                const std::string &ipv4,
-                                const std::string &ipv6) {
-  // Legacy entry point — composes the policy via the pure helper
-  // and then calls the bare addRules() locally. New callers should
-  // prefer composeContainerPolicy + a privops-routed addRules so
-  // rootless `crate(1)` doesn't need to open /dev/pf.
-  auto composed = composeContainerPolicy(spec, jailXname, ipv4, ipv6);
-  if (composed.anchor.empty())
-    return {};
-  addRules(composed.anchor, composed.rulesText);
-  return composed.anchor;
 }
 
 }

@@ -17,6 +17,7 @@
 #include "../lib/jail_query.h"
 
 #include "err.h"
+#include "version.h"   // 1.1.80: generated from VERSION by the Makefile
 #include "misc.h"
 #include "util.h"
 
@@ -79,8 +80,20 @@ int main(int argc, char **argv) {
       } else if (arg == "-h" || arg == "--help") {
         std::cout << "Usage: crated [-f] [-c config]\n"
                   << "  -f, --foreground  Run in foreground (don't daemonize)\n"
-                  << "  -c, --config      Config file (default: /usr/local/etc/crated.conf)\n";
+                  << "  -c, --config      Config file (default: /usr/local/etc/crated.conf)\n"
+                  << "  -V, --version     Print the version and exit\n";
         return 0;
+      } else if (arg == "-V" || arg == "--version") {
+        // 1.1.80: there was none, and an argument crated did not know
+        // was skipped: `crated --version` — what the validation runbook
+        // says to type — started a second daemon, which took the
+        // listening sockets over from the running one and removed them
+        // when it was stopped.
+        std::cout << "crated " << CRATE_VERSION << std::endl;
+        return 0;
+      } else {
+        std::cerr << "crated: unknown argument '" << arg << "' (crated -h)" << std::endl;
+        return 2;
       }
     }
 

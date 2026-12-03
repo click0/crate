@@ -1,6 +1,6 @@
 name: Release binaries
 
-# Triggered when a version tag is pushed. Two stages:
+# Triggered when a version tag is pushed, or run by hand. Two stages:
 #
 #   1. `notes`  — creates (or updates) the GitHub Release for the tag
 #      and fills its page from CHANGELOG.md: every `## [X.Y.Z]` section
@@ -19,9 +19,21 @@ name: Release binaries
 # Expected tag format: v0.3.1, v1.0.0, v1.1.41. A tag with a suffix
 # (v1.2.0-rc1) is published as a pre-release.
 #
-# workflow_dispatch with `tag` re-runs both stages for an existing tag
-# (e.g. after a VM flake) — the Release body is rewritten from the
-# CHANGELOG at that tag and assets are re-uploaded.
+# workflow_dispatch:
+#   * `tag` names an existing tag — both stages are re-run for it (e.g.
+#     after a VM flake): the Release body is rewritten from the CHANGELOG
+#     at that tag and assets are re-uploaded.
+#   * `tag` does not exist yet — the workflow sets it itself, on `target`
+#     (a branch or commit; the default branch when empty), and releases
+#     it. Nobody has to push the tag from a checkout. The tag is set only
+#     after every check has passed, and only on a commit that is already
+#     on the default branch: a release never ships unmerged work. An
+#     older version can be tagged after a newer one (`target` = its
+#     commit); it is then not marked as the latest release.
+#   * `dry_run` — run the checks and render the release notes (job
+#     summary), set no tag, publish nothing, build nothing.
+# A tag set by this workflow does not start a second run (GitHub does not
+# trigger workflows from pushes made with the workflow's own token).
 
 on:
   push:
@@ -30,9 +42,23 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to build (e.g. v0.3.1)'
+        description: 'Tag to release (e.g. v0.3.1); set on `target` when it does not exist yet'
         required: true
         type: string
+      target:
+        description: 'Branch or commit to tag when the tag is new (default: the default branch)'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Only check and render the notes: no tag, no release, no build'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: write  # softprops/action-gh-release: create/update the release, upload assets
@@ -48,24 +74,61 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-          fetch-depth: 0   # all history + tags: needed for the previous-tag compare link
+          fetch-depth: 0   # all history, branches and tags: tag lookup, the default-branch check, the previous-tag compare link
 
-      - name: Extract version from tag
+      - name: Resolve the tag and the commit it names
         id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_TARGET: ${{ inputs.target }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          case "$TAG" in
-            v[0-9]*) ;;
-            *) echo "::error::tag '$TAG' is not a version tag (expected vX.Y.Z)"; exit 1 ;;
-          esac
+          set -eu
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if ! printf '%s\n' "$TAG" | grep -Eqx 'v[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.]+)?'; then
+            echo "::error::tag '$TAG' is not a version tag (expected vX.Y.Z)"; exit 1
+          fi
           VERSION="${TAG#v}"
           PRERELEASE=false
           case "$VERSION" in *-*) PRERELEASE=true ;; esac
-          echo "tag=$TAG"               >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION"       >> "$GITHUB_OUTPUT"
-          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG version=$VERSION prerelease=$PRERELEASE"
+
+          CREATE=false
+          if SHA="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}")"; then
+            if [ -n "$INPUT_TARGET" ]; then
+              echo "::notice::tag ${TAG} already exists at ${SHA}; target '${INPUT_TARGET}' is ignored"
+            fi
+          else
+            # A new tag (manual run only: a pushed tag always exists).
+            TARGET="${INPUT_TARGET:-$DEFAULT_BRANCH}"
+            SHA="$(git rev-parse -q --verify "refs/remotes/origin/${TARGET}^{commit}" \
+                   || git rev-parse -q --verify "${TARGET}^{commit}")" || {
+              echo "::error::target '${TARGET}' is neither a branch nor a commit of this repository"; exit 1
+            }
+            # A release ships what was merged, never a work branch.
+            if ! git merge-base --is-ancestor "$SHA" "refs/remotes/origin/${DEFAULT_BRANCH}"; then
+              echo "::error::${SHA} (target '${TARGET}') is not on ${DEFAULT_BRANCH}; merge it first"; exit 1
+            fi
+            CREATE=true
+          fi
+          git checkout -q --detach "$SHA"
+
+          # "Latest" belongs to the highest released version, not to the
+          # release created last (an older version can be tagged later).
+          LATEST=false
+          if [ "$PRERELEASE" = false ]; then
+            TOP="$( { git tag -l 'v[0-9]*' | grep -v -- - || true; echo "$TAG"; } | sort -V | tail -n 1)"
+            [ "$TOP" = "$TAG" ] && LATEST=true
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "prerelease=$PRERELEASE"
+            echo "sha=$SHA"
+            echo "create=$CREATE"
+            echo "latest=$LATEST"
+          } >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG version=$VERSION prerelease=$PRERELEASE sha=$SHA create=$CREATE latest=$LATEST"
 
       - name: Check the tag matches VERSION, the port and the CHANGELOG
         run: |
@@ -92,7 +155,8 @@ jobs:
 
           # Previous version tag: the compare link, and the lower bound of
           # the CHANGELOG range (first release: none).
-          PREV="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${TAG}^" 2>/dev/null || true)"
+          # (HEAD is the tagged commit; the tag itself may not exist yet.)
+          PREV="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 'HEAD^' 2>/dev/null || true)"
           PREV_VERSION="${PREV#v}"
 
           # One tag frequently covers several CHANGELOG versions (the
@@ -182,17 +246,40 @@ jobs:
           echo "----- release-notes.md -----"
           cat release-notes.md
 
+      - name: Show the notes in the job summary
+        run: |
+          {
+            echo "### ${{ steps.ver.outputs.tag }} at \`${{ steps.ver.outputs.sha }}\`"
+            echo
+            echo "new tag: ${{ steps.ver.outputs.create }} · latest: ${{ steps.ver.outputs.latest }} · dry run: ${{ inputs.dry_run || false }}"
+            echo
+            cat release-notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set the tag
+        # Last thing before publishing: everything above has passed.
+        if: ${{ steps.ver.outputs.create == 'true' && !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f "ref=refs/tags/${{ steps.ver.outputs.tag }}" \
+            -f "sha=${{ steps.ver.outputs.sha }}" --jq '.ref + " -> " + .object.sha'
+
       - name: Create or update the GitHub Release
+        if: ${{ !inputs.dry_run }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: crate ${{ steps.ver.outputs.version }}
           body_path: release-notes.md
           prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.ver.outputs.latest }}
           draft: false
 
   build:
     needs: notes
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -203,7 +290,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: refs/tags/${{ needs.notes.outputs.tag }}
           fetch-depth: 0
 
       - name: Extract version from tag

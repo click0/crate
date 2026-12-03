@@ -104,6 +104,9 @@
 #ifndef CRATE_PATH_JEXEC
 #define CRATE_PATH_JEXEC      "/usr/sbin/jexec"
 #endif
+#ifndef CRATE_PATH_MOUNT
+#define CRATE_PATH_MOUNT      "/sbin/mount"   // 1.1.81: crate audit reads the host's mount table
+#endif
 #ifndef CRATE_PATH_JLS
 #define CRATE_PATH_JLS        "/usr/sbin/jls"
 #endif
@@ -123,7 +126,7 @@
 #define CRATE_PATH_NGCTL      "/usr/sbin/ngctl"
 #endif
 #ifndef CRATE_PATH_RTSOL
-#define CRATE_PATH_RTSOL      "/usr/sbin/rtsol"
+#define CRATE_PATH_RTSOL      "/sbin/rtsol"   // 1.1.82: was /usr/sbin/rtsol — that is rtsold's directory; rtsol(8) is in /sbin
 #endif
 #ifndef CRATE_PATH_PKG
 #define CRATE_PATH_PKG        "/usr/sbin/pkg"

@@ -3,6 +3,7 @@
 #include "privops_handlers.h"
 
 #include "audit_per_user.h"
+#include "bridge_pure.h"   // 1.1.82
 #include "ifconfig_ops.h"
 #include "ipfw_ops.h"
 #include "jail_query.h"
@@ -13,6 +14,8 @@
 #include "zfs_ops.h"
 
 #include "../lib/audit_per_user_pure.h"
+#include "../lib/config.h"              // 1.1.82: network_pool for create_bridge
+#include "../lib/ip_alloc_pure.h"
 #include "../lib/privops_authz_pure.h"
 #include "../lib/jid_owner_registry.h"
 #include "../lib/iface_owner_registry.h"   // 1.1.43
@@ -494,6 +497,18 @@ DispatchResult handleBridgeDelMember(const PrivOpsPure::BridgeDelMemberReq &r) {
     return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed",
                                                      e.what())};
   }
+  // 1.1.83: a bridge crate made (create_bridge marks it) goes with its
+  // last member, as it does on the root path. No verb of its own: a
+  // caller cannot ask for a bridge to be removed, only take its own
+  // epair half out of one. Before, every rootless `mode: auto` /
+  // auto_create_bridge left its bridge on the host for good.
+  try {
+    auto out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, r.bridge}, "query the bridge");
+    if (BridgePure::isUnusedAutoBridge(out))
+      IfconfigOps::destroyInterface(r.bridge);
+  } catch (const std::exception &e) {
+    std::cerr << "privops: bridge_del_member: " << r.bridge << " not removed: " << e.what() << std::endl;
+  }
   return {200, PrivOpsWirePure::formatBridgeDelMemberSuccess(r.bridge, r.member)};
 }
 
@@ -779,16 +794,16 @@ DispatchResult handleApplyDevfsRules(const PrivOpsPure::ApplyDevfsRulesReq &r) {
 // --- handleSignalJail (1.1.11) ---
 
 DispatchResult handleSignalJail(const PrivOpsPure::SignalJailReq &r) {
-  // `jexec <jid> /bin/kill -<signal> -1` — signal every process
-  // in the jail. The signal name is whitelisted by the validator.
-  try {
-    Util::execCommand(
-      {CRATE_PATH_JEXEC, std::to_string(r.jid),
-       "/bin/kill", "-" + r.signal, "-1"},
-      "privops signal_jail");
-  } catch (const std::exception &e) {
-    return {500, PrivOpsWirePure::formatHandlerError("jexec_failed", e.what())};
-  }
+  // Signal every process in the jail. The signal name is whitelisted
+  // by the validator.
+  // 1.1.80: from a child attached to the jail (JailExec::signalAll); it
+  // was `jexec <jid> /bin/kill -<signal> -1`, and a crate's stripped
+  // base rarely has /bin/kill — the handler answered 500 and the caller,
+  // which sends this best-effort, waited out its stop timeout.
+  const int sig = PrivOpsPure::signalNumber(r.signal);
+  if (sig == 0 || !JailExec::signalAll((int)r.jid, sig))
+    return {500, PrivOpsWirePure::formatHandlerError("signal_failed",
+                   "could not signal the processes of jail " + std::to_string(r.jid))};
   return {200, PrivOpsWirePure::formatSignalJailSuccess(r.jid, r.signal)};
 }
 
@@ -819,7 +834,19 @@ DispatchResult handleDeleteIpfwNat(const PrivOpsPure::DeleteIpfwNatReq &r) {
 DispatchResult handleCreateBridge(const PrivOpsPure::CreateBridgeReq &r) {
   try {
     IfconfigOps::createNamedInterface(r.name);
+    IfconfigOps::setDescription(r.name, BridgePure::kAutoBridgeDescription);   // 1.1.82
     IfconfigOps::setUp(r.name);
+    // 1.1.82: the gateway of the daemon's own network_pool, when the
+    // caller's `mode: auto` jail is about to take an address from it. The
+    // caller names no address: a tenant cannot put one of its choosing
+    // on a host interface.
+    if (r.poolGateway) {
+      const auto &pool = ::Config::get().networkPool;
+      IpAllocPure::Network net;
+      if (!pool.empty() && IpAllocPure::parseCidr(pool, net).empty())
+        IfconfigOps::setInetAddr(r.name, IpAllocPure::formatIp(IpAllocPure::gatewayFor(net)),
+                                 (int)net.prefixLen);
+    }
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed", e.what())};
   }
@@ -844,13 +871,18 @@ DispatchResult handleAcquireFwLease(const PrivOpsPure::AcquireFwLeaseReq &r) {
                   "jail_not_found", "jid " + std::to_string(r.jid) + " is not a running jail")};
   FwLeaseRegistry::Result res;
   try {
-    if (auto e = g_fwLeaseRegistry->acquire(r.jid, r.slot, r.fwd4, r.fwd6, res); !e.empty())
+    // 1.1.85: the bridge pfil sysctls only when this host's crate.yml
+    // allows crate to touch them — they are host-wide, and the request
+    // is a caller's
+    const bool pfil = r.bridgePfil && ::Config::get().firewallBridgePfil;
+    if (auto e = g_fwLeaseRegistry->acquire(r.jid, r.slot, r.fwd4, r.fwd6, res, pfil); !e.empty())
       return {409, PrivOpsWirePure::formatHandlerError("fw_lease_exhausted", e)};
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("fw_lease_failed", e.what())};
   }
   return {200, PrivOpsWirePure::formatAcquireFwLeaseSuccess(r.jid, res.slot,
-                                                            res.fwd4Users, res.fwd6Users)};
+                                                            res.fwd4Users, res.fwd6Users,
+                                                            res.natUsers)};
 }
 
 DispatchResult handleReleaseFwLease(const PrivOpsPure::ReleaseFwLeaseReq &r) {
@@ -864,7 +896,8 @@ DispatchResult handleReleaseFwLease(const PrivOpsPure::ReleaseFwLeaseReq &r) {
     return {500, PrivOpsWirePure::formatHandlerError("fw_lease_failed", e.what())};
   }
   return {200, PrivOpsWirePure::formatReleaseFwLeaseSuccess(r.jid, res.released,
-                                                            res.fwd4Users, res.fwd6Users)};
+                                                            res.fwd4Users, res.fwd6Users,
+                                                            res.natUsers)};
 }
 
 // 1.1.57: a jail that is destroyed gives its firewall lease back even if

@@ -65,17 +65,23 @@ std::string formatSnatRule(const std::string &externalIface,
 // Format a single per-jail SNAT line so it can be injected into
 // the pf anchor crate/<jailname>. Trailing newline included so
 // multiple lines concat cleanly.
-// 1.1.74: a jail's `firewall:` policy as pf rules, every rule scoped to
-// the jail's own address. It used to end in `pass all` / `block drop
-// all`, which the host evaluates for ITS packets too (anchor "crate/*"):
-// `default: allow` overrode the host's non-quick blocks, `default:
-// block` (chromium-privacy) blocked the host. And `pass out ... from
-// <jail>` never matched: the host sees the jail's packets coming IN on
-// the epair / bridge member, and after NAT the source is no longer the
-// jail's. Now: block-ip (validated CIDRs) quick, the allowed ports quick
-// in both directions, and for `default: block` a quick block of the
-// rest of the jail's traffic; `default: allow` adds no rule — the host
-// ruleset decides. "" on success; `err` names a bad block-ip entry.
+// A jail's `firewall:` policy as pf rules.
+// 1.1.74 scoped every rule to the jail's own address (`from <jail
+// ip>`); before that it ended in `pass all` / `block drop all`, which
+// the host evaluates for ITS packets too.
+// 1.1.84: scoped on the jail's HOST-SIDE INTERFACES instead (`in quick
+// on epair<N>a`). An address is the jail's to change — root in a vnet
+// jail runs ifconfig on its own interface — and with another address
+// of the subnet a bridged jail was past every rule; the host's end of
+// the epair is not the jail's to touch. Per interface: block-ip
+// (validated CIDRs), the allowed ports, and for `default: block` a
+// block of everything else the jail sends, after the three ICMPv6
+// neighbour-discovery types an IPv6 interface cannot do without (no
+// state) and, with `dhcp`, the lease renewal (udp 68 -> 67). `default:
+// allow` adds no rule — the host's ruleset decides. Replies to what
+// the host let in go out on the interface and are not touched. "" with
+// `err` set on a bad block-ip entry, port or interface name, or when
+// there is no interface.
 // 1.1.74: a firewall/block-ip entry — an IPv4/IPv6 address or CIDR
 // ("" when fine). It went into the pf text unchecked.
 std::string validatePolicyCidr(const std::string &cidr);
@@ -83,8 +89,15 @@ std::string composeFirewallPolicyRules(const std::vector<std::string> &blockIp,
                                        const std::vector<unsigned> &allowTcp,
                                        const std::vector<unsigned> &allowUdp,
                                        const std::string &defaultPolicy,
-                                       const std::string &ipv4, const std::string &ipv6,
+                                       const std::vector<std::string> &hostIfaces, bool dhcp,
                                        std::string &err);
+
+// 1.1.84: what keeps pf from seeing a bridge member's packets on the
+// member itself — "" when it does. pfil_member lets pf filter frames
+// the bridge forwards; pfil_local_phys, with it, the ones addressed to
+// the host (a jail's default gateway on the bridge). Both are 0 on
+// FreeBSD 14.
+std::string bridgePolicyMissingSysctls(int pfilMember, int pfilLocalPhys);
 
 std::string formatSnatAnchorLine(const std::string &externalIface,
                                  const std::string &jailAddr);
@@ -124,6 +137,23 @@ std::string formatRdrAnchorLine(const std::string &externalIface,
                                 const std::string &jailAddr,
                                 unsigned jailPortLo, unsigned jailPortHi);
 
+// 1.1.83: NAT-mode `ipv6: true`. The jail's address is a unique-local
+// one, so nothing beyond the host answers it untranslated. pf lines for
+// the jail's anchor:
+//   nat on <ext> inet6 from <jail6> to any -> <host6>
+//   rdr inet6 proto <p> from any to <host6> port <h> -> <jail6> port <j>
+// The rdr names no interface: a neighbour jail reaches the forwarded
+// port as well. Both return "" when an address is not IPv6, the
+// interface name is bad or a port is out of range.
+std::string formatSnat6AnchorLine(const std::string &externalIface,
+                                  const std::string &jailAddr6,
+                                  const std::string &hostAddr6);
+std::string formatRdr6AnchorLine(const std::string &proto,
+                                 const std::string &hostAddr6,
+                                 unsigned hostPortLo, unsigned hostPortHi,
+                                 const std::string &jailAddr6,
+                                 unsigned jailPortLo, unsigned jailPortHi);
+
 // --- ipfw alternative backend (0.8.2) ---
 //
 // Operators using ipfw instead of pf get the same auto-fw via
@@ -161,6 +191,13 @@ std::string validateIpfwIdsForJid(int jid);
 // anchors ("crate/<name>" -> "<name>"); root "crate" and deeper
 // nesting are ignored.
 std::vector<std::string> parseCrateAnchorJailNames(const std::string &pfctlAnchorsOutput);
+
+// 1.1.82: the pf.conf lines, of the three that make pf evaluate crate's
+// per-jail anchors, that the main ruleset lacks — from `pfctl -sr`
+// (filter) and `pfctl -sn` (translation) output. Empty when all three
+// are there.
+std::vector<std::string> missingCrateAnchorLines(const std::string &filterRules,
+                                                 const std::string &natRules);
 
 // `pfctl -a 'crate/*' -sn` -> the host-side port (range) of every rdr
 // rule, with its protocol. Accepts the normalised "port = N" and

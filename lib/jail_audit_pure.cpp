@@ -94,17 +94,31 @@ bool under(const std::string &p, const std::string &dir) {
 std::string probeScript(bool offline, const std::string &dnsName) {
   std::string s;
   s += "PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH\n";
+  // 1.1.80: which of the tools below this jail does not have. A crate's
+  // base is stripped to what its command needs, so mount(8), sockstat(1)
+  // or netstat(1) are often gone; "sh: mount: not found" was then read
+  // as a mount table with nothing writable in it, and no sockstat as no
+  // listener — a PASS for what was never looked at.
+  s += "m=; for t in id sysctl mount ifconfig netstat ls sockstat find ps; do "
+       "command -v $t >/dev/null 2>&1 || m=\"$m $t\"; done; echo \"@@missing$m\"\n";
   s += "echo @@id; id 2>&1\n";
   s += "echo @@sysctl; sysctl -e kern.securelevel kern.hostname kern.hostid kern.hostuuid kern.osrelease security.jail 2>/dev/null\n";
-  s += "echo @@mount; mount -p 2>&1\n";
+  // 1.1.81: stderr dropped — "fstab: /etc/fstab:0: No such file or
+  // directory" was parsed as a mount
+  s += "echo @@mount; mount -p 2>/dev/null\n";
   s += "echo @@ifconfig; ifconfig -a 2>&1\n";
   s += "echo @@routes; netstat -rn -f inet 2>/dev/null; netstat -rn -f inet6 2>/dev/null\n";
   s += "echo @@dev; ls -1 /dev 2>&1\n";
   s += "echo @@sockets; sockstat -l 2>&1\n";
   s += "echo @@fssockets; find /tmp /var/run /var/tmp -maxdepth 3 -type s 2>/dev/null\n";
-  s += "echo @@ps; ps -axo user=,pid=,ucomm= 2>&1\n";
+  // 1.1.81: one -o per column. FreeBSD's ps takes everything after the
+  // first '=' of `-o user=,pid=,ucomm=` as the header of `user`, so the
+  // list had one column and "0 processes" came out of it.
+  s += "echo @@ps; ps -ax -o user= -o pid= -o ucomm= 2>&1\n";
   s += "echo @@resolv; cat /etc/resolv.conf 2>/dev/null\n";
-  s += "gw=$(netstat -rn -f inet 2>/dev/null | awk '$1==\"default\"{print $2; exit}')\n";
+  // 1.1.80: read with the shell — awk(1) is rarely in a crate's base
+  s += "gw=$(netstat -rn -f inet 2>/dev/null | while read d g rest; do "
+       "if [ \"$d\" = default ]; then echo \"$g\"; break; fi; done)\n";
   s += "echo \"@@gw $gw\"\n";
   if (!offline) {
     // One TCP connect to the default gateway (the host side of the
@@ -515,6 +529,10 @@ void socketChecks(Report &r, const std::vector<Socket> &listening,
       r.checks.push_back(warnCheck("sockets", p, "host system D-Bus" + via + " — dbus/policy decides what the jail may call"));
     else if (p.find("dbus") != std::string::npos)
       r.checks.push_back(warnCheck("sockets", p, "host D-Bus session bus" + via));
+    // 1.1.80: before the Wayland tests — the sound sockets live under
+    // /tmp/wayland too and were reported as the compositor's socket
+    else if (p.find("pulse") != std::string::npos || p.find("pipewire") != std::string::npos)
+      r.checks.push_back(passCheck("sockets", p, "host sound server socket" + via));
     // 1.1.78: a socket from a "crate-wl-XXXXXXXX" directory is one the
     // compositor restricts (a security context; RunGuiPure::
     // waylandContextDirTemplate — the mark is repeated here)
@@ -522,8 +540,6 @@ void socketChecks(Report &r, const std::vector<Socket> &listening,
       r.checks.push_back(passCheck("sockets", p, "Wayland socket restricted by the compositor (security context)" + via));
     else if (p.find("wayland") != std::string::npos)
       r.checks.push_back(warnCheck("sockets", p, "host Wayland compositor socket" + via + " — the compositor's privileged protocols (input injection, screen capture) are reachable; gui/wayland_security_context restricts it"));
-    else if (p.find("pulse") != std::string::npos || p.find("pipewire") != std::string::npos)
-      r.checks.push_back(passCheck("sockets", p, "host sound server socket" + via));
     else
       r.checks.push_back(warnCheck("sockets", p, "host unix socket reachable" + via));
   }
@@ -603,6 +619,21 @@ void connectivityChecks(Report &r, const std::map<std::string, std::string> &s,
 
 } // anon
 
+std::string hostMountsForJail(const std::string &hostMountP, const std::string &jailPath) {
+  std::string root = jailPath;
+  while (root.size() > 1 && root.back() == '/') root.pop_back();
+  std::string out;
+  for (const auto &l : lines(hostMountP)) {
+    auto w = words(l);
+    if (w.size() < 4) continue;
+    const std::string &node = w[1];
+    if (node.size() <= root.size() || node.compare(0, root.size(), root) != 0 || node[root.size()] != '/')
+      continue;
+    out += w[0] + "\t" + node.substr(root.size()) + "\t" + w[2] + "\t" + w[3] + "\t0\t0\n";
+  }
+  return out;
+}
+
 DoctorPure::Report buildReport(const std::string &probeStdout, const HostContext &ctx) {
   Report r;
   auto s = splitSections(probeStdout);
@@ -616,19 +647,63 @@ DoctorPure::Report buildReport(const std::string &probeStdout, const HostContext
     if (s.find(req) == s.end())
       r.checks.push_back(failCheck("probe", req, "section missing from the probe output"));
 
-  auto sysctls = parseSysctl(sec("sysctl"));
-  auto mounts  = parseMountP(sec("mount"));
-  jailChecks(r, sysctls, ctx);
-  if (sysctls.empty() && s.find("sysctl") != s.end())
-    r.checks.push_back(failCheck("probe", "sysctl", "sysctl(8) printed nothing usable: " + firstLine(sec("sysctl"))));
-  mountChecks(r, mounts);
+  // 1.1.80: a section whose tool the jail lacks is reported as not
+  // checked (WARN) instead of being read as an empty, harmless answer
+  std::vector<std::string> missing;
   {
+    std::istringstream is(sec("missing"));
+    for (std::string t; is >> t;) missing.push_back(t);
+  }
+  auto lacks = [&missing](const char *tool) {
+    return std::find(missing.begin(), missing.end(), tool) != missing.end();
+  };
+  auto notChecked = [&r](const char *group, const std::string &tools, const char *what) {
+    r.checks.push_back(warnCheck(group, "not-checked", tools + " not in the jail — " + what +
+      " not looked at (list the tool under base/keep to audit this jail fully)"));
+  };
+
+  auto sysctls = parseSysctl(sec("sysctl"));
+  auto mounts  = lacks("mount") ? decltype(parseMountP(""))() : parseMountP(sec("mount"));
+  // 1.1.81: what is mounted in the jail comes from the host's table —
+  // the in-jail one is "/" alone under enforce_statfs=2
+  if (ctx.haveHostMounts) {
+    decltype(mounts) rootOnly;
+    for (const auto &m : mounts)
+      if (m.node == "/") rootOnly.push_back(m);
+    mounts = rootOnly;
+    for (const auto &m : parseMountP(ctx.hostMounts)) mounts.push_back(m);
+  }
+  jailChecks(r, sysctls, ctx);
+  if (lacks("sysctl"))
+    notChecked("jail", "sysctl(8)", "the jail's parameters");
+  else if (sysctls.empty() && s.find("sysctl") != s.end())
+    r.checks.push_back(failCheck("probe", "sysctl", "sysctl(8) printed nothing usable: " + firstLine(sec("sysctl"))));
+  if (lacks("mount") && !ctx.haveHostMounts)
+    notChecked("mounts", "mount(8)", "its mount table");
+  else
+    mountChecks(r, mounts);
+  if (lacks("ls")) {
+    notChecked("devfs", "ls(1)", "its /dev");
+  } else {
     auto v = sysctls.find("security.jail.vnet");
     devfsChecks(r, parseLines(sec("dev")), v != sysctls.end() && v->second == "1");
   }
-  ifaceChecks(r, parseIfconfig(sec("ifconfig")), parseDefaultRoutes(sec("routes")));
-  socketChecks(r, parseSockstat(sec("sockets")), parseLines(sec("fssockets")), mounts);
-  processChecks(r, parsePs(sec("ps")), firstLine(sec("id")));
+  if (lacks("ifconfig") || lacks("netstat"))
+    notChecked("interfaces", std::string(lacks("ifconfig") ? "ifconfig(8)" : "") +
+               (lacks("ifconfig") && lacks("netstat") ? ", " : "") +
+               (lacks("netstat") ? "netstat(1)" : ""), "its interfaces and routes");
+  else
+    ifaceChecks(r, parseIfconfig(sec("ifconfig")), parseDefaultRoutes(sec("routes")));
+  if (lacks("sockstat") || lacks("find"))
+    notChecked("sockets", std::string(lacks("sockstat") ? "sockstat(1)" : "") +
+               (lacks("sockstat") && lacks("find") ? ", " : "") +
+               (lacks("find") ? "find(1)" : ""), "its listening and file-system sockets");
+  else
+    socketChecks(r, parseSockstat(sec("sockets")), parseLines(sec("fssockets")), mounts);
+  if (lacks("ps"))
+    notChecked("processes", "ps(1)", "its processes");
+  else
+    processChecks(r, parsePs(sec("ps")), firstLine(sec("id")));
   connectivityChecks(r, s, parseResolvConf(sec("resolv")), ctx);
   return r;
 }

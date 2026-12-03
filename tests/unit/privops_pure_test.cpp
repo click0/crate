@@ -876,6 +876,14 @@ ATF_TEST_CASE_BODY(signal_jail_minimal) {
     ATF_REQUIRE_EQ(validateSignalJail(r), std::string());
   }
 
+  // 1.1.80: their numbers, for the handler's kill(2)
+  ATF_REQUIRE_EQ(PrivOpsPure::signalNumber("TERM"), 15);
+  ATF_REQUIRE_EQ(PrivOpsPure::signalNumber("KILL"), 9);
+  ATF_REQUIRE_EQ(PrivOpsPure::signalNumber("HUP"), 1);
+  ATF_REQUIRE_EQ(PrivOpsPure::signalNumber("INT"), 2);
+  for (const char *bad : {"", "STOP", "9", "term", "SIGTERM", "USR1"})
+    ATF_REQUIRE_EQ(PrivOpsPure::signalNumber(bad), 0);
+
   // jid=0 — invalid.
   r.jid = 0;
   r.signal = "TERM";
@@ -1117,6 +1125,13 @@ ATF_TEST_CASE_BODY(host_primitives_1141_validation) {
   b.name = "bridge0";   ATF_REQUIRE_EQ(validateCreateBridge(b), std::string());
   b.name = "bridge123"; ATF_REQUIRE_EQ(validateCreateBridge(b), std::string());
   // cloner names only — the daemon runs `ifconfig <name> create`
+  // 1.1.82: and crate<N>, the default bridge of `mode: auto`
+  b.name = "crate0";    ATF_REQUIRE_EQ(validateCreateBridge(b), std::string());
+  b.name = "crate12";   ATF_REQUIRE_EQ(validateCreateBridge(b), std::string());
+  b.name = "crate";     ATF_REQUIRE(!validateCreateBridge(b).empty());
+  b.name = "crate0x";   ATF_REQUIRE(!validateCreateBridge(b).empty());
+  b.name = "crated0";   ATF_REQUIRE(!validateCreateBridge(b).empty());
+  b.name = "vtnet0";    ATF_REQUIRE(!validateCreateBridge(b).empty());
   b.name = "bridge";    ATF_REQUIRE(!validateCreateBridge(b).empty());
   b.name = "br0";       ATF_REQUIRE(!validateCreateBridge(b).empty());
   b.name = "bridge0a";  ATF_REQUIRE(!validateCreateBridge(b).empty());
@@ -1223,6 +1238,8 @@ ATF_TEST_CASE_BODY(fw_lease_and_inet6_validation) {
   a.slot = false; a.fwd4 = true;         ATF_REQUIRE_EQ(validateAcquireFwLease(a), std::string());
   a.fwd4 = false; a.fwd6 = true;         ATF_REQUIRE_EQ(validateAcquireFwLease(a), std::string());
   a.fwd6 = false;                        ATF_REQUIRE(!validateAcquireFwLease(a).empty());   // nothing asked
+  a.bridgePfil = true;                   ATF_REQUIRE_EQ(validateAcquireFwLease(a), std::string());   // 1.1.85: asked alone
+  a.bridgePfil = false;
   a.slot = true; a.jid = 0;              ATF_REQUIRE(!validateAcquireFwLease(a).empty());
   a.jid = 65536;                         ATF_REQUIRE(!validateAcquireFwLease(a).empty());
 

@@ -615,38 +615,71 @@ ATF_TEST_CASE_BODY(orphan_nat_ids_skips_non_nat_lines) {
   ATF_REQUIRE_EQ(orphans[0], 30001u);
 }
 
-// 1.1.74: the firewall policy is scoped to the jail's own address
+// 1.1.74 scoped the firewall policy to the jail's own address; 1.1.84
+// scopes it on the jail's host-side interfaces — an address is the
+// jail's to change.
 ATF_TEST_CASE_WITHOUT_HEAD(firewall_policy_scoped_to_jail);
 ATF_TEST_CASE_BODY(firewall_policy_scoped_to_jail) {
   std::string err;
   auto block = AutoFwPure::composeFirewallPolicyRules(
-      {"192.0.2.0/24", "2001:db8::/32"}, {443}, {53}, "block", "10.66.0.2", "fd00::2", err);
+      {"192.0.2.0/24", "2001:db8::/32"}, {443}, {53}, "block", {"epair0a"}, false, err);
   ATF_REQUIRE_EQ(err, std::string());
-  ATF_REQUIRE(block.find("block drop quick from 10.66.0.2 to 192.0.2.0/24\n") != std::string::npos);
-  ATF_REQUIRE(block.find("block drop quick inet6 from fd00::2 to 2001:db8::/32\n") != std::string::npos);
-  ATF_REQUIRE(block.find("pass quick proto tcp from 10.66.0.2 to any port 443\n") != std::string::npos);
-  ATF_REQUIRE(block.find("pass quick proto udp from 10.66.0.2 to any port 53\n") != std::string::npos);
-  ATF_REQUIRE(block.find("block drop quick from 10.66.0.2 to any\n") != std::string::npos);
-  // nothing unscoped: no `all`, no rule without the jail's address
-  ATF_REQUIRE(block.find(" all") == std::string::npos);
+  ATF_REQUIRE_EQ(block, std::string(
+      "block drop in quick on epair0a inet from any to 192.0.2.0/24\n"
+      "block drop in quick on epair0a inet6 from any to 2001:db8::/32\n"
+      "pass in quick on epair0a proto tcp from any to any port 443\n"
+      "pass in quick on epair0a proto udp from any to any port 53\n"
+      "pass in quick on epair0a inet6 proto ipv6-icmp all icmp6-type neighbrsol no state\n"
+      "pass in quick on epair0a inet6 proto ipv6-icmp all icmp6-type neighbradv no state\n"
+      "pass in quick on epair0a inet6 proto ipv6-icmp all icmp6-type routersol no state\n"
+      "block drop in quick on epair0a all\n"));
+  // every rule names the interface and the direction: nothing here can
+  // match a packet of the host's, or one of another jail
   std::istringstream lines(block);
   for (std::string l; std::getline(lines, l);)
-    ATF_REQUIRE(l.find("from 10.66.0.2 ") != std::string::npos || l.find("from fd00::2 ") != std::string::npos);
-  // the allows come before the default block (first quick match wins)
-  ATF_REQUIRE(block.find("port 443") < block.find("to any\n"));
-  // default allow adds no rule: the host's ruleset decides
-  auto allow = AutoFwPure::composeFirewallPolicyRules({}, {}, {}, "allow", "10.66.0.2", "", err);
-  ATF_REQUIRE_EQ(allow, std::string());
-  // no IPv6 -> no inet6 rules; a v6 block-ip entry is then skipped
-  auto v4only = AutoFwPure::composeFirewallPolicyRules({"2001:db8::/32"}, {80}, {}, "block", "10.66.0.2", "", err);
-  ATF_REQUIRE(v4only.find("inet6") == std::string::npos);
-  // a bad CIDR or no jail address is an error, not pf text
-  AutoFwPure::composeFirewallPolicyRules({"10.0.0.0/33"}, {}, {}, "block", "10.66.0.2", "", err);
+    ATF_REQUIRE(l.find(" in quick on epair0a ") != std::string::npos);
+  // no rule depends on an address of the jail
+  ATF_REQUIRE(block.find("from 10.") == std::string::npos);
+  ATF_REQUIRE(block.find("from any") != std::string::npos);
+  // default allow adds no rule of its own: the host's ruleset decides
+  ATF_REQUIRE_EQ(AutoFwPure::composeFirewallPolicyRules({}, {}, {}, "allow", {"epair0a"}, false, err), std::string());
+  auto allow = AutoFwPure::composeFirewallPolicyRules({"192.0.2.1"}, {80}, {}, "allow", {"epair0a"}, true, err);
+  ATF_REQUIRE_EQ(allow, std::string(
+      "block drop in quick on epair0a inet from any to 192.0.2.1\n"
+      "pass in quick on epair0a proto tcp from any to any port 80\n"));
+  // a jail that renews a DHCP lease keeps doing so under default: block
+  auto dhcp = AutoFwPure::composeFirewallPolicyRules({}, {}, {}, "block", {"epair0a"}, true, err);
+  ATF_REQUIRE(dhcp.find("pass in quick on epair0a inet proto udp from any port 68 to any port 67\n") != std::string::npos);
+  ATF_REQUIRE(dhcp.find("port 67") < dhcp.find("block drop in quick on epair0a all"));
+  ATF_REQUIRE(block.find("port 67") == std::string::npos);
+  // every interface of the jail gets the whole policy: an `extra:` one is no way around it
+  auto two = AutoFwPure::composeFirewallPolicyRules({}, {443}, {}, "block", {"epair0a", "epair3a"}, false, err);
+  ATF_REQUIRE(two.find("pass in quick on epair0a proto tcp from any to any port 443\n") != std::string::npos);
+  ATF_REQUIRE(two.find("pass in quick on epair3a proto tcp from any to any port 443\n") != std::string::npos);
+  ATF_REQUIRE(two.find("block drop in quick on epair0a all\n") != std::string::npos);
+  ATF_REQUIRE(two.find("block drop in quick on epair3a all\n") != std::string::npos);
+  // errors, not pf text: a bad CIDR, a bad port, a bad interface name, no interface
+  for (auto bad : {std::string("10.0.0.0/33"), std::string("any\npass all")}) {
+    ATF_REQUIRE_EQ(AutoFwPure::composeFirewallPolicyRules({bad}, {}, {}, "block", {"epair0a"}, false, err), std::string());
+    ATF_REQUIRE(!err.empty());
+  }
+  ATF_REQUIRE_EQ(AutoFwPure::composeFirewallPolicyRules({}, {0}, {}, "block", {"epair0a"}, false, err), std::string());
   ATF_REQUIRE(!err.empty());
-  AutoFwPure::composeFirewallPolicyRules({"any\npass all"}, {}, {}, "block", "10.66.0.2", "", err);
+  ATF_REQUIRE_EQ(AutoFwPure::composeFirewallPolicyRules({}, {}, {70000}, "block", {"epair0a"}, false, err), std::string());
   ATF_REQUIRE(!err.empty());
-  AutoFwPure::composeFirewallPolicyRules({}, {}, {}, "block", "", "", err);
+  ATF_REQUIRE_EQ(AutoFwPure::composeFirewallPolicyRules({}, {}, {}, "block", {"epair0a all\npass"}, false, err), std::string());
   ATF_REQUIRE(!err.empty());
+  ATF_REQUIRE_EQ(AutoFwPure::composeFirewallPolicyRules({}, {}, {}, "block", {"epair0a", ""}, false, err), std::string());
+  ATF_REQUIRE(!err.empty());
+  ATF_REQUIRE_EQ(AutoFwPure::composeFirewallPolicyRules({}, {}, {}, "block", {}, false, err), std::string());
+  ATF_REQUIRE(!err.empty());
+
+  // pf sees a bridge member's packets on the member with both sysctls only
+  ATF_REQUIRE_EQ(AutoFwPure::bridgePolicyMissingSysctls(1, 1), std::string());
+  ATF_REQUIRE_EQ(AutoFwPure::bridgePolicyMissingSysctls(0, 1), std::string("net.link.bridge.pfil_member=1"));
+  ATF_REQUIRE_EQ(AutoFwPure::bridgePolicyMissingSysctls(1, 0), std::string("net.link.bridge.pfil_local_phys=1"));
+  ATF_REQUIRE_EQ(AutoFwPure::bridgePolicyMissingSysctls(0, 0),
+                 std::string("net.link.bridge.pfil_member=1 net.link.bridge.pfil_local_phys=1"));
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(policy_cidr_validation);
@@ -656,6 +689,59 @@ ATF_TEST_CASE_BODY(policy_cidr_validation) {
   for (const char *bad : {"", "10.0.0.0/", "10.0.0.0/33", "2001:db8::/129", "10.0.0.0/8 port 22",
                           "any", "10.0.0.0/8\npass all", "300.0.0.1", "10.0.0.0/-1"})
     ATF_REQUIRE(!AutoFwPure::validatePolicyCidr(bad).empty());
+}
+
+// 1.1.82: which of the three pf.conf lines the main ruleset lacks
+ATF_TEST_CASE_WITHOUT_HEAD(missing_crate_anchor_lines);
+ATF_TEST_CASE_BODY(missing_crate_anchor_lines) {
+  using AutoFwPure::missingCrateAnchorLines;
+  // `pfctl -sr` / `pfctl -sn` of a pf.conf that has all three (14.5)
+  const std::string sr = "anchor \"crate/*\" all\npass all flags S/SA keep state\n";
+  const std::string sn = "nat-anchor \"crate/*\" all\nrdr-anchor \"crate/*\" all\n";
+  ATF_REQUIRE(missingCrateAnchorLines(sr, sn).empty());
+
+  // the pf.conf the old warning asked for: the filter anchor alone — no SNAT
+  auto m = missingCrateAnchorLines(sr, "");
+  ATF_REQUIRE_EQ(m.size(), (size_t)2);
+  ATF_REQUIRE_EQ(m[0], std::string("nat-anchor \"crate/*\""));
+  ATF_REQUIRE_EQ(m[1], std::string("rdr-anchor \"crate/*\""));
+
+  // nothing at all, in pf.conf order: translation before filter
+  m = missingCrateAnchorLines("pass all flags S/SA keep state\n", "");
+  ATF_REQUIRE_EQ(m.size(), (size_t)3);
+  ATF_REQUIRE_EQ(m[2], std::string("anchor \"crate/*\""));
+
+  // another anchor, or "crate/*" inside some other rule, is not it
+  ATF_REQUIRE_EQ(missingCrateAnchorLines("anchor \"other/*\" all\n", sn).size(), (size_t)1);
+  ATF_REQUIRE_EQ(missingCrateAnchorLines("pass in label \"anchor \\\"crate/*\\\"\"\n", sn).size(), (size_t)1);
+  // nat-anchor does not count as the filter anchor
+  ATF_REQUIRE_EQ(missingCrateAnchorLines(sn, sn).size(), (size_t)1);
+  // leading blanks, restricted to an interface
+  ATF_REQUIRE(missingCrateAnchorLines("  anchor \"crate/*\" on bridge0 all\n", sn).empty());
+}
+
+// 1.1.83: NAT-mode `ipv6: true` — the pf lines of the jail's anchor
+ATF_TEST_CASE_WITHOUT_HEAD(nat66_anchor_lines);
+ATF_TEST_CASE_BODY(nat66_anchor_lines) {
+  using namespace AutoFwPure;
+  ATF_REQUIRE_EQ(formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "2001:db8::15"),
+                 std::string("nat on vtnet0 inet6 from fd00:c7a7:e::102 to any -> 2001:db8::15\n"));
+  ATF_REQUIRE_EQ(formatRdr6AnchorLine("tcp", "2001:db8::15", 8080, 8080, "fd00:c7a7:e::102", 80, 80),
+                 std::string("rdr inet6 proto tcp from any to 2001:db8::15 port 8080 -> fd00:c7a7:e::102 port 80\n"));
+  ATF_REQUIRE_EQ(formatRdr6AnchorLine("udp", "2001:db8::15", 5000, 5010, "fd00:c7a7:e::102", 6000, 6010),
+                 std::string("rdr inet6 proto udp from any to 2001:db8::15 port 5000:5010 -> fd00:c7a7:e::102 port 6000:6010\n"));
+  // nothing is formatted from what is not an IPv6 address, interface, proto or port
+  ATF_REQUIRE(formatSnat6AnchorLine("vtnet0", "10.0.0.101", "2001:db8::15").empty());
+  ATF_REQUIRE(formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "").empty());
+  ATF_REQUIRE(formatSnat6AnchorLine("vtnet0", "fd00:cra7:e::102", "2001:db8::15").empty());   // the old prefix
+  ATF_REQUIRE(formatSnat6AnchorLine("vt net0", "fd00:c7a7:e::102", "2001:db8::15").empty());
+  ATF_REQUIRE(formatSnat6AnchorLine("", "fd00:c7a7:e::102", "2001:db8::15").empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("icmp", "2001:db8::15", 80, 80, "fd00:c7a7:e::102", 80, 80).empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 0, 80, "fd00:c7a7:e::102", 80, 80).empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 80, 70000, "fd00:c7a7:e::102", 80, 80).empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 90, 80, "fd00:c7a7:e::102", 80, 80).empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15\npass all", 80, 80, "fd00:c7a7:e::102", 80, 80).empty());
+  ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 80, 80, "10.0.0.101", 80, 80).empty());
 }
 
 ATF_INIT_TEST_CASES(tcs) {
@@ -706,4 +792,6 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, loopback_rule_id_distinct_from_main);
   ATF_ADD_TEST_CASE(tcs, loopback_argv_shape);
   ATF_ADD_TEST_CASE(tcs, orphan_scan_recognises_loopback_range);
+  ATF_ADD_TEST_CASE(tcs, missing_crate_anchor_lines);
+  ATF_ADD_TEST_CASE(tcs, nat66_anchor_lines);
 }

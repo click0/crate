@@ -59,12 +59,45 @@ bool jailXnameHasPid(const std::string &jailName, long pid);
 // returned unchanged.
 std::string containerNameOf(const std::string &jailName);
 
+// 1.1.80: one line of `jls -n jid name path host.hostname ip4.addr` —
+// space-separated key=value pairs, a value with spaces in double quotes
+// — into the value of `key` ("" when the line has no such key). The
+// jls(8) fallback of JailQuery read `jls -N`, whose first column is the
+// jail's NAME: a named jail (every rootless one) parsed as jid 0 and
+// was never found.
+std::string jlsField(const std::string &line, const std::string &key);
+
+// 1.1.82: `sh -c <this> sh <iface>` exits 0 when the interface has an
+// IPv4 address. Shell built-ins and ifconfig(8) only: a crate's base has
+// no grep.
+std::string ifaceHasInet4Script();
+
 // 1.1.72: the <N> of "<name>_pid<N>" (the last well-formed _pid suffix,
 // as containerNameOf strips it); false when there is none. A pf anchor
 // crate/<name>_pid<N> belongs to the `crate run` with pid N — on the
 // root path the jail itself is named by its jid, so `crate clean` cannot
 // match anchors against kernel jail names.
 bool jailXnamePid(const std::string &jailName, long &pidOut);
+
+// 1.1.82: what `static-mac` hashes with the container's name: the
+// interface's role. The main bridge interface keys as "epair0a" and the
+// main netgraph one as "ngeth0" — the names a jail alone on the host
+// gets, so the MAC such a jail had before stays; an extra interface
+// keys as "extra<i>".
+std::string staticMacKey(const std::string &mode, int extraIndex);
+
+// 1.1.82: the VLAN interface crate creates in the jail for `vlan: <id>`
+// on parentIface: "<parent>.<id>" (ifconfig(8)'s own notation), or
+// "vlan<id>" when that would not fit an interface name.
+std::string vlanIfaceName(const std::string &parentIface, int vlanId);
+// 1.1.82: an interface name as rc.conf(5) spells it in ifconfig_<name>:
+// what is not a letter or a digit becomes '_' ("epair0b.10" ->
+// "epair0b_10") — a '.' there is a shell syntax error for every rc script.
+std::string rcConfIfaceName(const std::string &iface);
+
+// 1.1.82: the netgraph path of a crate bridge's eiface — the peer on
+// the bridge's link2 hook. A path that ends in a hook takes no ':'.
+std::string netgraphEifacePath(const std::string &bridgeNode);
 
 // 1.1.74: the ng_bridge node of a netgraph-mode interface:
 // "crate_br_<jid>_<seq>" — short enough for NG_NODESIZ (31 chars), only
@@ -73,6 +106,29 @@ std::string netgraphBridgeNodeName(int jid, unsigned seq);
 // 1.1.74: the node name from `ngctl show <path>` output ("  Name: ngeth0
 // Type: eiface ..."); "" when there is none.
 std::string ngctlShowName(const std::string &showOutput);
+// 1.1.82: the interface name from an eiface's reply to `getifname`
+// ("Args:\t\"ngeth0\""); "" when there is none. The node's NAME is not
+// the interface's: with another node called ngeth0 around, the eiface
+// stays <unnamed> while its interface is ngeth0 all the same.
+std::string ngctlIfName(const std::string &msgReply);
+
+// 1.1.83: a host that resolves through its own local_unbound has
+// `nameserver 127.0.0.1` in resolv.conf — an address that means the jail
+// itself once it is copied there. isLoopbackResolver tells that case;
+// unboundForwarders reads the resolvers unbound forwards to (the
+// `forward-addr:` lines of /var/unbound/forward.conf, IPv4 only, without
+// an @port suffix), which the jail can reach through the NAT.
+bool isLoopbackResolver(const std::string &nameserver);
+std::vector<std::string> unboundForwarders(const std::string &forwardConf);
+
+// 1.1.83: the address of the newest lease in dhclient's lease file
+// (/var/db/dhclient.leases.<iface>: `fixed-address 10.0.3.15;` in the
+// last block), "" when there is none.
+std::string dhclientLeaseAddress(const std::string &leasesText);
+
+// 1.1.83: the MAC in `ifconfig <iface>` output ("ether
+// 52:54:00:aa:00:02"; not the "hwaddr" line), "" when there is none.
+std::string ifconfigEther(const std::string &ifconfigOut);
 
 // 1.1.70: the container name of a RUNNING jail. The privops path names
 // the jail "<name>_pid<N>" (containerNameOf); the root path creates it
@@ -110,12 +166,26 @@ ContainerChoice chooseContainer(const std::vector<JailRef> &jails, const std::st
 // data from another process and used to be substr()'d blindly.
 bool epairUnit(const std::string &ifname, unsigned &unitOut);
 
+// 1.1.83: the firewall that translates for a bridge jail on a
+// network_pool: `configured` (firewall_backend of crate.yml) when it is
+// "pf", "ipfw" or "none"; else pf when the kernel has it, else ipfw when
+// the kernel has it, else "ipfw" for a run that may load it and "" for
+// one that may not.
+std::string autoFwBackend(const std::string &configured, bool pfPresent, bool ipfwPresent,
+                          bool mayLoadIpfw);
+
+// 1.1.83: does this jail need the host to route IPv4 — NAT mode, or a
+// bridge jail that takes its address from a configured network_pool.
+bool needsIp4Forwarding(bool natMode, bool bridgeIpAuto, bool poolConfigured);
+
 // 1.1.44: NAT-mode IPv6 point-to-point address for epair pair `num`,
 // idx 0 = host side, 1 = jail side. Each pair gets its own /126:
-// fd00:cra7:e::<0x100 + 4*num + 1 + idx>, with the offset spread over
+// <kNatUlaPrefix>::<0x100 + 4*num + 1 + idx>, with the offset spread over
 // two hextets once it exceeds 0xffff (the old "100 + 2*num" layout put
 // pairs n and n+1 into one /126 on two different host interfaces, and
 // printed an invalid literal past 0xffff).
+// 1.1.83: the prefix was "fd00:cra7:e" — not hexadecimal.
+constexpr const char *kNatUlaPrefix = "fd00:c7a7:e";      // the /48 of NAT-mode jails
 std::string epairIp6(unsigned num, unsigned idx);
 
 // 1.1.64 (TODO §17.7, firejail --noroot): the jail account the container

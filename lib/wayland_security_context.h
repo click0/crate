@@ -21,8 +21,10 @@
 // the compositor's policy: wlroots / sway 1.9+, KWin 6, Mutter 46 and
 // later have it). crate makes that socket and mounts IT in the jail.
 //
-// The socket lives in a private 0700 directory under the operator's
-// XDG_RUNTIME_DIR; the compositor stops listening when `keepFd` — the
+// The socket lives in a private directory under the operator's
+// XDG_RUNTIME_DIR (made 0700; `crate run` opens it to 0711 when it
+// mounts it in the jail — 1.1.80 — and XDG_RUNTIME_DIR, which must be
+// 0700, is what keeps other users away); the compositor stops listening when `keepFd` — the
 // write end of a pipe whose read end the compositor holds — is closed,
 // which also happens when crate dies.
 //

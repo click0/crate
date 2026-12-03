@@ -3,6 +3,7 @@
 // Network interface operations using libifconfig with fallback to ifconfig(8).
 
 #include "ifconfig_ops.h"
+#include "bridge_pure.h"   // 1.1.82
 #include "pathnames.h"
 #include "util.h"
 #include "err.h"
@@ -330,7 +331,7 @@ std::string createVlan(const std::string &parentIface, int vlanId) {
 void createNamedInterface(const std::string &name) {
 #ifdef HAVE_LIBIFCONFIG
   auto *h = getHandle();
-  if (h) {
+  if (h && BridgePure::isClonerName(name)) {   // 1.1.82: other names need create + name
     char buf[IFNAMSIZ];
     std::strncpy(buf, name.c_str(), sizeof(buf) - 1);
     buf[sizeof(buf) - 1] = '\0';
@@ -339,9 +340,11 @@ void createNamedInterface(const std::string &name) {
     // Fall through to ifconfig(8).
   }
 #endif
-  Util::execCommand(
-    {CRATE_PATH_IFCONFIG, name, "create"},
-    "create named interface");
+  // 1.1.82: BridgePure::createArgv — "crate0" is `bridge create name crate0`
+  std::vector<std::string> argv{CRATE_PATH_IFCONFIG};
+  for (const auto &a : BridgePure::createArgv(name)) argv.push_back(a);
+  // (output read and dropped: `ifconfig bridge create name X` prints X)
+  Util::execCommandGetOutput(argv, "create named interface");
 }
 
 }

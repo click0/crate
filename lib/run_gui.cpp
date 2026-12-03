@@ -410,7 +410,7 @@ static RunAtEnd startVnc(unsigned displayNum, unsigned &vncPort,
 static RunAtEnd startWebsockify(unsigned vncPort, unsigned &actualWsPort,
                                 const std::string &bind, const std::string &bind6,
                                 bool logProgress) {
-  requireTool(CRATE_PATH_WEBSOCKIFY, "py311-websockify");
+  requireTool(CRATE_PATH_WEBSOCKIFY, "py312-websockify (the pyNN- of the default Python: pkg search websockify)");
 
   unsigned wsPort = vncPort + 100; // e.g. 5910 -> 6010
   wsPort = findAvailablePort(wsPort, !bind6.empty());
@@ -421,12 +421,20 @@ static RunAtEnd startWebsockify(unsigned vncPort, unsigned &actualWsPort,
     listens.push_back(RunGuiPure::websockifyListenArg(bind6, wsPort));
 
   // Detect noVNC web directory
+  // 1.1.80: the first candidate that holds vnc.html. The www/novnc
+  // package installs /usr/local/libexec/novnc, which was not looked at:
+  // websockify ran without --web and answered the noVNC page with 405.
   std::string webDir;
-  struct stat st;
-  if (::stat("/usr/local/share/novnc", &st) == 0)
-    webDir = "/usr/local/share/novnc";
-  else if (::stat("/usr/local/share/noVNC", &st) == 0)
-    webDir = "/usr/local/share/noVNC";
+  for (const auto &dir : RunGuiPure::novncWebDirCandidates()) {
+    struct stat st;
+    if (::stat((dir + "/vnc.html").c_str(), &st) == 0) {
+      webDir = dir;
+      break;
+    }
+  }
+  if (webDir.empty())
+    std::cerr << rang::fg::yellow << "gui: no noVNC files found (pkg install novnc) — "
+                 "websockify will proxy VNC but serve no vnc.html" << rang::style::reset << std::endl;
 
   auto killAll = [logProgress](const std::vector<pid_t> &pids) {
     for (pid_t wsPid : pids) {
@@ -521,6 +529,75 @@ static std::string makeOwnXSocketDir(unsigned dispNum, bool hostDisplay = false)
     ERR2("x11", "chmod " << dir << ": " << strerror(e))
   }
   return dir;
+}
+
+// 1.1.80: the host sockets of the operator's session in the jail's
+// XDG_RUNTIME_DIR (RunGuiPure::waylandRawDirTemplate says why a
+// directory and a symlink instead of a mount of the socket itself).
+//
+// XDG_RUNTIME_DIR must be the operator's alone (0700, as the XDG spec
+// has it): the directories below get 0711 so the jail's user can reach
+// the socket through the mount, and the directory above is then what
+// keeps other users of the host away.
+static void requirePrivateRuntimeDir(const std::string &xdgRuntimeDir) {
+  struct stat st;
+  if (::stat(xdgRuntimeDir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+    ERR("XDG_RUNTIME_DIR " << xdgRuntimeDir << " is not a directory")
+  if ((st.st_mode & 077) != 0)
+    ERR("XDG_RUNTIME_DIR " << xdgRuntimeDir << " is accessible to other users (it must be mode "
+        "0700) — its sockets are not handed to a jail")
+}
+
+// A new private directory for hard links to host sockets.
+static std::string makeHostSocketDir(const std::string &dirTemplate) {
+  std::string dir = dirTemplate;
+  if (::mkdtemp(&dir[0]) == nullptr)
+    ERR("mkdtemp " << dirTemplate << ": " << strerror(errno))
+  if (::chmod(dir.c_str(), 0711) != 0) {
+    const int e = errno;
+    ::rmdir(dir.c_str());
+    ERR("chmod " << dir << ": " << strerror(e))
+  }
+  return dir;
+}
+
+// <dir>/<leaf> becomes a hard link to hostSock, which must be a socket.
+static void linkHostSocket(const std::string &hostSock, const std::string &dir, const std::string &leaf) {
+  const auto link = dir + "/" + leaf;
+  if (::linkat(AT_FDCWD, hostSock.c_str(), AT_FDCWD, link.c_str(), 0) != 0) {
+    const int e = errno;
+    ERR("could not link " << hostSock << " for the jail: " << strerror(e)
+        << (e == EPERM ? " (security.bsd.hardlink_check_uid, and the socket is another user's?)" : ""))
+  }
+  struct stat st;
+  if (::lstat(link.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) {
+    ::unlink(link.c_str());
+    ERR(hostSock << " is not a socket")
+  }
+}
+
+// The symlink <jail>/tmp/wayland/<rel> -> into the mounted directory,
+// made beneath the jail's root; whatever an earlier run left at that
+// name (the jail's /tmp may persist) is replaced.
+static void jailSocketSymlink(const std::string &jailPath, const std::string &rel,
+                              const std::string &mountName) {
+  const std::string full = "/tmp/wayland/" + rel;
+  const auto slash = full.rfind('/');
+  const std::string dirRel = full.substr(0, slash), name = full.substr(slash + 1);
+  FsBeneath::mkdirs(jailPath, "/tmp/wayland", 0700);
+  // a sub-directory ("pulse") is the jail user's to pass through: the
+  // runtime directory above is what is private
+  if (dirRel != "/tmp/wayland")
+    FsBeneath::mkdirs(jailPath, dirRel, 0755);
+  const int dfd = FsBeneath::openDirectory(jailPath, dirRel);
+  const auto target = RunGuiPure::jailSocketLinkTarget(mountName, rel);
+  ::unlinkat(dfd, name.c_str(), 0);
+  if (::symlinkat(target.c_str(), dfd, name.c_str()) != 0) {
+    const int e = errno;
+    ::close(dfd);
+    ERR("symlink " << full << " in the jail: " << strerror(e))
+  }
+  ::close(dfd);
 }
 
 // Common helper: start VNC + websockify, register entry, return cleanup
@@ -1066,6 +1143,15 @@ RunAtEnd setupX11(const Spec &spec, const std::string &jailPath,
   // 1.1.78: the restricted socket, when one is made (below); closed and
   // removed by the returned cleanup, or here when this throws.
   RunAtEnd removeWaylandContext;
+  // 1.1.80: host directories of hard links made for this run: {dir, links}
+  auto hostSocketDirs = std::make_shared<std::vector<std::pair<std::string, std::vector<std::string>>>>();
+  RunAtEnd removeHostSocketDirs([hostSocketDirs]() {
+    for (const auto &d : *hostSocketDirs) {
+      for (const auto &leaf : d.second)
+        ::unlink((d.first + "/" + leaf).c_str());
+      ::rmdir(d.first.c_str());
+    }
+  });
   if ((isAutoFlow || isWaylandFlow) && waylandDisplay != nullptr && xdgRuntimeDir != nullptr) {
     auto sockBasename = RunGuiPure::parseWaylandDisplay(waylandDisplay);
     if (sockBasename.empty()) {
@@ -1076,7 +1162,9 @@ RunAtEnd setupX11(const Spec &spec, const std::string &jailPath,
                 << rang::style::reset << std::endl;
     } else {
       std::string hostSock = std::string(xdgRuntimeDir) + "/" + sockBasename;
-      if (Util::Fs::fileExists(hostSock)) {
+      // 1.1.80: socketExists — fileExists() is "a regular file" since
+      // 1.1.46 and never found the socket: nothing was bound at all
+      if (Util::Fs::socketExists(hostSock)) {
         // 1.1.78: not the compositor's own socket but one it restricts —
         // a security context (lib/wayland_security_context.h) — when the
         // compositor can make one and gui/wayland_security_context does
@@ -1115,12 +1203,28 @@ RunAtEnd setupX11(const Spec &spec, const std::string &jailPath,
         }
         const bool rawSocket = (bindSock == hostSock);
         try {
+          // 1.1.80: the socket's directory, read-only, and a symlink —
+          // this mounted the socket over an empty file, which nullfs
+          // refuses (EINVAL), so no jail ever got a Wayland socket.
+          requirePrivateRuntimeDir(xdgRuntimeDir);
+          std::string wlDir;
+          if (rawSocket) {
+            // the compositor's own socket: a hard link in a directory of ours
+            wlDir = makeHostSocketDir(RunGuiPure::waylandRawDirTemplate(xdgRuntimeDir));
+            hostSocketDirs->push_back({wlDir, {sockBasename}});
+            linkHostSocket(hostSock, wlDir, sockBasename);
+          } else {
+            // the security context's directory holds the socket itself
+            wlDir = bindSock.substr(0, bindSock.rfind('/'));
+            if (::chmod(wlDir.c_str(), 0711) != 0)
+              ERR("chmod " << wlDir << ": " << strerror(errno))
+          }
           FsBeneath::mkdirs(jailPath, "/tmp/wayland", 0700);   // 1.1.77
-          // Pre-create an empty file at the target so nullfs has
-          // something to mount over (FreeBSD nullfs needs a target).
+          const auto wlMount = std::string("/tmp/wayland/") + RunGuiPure::kJailWaylandMount;
+          FsBeneath::mkdirs(jailPath, wlMount, 0755);
+          mount(new Mount("nullfs", J(wlMount), wlDir, MNT_RDONLY | MNT_IGNORE));
+          jailSocketSymlink(jailPath, sockBasename, RunGuiPure::kJailWaylandMount);
           auto jailSockTarget = J("/tmp/wayland/") + sockBasename;
-          ensureMountTargetFile(jailPath, "/tmp/wayland/" + sockBasename);
-          mount(new Mount("nullfs", jailSockTarget, bindSock, MNT_IGNORE));
           setJailEnv("XDG_RUNTIME_DIR", "/tmp/wayland");
           setJailEnv("WAYLAND_DISPLAY", sockBasename);
           // 1.1.78: why it is the raw socket after all
@@ -1149,8 +1253,13 @@ RunAtEnd setupX11(const Spec &spec, const std::string &jailPath,
                     << hostSock << " (" << ex.what() << ")"
                     << rang::style::reset << std::endl;
         }
-      } else if (logProgress) {
-        std::cerr << rang::fg::gray
+      } else if (isWaylandFlow) {
+        // 1.1.80: the mode asks for exactly this socket — say so
+        ERR("gui.mode=wayland: no Wayland socket at " << hostSock
+            << " (WAYLAND_DISPLAY / XDG_RUNTIME_DIR of this shell)")
+      } else {
+        // 1.1.80: not only with logProgress — the jail gets no Wayland display
+        std::cerr << rang::fg::yellow
                   << "gui: auto: WAYLAND_DISPLAY set but socket "
                   << hostSock << " not found; skipping Wayland mount"
                   << rang::style::reset << std::endl;
@@ -1169,69 +1278,48 @@ RunAtEnd setupX11(const Spec &spec, const std::string &jailPath,
   // none of these files). The mkdir is idempotent (the Wayland
   // branch may have already created it).
   if ((isAutoFlow || isWaylandFlow) && xdgRuntimeDir != nullptr) {
-    bool anyBound = false;
-    for (const auto &sockName : RunGuiPure::pipewireSocketNames()) {
-      auto hostSock = std::string(xdgRuntimeDir) + "/" + sockName;
-      if (!Util::Fs::fileExists(hostSock)) continue;
+    // 1.1.80: PipeWire's sockets and PulseAudio's compat socket
+    // ("pulse/native", in a sub-directory by Pulse convention) the same
+    // way as the Wayland socket: hard links in one private directory,
+    // mounted read-only, symlinks at the usual names. They were mounted
+    // one by one over empty files, which nullfs refuses for a socket.
+    std::vector<std::string> audio;   // paths below XDG_RUNTIME_DIR
+    for (const auto &sockName : RunGuiPure::pipewireSocketNames())
+      if (Util::Fs::socketExists(std::string(xdgRuntimeDir) + "/" + sockName))   // 1.1.80: was fileExists
+        audio.push_back(sockName);
+    if (Util::Fs::socketExists(std::string(xdgRuntimeDir) + "/" + RunGuiPure::pulseSocketRelpath()))
+      audio.push_back(RunGuiPure::pulseSocketRelpath());
+    if (!audio.empty()) {
       try {
+        requirePrivateRuntimeDir(xdgRuntimeDir);
+        const auto auDir = makeHostSocketDir(RunGuiPure::audioSocketDirTemplate(xdgRuntimeDir));
+        hostSocketDirs->push_back({auDir, {}});
         FsBeneath::mkdirs(jailPath, "/tmp/wayland", 0700);   // 1.1.77
-        auto jailSockTarget = J("/tmp/wayland/") + sockName;
-        ensureMountTargetFile(jailPath, "/tmp/wayland/" + sockName);   // empty mount target
-        mount(new Mount("nullfs", jailSockTarget, hostSock, MNT_IGNORE));
-        anyBound = true;
-        if (logProgress)
-          std::cerr << rang::fg::gray << "gui: auto: bound PipeWire socket "
-                    << hostSock << " -> " << jailSockTarget
-                    << rang::style::reset << std::endl;
-      } catch (const std::exception &ex) {
-        std::cerr << rang::fg::yellow
-                  << "gui: auto: failed to bind PipeWire socket "
-                  << hostSock << " (" << ex.what() << ")"
-                  << rang::style::reset << std::endl;
-      }
-    }
-    if (anyBound) {
-      // PipeWire reads XDG_RUNTIME_DIR; only set it here when the
-      // Wayland branch above didn't already (Wayland branch sets
-      // it to /tmp/wayland too — same value, idempotent).
-      setJailEnv("XDG_RUNTIME_DIR", "/tmp/wayland");
-    }
-  }
-
-  // 0.8.47: PulseAudio compat socket bind. Lives under a
-  // `pulse/` sub-directory of $XDG_RUNTIME_DIR (per Pulse
-  // convention), so a flat bind doesn't work — we need to
-  // create the subdir in the jail before nullfs-binding the
-  // socket file. Apps still on PulseAudio (Discord, OBS Pulse
-  // backend, some legacy Qt) need this; modern firefox /
-  // chromium prefer PipeWire native and don't.
-  // Best-effort: missing source skipped silently
-  // (PipeWire-only systems don't need PulseAudio compat).
-  if ((isAutoFlow || isWaylandFlow) && xdgRuntimeDir != nullptr) {
-    auto pulseRel = RunGuiPure::pulseSocketRelpath();   // "pulse/native"
-    auto hostPulse = std::string(xdgRuntimeDir) + "/" + pulseRel;
-    if (Util::Fs::fileExists(hostPulse)) {
-      try {
-        // 1.1.77: /tmp/wayland and the socket's own directory (e.g.
-        // "/tmp/wayland/pulse") through FsBeneath
-        const auto relTarget = "/tmp/wayland/" + pulseRel;
-        auto jailSockTarget = J(relTarget);
-        FsBeneath::mkdirs(jailPath, relTarget.substr(0, relTarget.rfind('/')), 0700);
-        ensureMountTargetFile(jailPath, relTarget);   // empty mount target
-        mount(new Mount("nullfs", jailSockTarget, hostPulse, MNT_IGNORE));
-        // PulseAudio reads XDG_RUNTIME_DIR (same as PipeWire) —
-        // already set above when PipeWire bound; setting again
-        // is idempotent.
+        const auto auMount = std::string("/tmp/wayland/") + RunGuiPure::kJailAudioMount;
+        FsBeneath::mkdirs(jailPath, auMount, 0755);
+        mount(new Mount("nullfs", J(auMount), auDir, MNT_RDONLY | MNT_IGNORE));
+        for (const auto &rel : audio) {
+          const auto hostSock = std::string(xdgRuntimeDir) + "/" + rel;
+          try {
+            const auto leaf = RunGuiPure::flatSocketLeaf(rel);
+            linkHostSocket(hostSock, auDir, leaf);
+            hostSocketDirs->back().second.push_back(leaf);
+            jailSocketSymlink(jailPath, rel, RunGuiPure::kJailAudioMount);
+            if (logProgress)
+              std::cerr << rang::fg::gray << "gui: auto: bound sound socket "
+                        << hostSock << " -> " << J("/tmp/wayland/") << rel
+                        << rang::style::reset << std::endl;
+          } catch (const std::exception &ex) {
+            std::cerr << rang::fg::yellow << "gui: auto: failed to bind sound socket "
+                      << hostSock << " (" << ex.what() << ")" << rang::style::reset << std::endl;
+          }
+        }
+        // PipeWire and PulseAudio look in XDG_RUNTIME_DIR (the Wayland
+        // branch sets the same value)
         setJailEnv("XDG_RUNTIME_DIR", "/tmp/wayland");
-        if (logProgress)
-          std::cerr << rang::fg::gray << "gui: auto: bound PulseAudio socket "
-                    << hostPulse << " -> " << jailSockTarget
-                    << rang::style::reset << std::endl;
       } catch (const std::exception &ex) {
-        std::cerr << rang::fg::yellow
-                  << "gui: auto: failed to bind PulseAudio socket "
-                  << hostPulse << " (" << ex.what() << ")"
-                  << rang::style::reset << std::endl;
+        std::cerr << rang::fg::yellow << "gui: auto: failed to bind the sound sockets ("
+                  << ex.what() << ")" << rang::style::reset << std::endl;
       }
     }
   }
@@ -1254,7 +1342,8 @@ RunAtEnd setupX11(const Spec &spec, const std::string &jailPath,
   auto ownerPid = ::getpid();
   return RunAtEnd([ownerPid,
                    removeSharedXDir = std::make_shared<RunAtEnd>(std::move(removeSharedXDir)),
-                   removeWaylandContext = std::make_shared<RunAtEnd>(std::move(removeWaylandContext))]() {
+                   removeWaylandContext = std::make_shared<RunAtEnd>(std::move(removeWaylandContext)),
+                   removeHostSocketDirs = std::make_shared<RunAtEnd>(std::move(removeHostSocketDirs))]() {
     try {
       auto reg = Ctx::GuiRegistry::lock();
       reg->unregisterEntry(ownerPid);
@@ -1262,6 +1351,7 @@ RunAtEnd setupX11(const Spec &spec, const std::string &jailPath,
     } catch (...) {}
     removeSharedXDir->doNow();
     removeWaylandContext->doNow();
+    removeHostSocketDirs->doNow();   // 1.1.80: the raw Wayland / sound socket links
   });
 }
 
@@ -1370,6 +1460,38 @@ void setupDbus(const Spec &spec, const std::string &jailPath,
   }
 }
 
+RunAtEnd bindHostSocketAtSamePath(const std::string &jailPath,
+                                  std::list<std::unique_ptr<Mount>> &mounts,
+                                  const std::string &sockPath) {
+  const auto slash = sockPath.rfind('/');
+  if (slash == std::string::npos || slash == 0 || slash + 1 == sockPath.size())
+    ERR("shared socket " << sockPath << ": an absolute path below a directory is needed")
+  const std::string dir = sockPath.substr(0, slash), leaf = sockPath.substr(slash + 1);
+  const auto hostDir = makeHostSocketDir(RunGuiPure::hostSocketDirTemplate(sockPath));
+  auto linked = std::make_shared<bool>(false);
+  RunAtEnd cleanup([hostDir, leaf, linked]() {
+    if (*linked)
+      ::unlink((hostDir + "/" + leaf).c_str());
+    ::rmdir(hostDir.c_str());
+  });
+  linkHostSocket(sockPath, hostDir, leaf);
+  *linked = true;
+  const std::string mountName = RunGuiPure::jailSocketMountName(sockPath);
+  FsBeneath::mkdirs(jailPath, dir, 0755);
+  FsBeneath::mkdirs(jailPath, dir + "/" + mountName, 0755);
+  mounts.push_front(std::unique_ptr<Mount>(
+      new Mount("nullfs", STR(jailPath << dir << "/" << mountName), hostDir, MNT_RDONLY | MNT_IGNORE)));
+  mounts.front()->mount();
+  const int dfd = FsBeneath::openDirectory(jailPath, dir);
+  ::unlinkat(dfd, leaf.c_str(), 0);   // a placeholder, or what an earlier run left
+  const int rc = ::symlinkat((mountName + "/" + leaf).c_str(), dfd, leaf.c_str());
+  const int e = errno;
+  ::close(dfd);
+  if (rc != 0)
+    ERR("symlink " << sockPath << " in the jail: " << strerror(e))
+  return cleanup;
+}
+
 RunAtEnd setupCompositor(const Spec &spec, const std::string &jailPath,
                          const std::string &jailXname,
                          const std::string &jidStr,
@@ -1414,17 +1536,19 @@ RunAtEnd setupCompositor(const Spec &spec, const std::string &jailPath,
   // open DRM master + input. /dev/dri/* and /dev/input/* are unhidden
   // pre-jail in lib/run.cpp.
   std::string seatdSock;
+  RunAtEnd removeSeatdHostDir;   // 1.1.80: the host directory made for the seatd socket
   if (CompositorPure::needsSeatd(backend)) {
     for (const auto &cand : CompositorPure::seatdSocketCandidates()) {
-      if (!Util::Fs::fileExists(cand))
+      if (!Util::Fs::socketExists(cand))   // 1.1.80: was fileExists — seatd was never bound
         continue;
       try {
-        std::string target = J(cand);
-        // 1.1.77: through FsBeneath (cand is absolute, e.g. /var/run/seatd.sock)
-        FsBeneath::mkdirs(jailPath, cand.substr(0, cand.rfind('/')), 0755);
-        ensureMountTargetFile(jailPath, cand);
-        mount(new Mount("nullfs", target, cand, MNT_IGNORE));
-        seatdSock = cand;   // bound at the same path inside the jail
+        // 1.1.80: a hard link in a private directory beside the socket,
+        // that directory mounted read-only, a symlink at the socket's
+        // path (1.1.81: bindHostSocketAtSamePath, shared with
+        // socket_proxy/share). Not run on hardware: the drm backend
+        // needs a GPU.
+        removeSeatdHostDir = bindHostSocketAtSamePath(jailPath, mounts, cand);
+        seatdSock = cand;   // reached at the same path inside the jail
         break;
       } catch (const std::exception &ex) {
         std::cerr << rang::fg::yellow
@@ -1497,7 +1621,7 @@ RunAtEnd setupCompositor(const Spec &spec, const std::string &jailPath,
     // wayvnc doesn't race ahead and fail to connect.
     std::string sockPath = J(runtimeDir) + "/" + CompositorPure::defaultWaylandSocket();
     for (int i = 0; i < 100; i++) {
-      if (Util::Fs::fileExists(sockPath)) break;
+      if (Util::Fs::socketExists(sockPath)) break;   // 1.1.80: was fileExists — always the full 5 s
       ::usleep(50000);
     }
 
@@ -1547,7 +1671,8 @@ RunAtEnd setupCompositor(const Spec &spec, const std::string &jailPath,
               << rang::style::reset << std::endl;
 
   auto ownerPid = ::getpid();
-  return RunAtEnd([comp, wayvnc, ownerPid, logProgress]() mutable {
+  return RunAtEnd([comp, wayvnc, ownerPid, logProgress,
+                   removeSeatdHostDir = std::make_shared<RunAtEnd>(std::move(removeSeatdHostDir))]() mutable {
     try {
       auto reg = Ctx::GuiRegistry::lock();
       reg->unregisterEntry(ownerPid);
@@ -1562,6 +1687,7 @@ RunAtEnd setupCompositor(const Spec &spec, const std::string &jailPath,
                 << rang::style::reset << std::endl;
     JailExec::signalSpawned(comp, SIGTERM);
     JailExec::waitSpawned(comp);
+    removeSeatdHostDir->doNow();   // 1.1.80
   });
 }
 

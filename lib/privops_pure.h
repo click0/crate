@@ -467,6 +467,9 @@ struct DeleteIpfwNatReq {
 // understands and what a spec's `auto_create_bridge` can ask for.
 struct CreateBridgeReq {
   std::string name;
+  // 1.1.82: also give the new bridge the gateway address of the
+  // DAEMON's network_pool (crate.yml) — the caller names no address.
+  bool poolGateway = false;
 };
 
 // 1.1.57: shared firewall state (see Verb::AcquireFwLease). `slot` asks
@@ -477,6 +480,10 @@ struct AcquireFwLeaseReq {
   bool slot = false;
   bool fwd4 = false;
   bool fwd6 = false;
+  // 1.1.85: a reference on the two bridge pfil sysctls. The daemon takes
+  // it only when ITS crate.yml has firewall_bridge_pfil: true; otherwise
+  // the field is ignored and the caller finds the sysctls as they were.
+  bool bridgePfil = false;
 };
 
 struct ReleaseFwLeaseReq {
@@ -554,6 +561,9 @@ struct SignalJailReq {
   unsigned    jid = 0;
   std::string signal;          // "TERM", "KILL", "HUP", "INT"
 };
+// 1.1.80: the number of a signal validateSignalJail accepts (the same on
+// FreeBSD and Linux: 15, 9, 1, 2); 0 for any other name.
+int signalNumber(const std::string &name);
 
 // 1.1.40: exec_in_jail. `argv[0]` is the absolute path of the program
 // INSIDE the jail (no PATH search — the daemon execve()s it after

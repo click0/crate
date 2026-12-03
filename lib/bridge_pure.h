@@ -10,8 +10,35 @@
 //
 
 #include <string>
+#include <vector>
 
 namespace BridgePure {
+
+// 1.1.82: the description crate gives a bridge it creates
+// (`auto_create_bridge`, `mode: auto`). A bridge that carries it is
+// removed when its last member leaves; one that does not is the
+// operator's and is never touched.
+extern const char *const kAutoBridgeDescription;
+
+// 1.1.82: ifconfig(8) arguments that create the bridge `name`:
+// {"bridge7", "create"} for a cloner name, {"bridge", "create", "name",
+// "crate0"} for any other — `ifconfig crate0 create` is "SIOCIFCREATE2:
+// Invalid argument", which is what `mode: auto` ran on a host without
+// default_bridge.
+std::vector<std::string> createArgv(const std::string &name);
+bool isClonerName(const std::string &name);   // bridge<N>
+// createArgv joined with spaces, for a message
+std::string createCommandArgs(const std::string &name);
+
+// 1.1.82: from `ifconfig <bridge>` output.
+std::vector<std::string> members(const std::string &ifconfigOutput);
+bool isAutoCreated(const std::string &ifconfigOutput);
+
+// 1.1.83: a bridge crate made, with no member left besides `ownMember`
+// (the caller's epair half, "" when it is out already) — the one to
+// remove. Both the root path and crated's bridge_del_member ask this.
+bool isUnusedAutoBridge(const std::string &ifconfigOut, const std::string &ownMember = "");
+bool hasInet4(const std::string &ifconfigOutput, const std::string &addr);
 
 // What the runtime should do given (existing, autoCreateOptIn) state.
 enum class Action {

@@ -22,7 +22,8 @@ service crated start
 
 # 0.2 verify version
 crate --version           # expect 1.1.16+
-crated --version 2>&1     # same
+crated --version 2>&1     # same — from 1.1.80 on. An older crated has no such flag and
+                          # STARTS A SECOND DAEMON instead, which takes the sockets over
 
 # 0.3 (optional, enables the 1.1.15 gate). Since 1.1.39 a rootless
 # `crate run` puts jail directories under /var/run/crate/<uid>/ (crated
@@ -44,6 +45,79 @@ cat /tmp/onhw-report.txt
 A clean run prints `PASSED=N FAILED=0 SKIPPED=M`. `SKIP` is normal for
 optional components (wayvnc, seatd, GPU). `FAIL` is a real defect — keep
 the output and file a regression.
+
+---
+
+## 0a. No hardware at hand: FreeBSD in QEMU
+
+Most of this runbook needs a jail, ZFS and a network stack, not a
+particular machine: a FreeBSD guest under QEMU is enough, also without
+KVM (plain emulation, TCG) — a Linux container or a CI runner will do.
+It is slow (a `crate create` takes minutes, a full build of `crate`
+about half an hour on 4 cores) but it is a real kernel. 1.1.80 is what
+the first such run found. What a guest cannot show: a GPU (`gui/mode:
+gpu`, the `drm` backend, seatd) and real sound hardware.
+
+```sh
+# on the Linux side
+apt-get install -y qemu-system-x86 qemu-utils genisoimage openssh-client
+V=14.5   # a release listed under https://download.freebsd.org/releases/VM-IMAGES/
+curl -LO https://download.freebsd.org/releases/VM-IMAGES/$V-RELEASE/amd64/Latest/FreeBSD-$V-RELEASE-amd64-BASIC-CLOUDINIT-zfs.qcow2.xz
+xz -d FreeBSD-*.qcow2.xz && mv FreeBSD-*.qcow2 fbsd.qcow2 && qemu-img resize fbsd.qcow2 24G
+ssh-keygen -q -t ed25519 -N "" -f id
+
+# the cloud-init seed: the key for root, sshd on
+mkdir cidata && printf 'instance-id: crate-vm\nlocal-hostname: cratevm\n' > cidata/meta-data
+{ echo '#cloud-config'; echo 'runcmd:'
+  echo '  - mkdir -p /root/.ssh'
+  echo "  - echo '$(cat id.pub)' > /root/.ssh/authorized_keys"
+  echo '  - chmod 700 /root/.ssh'
+  echo "  - echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config"
+  echo "  - echo 'UseDNS no' >> /etc/ssh/sshd_config"
+  echo '  - sysrc sshd_enable=YES'
+  echo '  - service sshd restart'; } > cidata/user-data
+genisoimage -quiet -output cidata.iso -volid cidata -joliet -rock cidata/user-data cidata/meta-data
+
+qemu-system-x86_64 -accel tcg,thread=multi -cpu Nehalem -smp 4 -m 6G \
+  -drive file=fbsd.qcow2,if=virtio,cache=unsafe -drive file=cidata.iso,media=cdrom,readonly=on \
+  -netdev user,id=n0,ipv4=on,ipv6=on,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n0 \
+  -display none -serial file:serial.log -daemonize
+ssh -i id -p 2222 -o ConnectTimeout=90 root@127.0.0.1   # a minute or two after the start
+```
+
+What cost time the first time:
+
+- `-cpu Nehalem` (no AVX). With `-cpu max` or a Haswell model the
+  kernel panics a second into the boot, in the SIMD code the ZFS module
+  tries out — an emulation fault, not a FreeBSD one. With KVM
+  (`-accel kvm -cpu host`) none of this applies.
+- `ipv4=on,ipv6=on` together: `ipv6=on` alone turns IPv4 off in QEMU's
+  user network, and the guest then gets no DHCP lease.
+- The plain VM image has its console on the screen only; the
+  `BASIC-CLOUDINIT` one has a serial console and takes the seed above.
+- For the network modes (§4x) give the guest NICs of its own to hand
+  out — bridging or passing through the one SSH comes in on is how to
+  lose the guest. Each `-netdev user` is a separate network with its
+  own DHCP server and router advertisements:
+  `-netdev user,id=n1,ipv4=on,ipv6=on,net=10.0.3.0/24,ipv6-net=fec1::/64
+  -device virtio-net-pci,netdev=n1` (and an `n2` on 10.0.4.0/24). They
+  come up as `vtnet1` and `vtnet2`.
+- Behind a TLS-inspecting proxy `pkg` and `fetch` in the guest do not
+  trust the certificate. Point pkg at plain HTTP — the packages are
+  signed — with a `/usr/local/etc/pkg/repos/FreeBSD.conf` holding
+  `FreeBSD: { url: "http://pkg.FreeBSD.org/${ABI}/quarterly", mirror_type: "none" }`,
+  and put `base.txz` of the guest's release into
+  `/var/cache/crate/$(sysctl -n kern.osrelease)/base.txz` yourself. A
+  spec with `pkg/install` still needs HTTPS from inside the jail.
+
+In the guest: `pkg install pkgconf yaml-cpp rang gmake cpp-httplib sqlite3`
+and build, or unpack a release tarball (`pkg install yaml-cpp` is all
+its `crate` needs). For the GUI sections: `xorg-vfbserver x11vnc xauth
+xdpyinfo novnc py312-websockify sway wayland-utils`. A host display for
+the `x11` shared mode is `Xvfb :1 -auth ~/.Xauthority`; a host
+compositor for `gui: auto` / `wayland` is sway on its headless backend
+(`XDG_RUNTIME_DIR` a 0700 directory):
+`WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman LIBSEAT_BACKEND=noop sway`.
 
 ---
 
@@ -1150,9 +1224,10 @@ for i in $(jot 9); do curl -sN -o /dev/null -w '%{http_code}\n' -H "Authorizatio
 curl -s http://127.0.0.1:9800/healthz                     # answers
 time service crated stop                                  # seconds, with the streams still open
 
-# firewall: the policy names the jail's address; the host's own traffic is not touched
+# firewall: the policy names the jail (its host-side interface since 1.1.84, §4z; its address before);
+# the host's own traffic is not touched
 crate run -f chromium-privacy.crate &                     # default: block
-pfctl -a 'crate/*' -sr                                    # "block drop quick from <jail ip> to any", no "block drop all"
+pfctl -a 'crate/*' -sr                                    # "block drop in quick on epair<N>a all", no unscoped "block drop all"
 fetch -o /dev/null https://www.freebsd.org/               # from the host: works while the jail runs
 # a bridge-mode spec with a firewall: map: the SNAT/rdr lines survive the policy load
 pfctl -a 'crate/*' -sn                                    # nat / rdr still listed
@@ -1325,7 +1400,10 @@ no longer fires for a Wayland-only run.
 
 Everything here was checked on Linux stand-ins only (Xvfb with the
 generated cookie file, websockify's listen argument, the security
-context against sway 1.9); none of it has run on FreeBSD.
+context against sway 1.9). On 2026-12-01 the X cookie, the shared X11
+socket, the hooks' display variables and the security context ran on
+FreeBSD 14.5 in a QEMU guest (§4v) — the Wayland part only once 1.1.80
+had made the socket reach the jail at all. Not run: `nested`, `gpu`.
 
 ```sh
 # the X servers crate starts want a cookie
@@ -1433,6 +1511,334 @@ Pass criteria: with both keys unset nothing of the run listens on
 IPv6 and nothing on a wildcard address; `gui/vnc_bind6` adds exactly
 that address for VNC and noVNC; the desktop is still reachable on
 `gui/vnc_bind`.
+
+---
+
+## 4v. 1.1.80 — what the first run on FreeBSD 14.5 found
+
+In a guest (§0a) or on a host. Every block failed before 1.1.80.
+
+```sh
+# crate create on a release whose base.txz has no /usr/share/pc-sysinstall (14.5)
+crate create -s firefox-headless.yml -o fh.crate        # was: "remove directory: cannot stat '…/pc-sysinstall'"
+
+# rootless, end to end (crated with privops_socket; alice in its group)
+su -l alice -c 'crate run -f fh.crate' &                 # was: "create_jail returned ok but … found no jail", the jail left behind
+su -l alice -c 'crate gui list; crate gui url fh'        # the session, by container name; the registry is /var/run/crate/<uid>/ctx-gui-registry
+su -l alice -c 'crate stop fh'                           # a second or two; audit.log: signal_jail 200, destroy_jail 200
+jls                                                      # nothing left
+
+# crate stop sends the signal without /bin/kill in the jail
+crate run -f fh.crate & sleep 20; time crate stop fh     # no "execvp: /bin/kill"; the run's log ends without "EXCEPTION"
+
+# noVNC serves its page
+ps ax | grep websockify                                  # … --web=/usr/local/libexec/novnc …
+fetch -qo - http://127.0.0.1:60NN/vnc.html | head -1     # <!DOCTYPE html> (was 405)
+
+# Wayland: the socket reaches the jail (host compositor: sway 1.9+; XDG_RUNTIME_DIR 0700)
+crate run -f foot.crate &                                # gui: {mode: wayland}
+jexec <jid> ls -la /tmp/wayland                          # .crate-wl (ro mount), wayland-N -> .crate-wl/wayland-N; with PipeWire / Pulse on the host: .crate-audio, pipewire-0, pulse/native
+ls -d $XDG_RUNTIME_DIR/crate-wl-* $XDG_RUNTIME_DIR/crate-au-*   # the host side; gone after the run
+#   a client in the jail opens a window; wayland-info on the restricted socket lists no virtual keyboard / screencopy / data-control
+#   gui/wayland_security_context: off -> $XDG_RUNTIME_DIR/crate-wlraw-* with a hard link; crate audit says "host Wayland compositor socket"
+#   chmod 755 $XDG_RUNTIME_DIR -> "is accessible to other users … not handed to a jail"
+
+# crate audit on a stripped crate
+crate audit fh                                           # "[WARN] not-checked  mount(8) not in the jail …", no "awk: not found"
+
+# crated
+crated --version                                         # "crated 1.1.80", and exits
+crated --bogus; echo $?                                  # "unknown argument", 2
+```
+
+Not covered by the guest runs (2026-12-01 and -02), still to do on a
+machine with a GPU and sound: the `drm` backend with seatd (the socket
+goes in as `<dir>/.crate-sock-seatd.sock` + a symlink now), `gui/mode:
+gpu`, real PipeWire / PulseAudio clients. `nested` and Wayland under
+rootless ran on 2026-12-02 (§4w). The bridge, auto, netgraph and
+passthrough modes and pf: §4x. NAT `ipv6: true` and the ipfw backend
+of bridge/auto: §4y.
+
+Pass criteria: a crate is created on the newest release; a non-root
+operator runs, lists and stops a GUI crate through crated and nothing
+is left behind; a stop is quick and quiet; `/tmp/wayland` in the jail
+holds working links to the restricted Wayland socket and the sound
+sockets.
+
+---
+
+## 4w. 1.1.81 — network without a lockout, shared sockets, what audit sees
+
+Have a console at hand for the first block: before 1.1.81 it took the
+network away.
+
+```sh
+# a host with no ipfw: the first networked crate does not cut it off
+kldstat | grep ipfw; kenv -q net.inet.ip.fw.default_to_accept      # nothing, unset
+crate run -f net.crate &      # options: [net]
+#   "net: this host had no ipfw; loading it for NAT with net.inet.ip.fw.default_to_accept=1 …"
+ipfw list | tail -1           # 65535 allow ip from any to any — and this SSH session is still here
+#   rootless on such a host: "… kenv net.inet.ip.fw.default_to_accept=1 && kldload ipfw_nat"
+#   a host that has ipfw loaded, or the tunable in loader.conf: no message, nothing changed
+
+# inside: epair, the default route, ping / fetch / drill; after `crate stop`: no nat rules, no epair
+jexec <jid> ifconfig -a; jexec <jid> netstat -rn -f inet; jexec <jid> fetch -qo - http://…
+#   the same as an unprivileged user through crated (`su -l alice -c 'crate run -f rnet.crate'`)
+
+# socket_proxy/share (was: "nmount … failed: Invalid argument")
+#   spec: socket_proxy: {share: [/var/run/hostsvc.sock], proxy: [{host: /var/run/x.sock, jail: /var/run/proxy/x.sock}]}
+jexec <jid> ls -la /var/run   # hostsvc.sock -> .crate-sock-hostsvc.sock/hostsvc.sock; a client connects to both sockets
+ls -d /var/run/.crate-sock-*  # the host side; gone after the run
+#   the proxy also comes up when the tree has run before (run --warm-base of a template taken from a running jail)
+
+# crate audit sees the jail's mounts and processes
+crate audit net               # mounts: /data nullfs rw from host …, /scratch tmpfs, /var/run/.crate-sock-…;
+                              # sockets: [WARN] … host unix socket reachable; processes: N process(es), not 0
+crate audit nest              # a nested / headless GUI jail: "/tmp/.X11-unix/X10  this run's own X server only"
+```
+
+Warm templates (§4q–§4s) need a jail that runs from a dataset of its
+own, which a plain `crate run` does not get: start from a hand-made
+template — `zfs create pool/templates/x` (with a mountpoint), unpack the
+`.crate` into it, `crate template trust pool/templates/x --spec
+x.crate`, `crate run --warm-base pool/templates/x --name y` — and take
+`crate template warm y --output …` from that. Note that what follows
+`--` on `crate run` is appended to the spec's command; the `--
+/bin/echo ok` of the examples above only does what it says for a spec
+without one.
+
+Pass criteria: the host keeps its network through the first networked
+run; a shared socket and a proxied one are both usable in the jail and
+nothing is left on the host; the audit's mounts section lists every
+share and its sockets section tells host sockets from the jail's own.
+
+---
+
+## 4x. 1.1.82 — bridge, auto, netgraph, passthrough; pf
+
+Two NICs the host does not need (`vtnet1`, `vtnet2` below; §0a for a
+guest), a DHCP server and router advertisements on their segments, pf
+loaded. Crates made by 1.1.82 — an older `crate create` did not keep
+dhclient and rtsol.
+
+```sh
+# pf evaluates crate's anchors: three lines, translation first
+printf 'nat-anchor "crate/*"\nrdr-anchor "crate/*"\nanchor "crate/*"\npass all\n' > /etc/pf.conf
+kldload pf; pfctl -f /etc/pf.conf; pfctl -e
+ifconfig bridge1 create; ifconfig bridge1 addm vtnet1 up; ifconfig vtnet1 up
+
+# bridge: DHCP + SLAAC            spec: net: {mode: bridge, bridge: bridge1, ip: dhcp, ip6: slaac}
+crate run -f br2.crate &          # "bound to 10.0.3.x"; was "dhclient: illegal option -- T"
+jexec <jid> ifconfig epair0b      # inet from DHCP, an autoconf inet6
+jexec <jid> netstat -rn | grep default; cat <jail>/etc/resolv.conf; jexec <jid> fetch -qo - http://…
+#   the same through crated: su -l alice -c 'crate run -f br2.crate'
+
+# VLAN on the main and on an extra interface, a bridge crate creates
+#   spec: net: {mode: bridge, bridge: bridge7, auto_create_bridge: true, ip: 10.9.9.5/24, vlan: 10,
+#               extra: [{mode: bridge, bridge: bridge1, ip: 10.0.3.60/24, vlan: 10}]}
+jexec <jid> ifconfig              # epair0b.10 and epair1b.10 carry the addresses; the epairs have none
+tcpdump -e -n -c 3 -i epair0a     # "ethertype 802.1Q (0x8100) … vlan 10" while the jail pings
+ifconfig bridge7 | grep description   # crate-auto-bridge; gone after `crate stop`
+
+# static-mac is the same next to another jail      spec: … static-mac: true
+jexec <jid> ifconfig epair0b | grep ether          # alone
+#   start any other bridge jail first, then this one (it gets epair1b or epair2b): the same MAC
+
+# auto + pool + pf                crate.yml: network_pool: 10.66.0.0/24   (no default_bridge)
+#   spec: net: {mode: auto}, firewall: {default: block, allow_tcp: [80, 443], block-ip: [<a resolver>/32]}
+crate run -f au.crate &           # was "SIOCIFCREATE2 (crate0): Invalid argument"
+ifconfig crate0                   # description: crate-auto-bridge, inet 10.66.0.1, member: epair0a
+pfctl -a crate/<name>_pid<N> -sn  # nat on <ext> inet from 10.66.0.2 to ! 10.66.0.2 -> (<ext>)
+pfctl -a crate/<name>_pid<N> -sr  # block … to <resolver>; pass … port = http; block drop quick from 10.66.0.2 to any
+jexec <jid> fetch -qo - http://<an address>/     # works; ping and tcp 22 do not; the resolver is unreachable
+cp au.crate au2.crate; crate run -f au2.crate &  # a second jail on crate0
+crate stop au                     # the creator goes: crate0 stays, au2 still fetches
+crate stop au2                    # crate0 is gone, `pfctl -s Anchors` lists no crate/<name>
+#   with only `anchor "crate/*"` in pf.conf: "Missing in /etc/pf.conf … nat-anchor … rdr-anchor"
+#   rootless: crate0 is created by crated with the gateway and stays after the run
+
+# NAT mode with a policy          spec: options: [net], firewall: {default: block, allow_tcp: [80]}
+crate run -f natfw.crate &        # ipfw nat for the address, the pf anchor for the policy; both gone at stop
+
+# netgraph                        spec: net: {mode: netgraph, interface: vtnet1, ip: dhcp, ip6: slaac, static-mac: true}
+ifconfig bridge1 deletem vtnet1   # the NIC is not a member of an if_bridge at the same time
+crate run -f ng.crate &           # was "ngctl: send msg: Invalid argument … cannot read the eiface's name"
+jexec <jid> fetch -qo - http://…  # unicast works: vtnet1 is promiscuous with autosrc off
+ngctl msg vtnet1: getpromisc      # 1 while it runs, 0 after; getautosrc 0 / 1
+crate stop ng; ngctl list         # no crate_br_*, no ngeth* of type eiface; run it three times over
+#   as an unprivileged user: "netgraph mode needs root …"
+
+# passthrough                     spec: net: {mode: passthrough, interface: vtnet2, ip: 10.0.4.50/24, gateway: 10.0.4.2}
+crate run -f pt.crate &           # vtnet2 leaves `ifconfig -l` on the host
+crate stop pt; ifconfig -l        # it is back; the run's log has no "EXCEPTION … reclaim"
+#   as an unprivileged user: 403 "interface is not an epair half"
+```
+
+Pass criteria: every mode gets its address by the means its spec names
+and reaches a host beyond the gateway; a frame of a `vlan:` jail is
+tagged; the policy passes what it allows and nothing else; stopping
+jails in any order leaves no epair, no netgraph node of crate's, no
+anchor, and no bridge that crate created; the host's own NICs are as
+they were. With ipfw as the backend of a bridge/auto jail see §4y
+(before 1.1.83: a warning and no connectivity).
+
+---
+
+## 4y. 1.1.83 — NAT IPv6, the ipfw backend of bridge/auto, forwarding, firewall scope
+
+The host of §4x, with an IPv6 default route learned from router
+advertisements on its uplink (`ifconfig_<if>_ipv6="inet6 accept_rtadv"`).
+Start with no jail, pf and ipfw unloaded, `net.inet.ip.forwarding`,
+`net.inet6.ip6.forwarding` and `net.inet6.ip6.rfc6204w3` all 0.
+
+```sh
+# NAT mode with IPv6               spec: net: {ipv6: true, outbound: all}
+crate run -f nat6.crate &          # was: ifconfig refuses "fd00:cra7:e::101"
+#   without pf: "net/ipv6: the jail's address fd00:c7a7:e::102 is unique-local — this host answers it …"
+jexec <jid> ping6 -c 2 fd00:c7a7:e::101        # the host's side answers
+sysctl net.inet6.ip6.forwarding net.inet6.ip6.rfc6204w3    # 1 1
+rtsol <uplink>; netstat -rn6 | grep default    # the host's default route is still there
+#   (with rfc6204w3 at 0 the next RA removes it: that is what 1.1.82 did to a SLAAC host)
+cat /var/run/crate/ctx-forwarding  # orig4 0 orig6 0 origra6 0, one line per jail
+crate stop <jid>; sysctl net.inet.ip.forwarding net.inet6.ip6.forwarding net.inet6.ip6.rfc6204w3   # 0 0 0
+ipfw nat show config               # nothing: instance 50000 goes with its last user
+
+# the same with pf                 spec A: … inbound-tcp: {8080: 80}; spec B: net: {ipv6: true, outbound: all}
+kldload pf; pfctl -f /etc/pf.conf; pfctl -e
+crate run -f nat6in.crate & crate run -f nat6.crate &
+jexec <A> ping6 -c 2 <an IPv6 host beyond this one>      # answered: NAT66 to the host's address
+pfctl -ss | grep fd00              # <host6>[id] (fd00:c7a7:e::102[id]) -> <target>
+jexec <A> sh -c 'echo hello | nc -6 -l 80' &
+jexec <B> nc -6 -w 5 <host's global IPv6> 8080 < /dev/null   # "hello": rdr to A's port 80
+crate stop <A>                     # B still pings; the sysctls stay 1 until B stops as well
+#   rootless: the same through crated; /var/db/crate/fw_leases.tsv has the origra6 field
+
+# auto + pool through ipfw         pfctl -d; kldunload pf     crate.yml: network_pool: 10.66.0.0/24
+crate run -f aup.crate &           # spec: net: {mode: auto}
+ipfw list | grep 5000              # 50000 nat 50000 ip from any to <host> in recv <ext>
+                                   # 50001 nat 50000 ip from 10.66.0.2 to any out xmit <ext>
+jexec <jid> fetch -qo - http://…   # works (1.1.82: SYN out, no answer back)
+cp aup.crate aup2.crate; crate run -f aup2.crate &
+crate stop <first>                 # rule 50000 and crate0 stay; the second still fetches
+crate stop <second>                # no rule, no NAT instance, no crate0, forwarding back to 0
+#   rootless, with a NAT-mode jail next to it: su -l alice -c 'crate run -f aup.crate' and
+#   'crate run -f nat.crate'; stop the first — the NAT jail keeps its connectivity;
+#   after the second crate0 is gone too (crated removes the bridge it marked)
+
+# an inbound-only NAT jail          spec: net: {outbound: none, inbound-tcp: {8081: 80}}
+crate run -f inonly.crate & crate stop <jid>
+sysctl net.inet.ip.forwarding; ipfw nat show config     # 0, and no `nat 10001 config redirect_port …`
+
+# firewall: on a jail bridged to a LAN     spec: net: {mode: bridge, bridge: bridge1, ip: dhcp},
+#                                                firewall: {default: block, allow_tcp: [80], allow_udp: [53]}
+sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys   # 0 0 on FreeBSD 14
+crate run -f brfw.crate            # refused; since 1.1.84 the message names both sysctls (§4z)
+sysctl net.link.bridge.pfil_member=1 net.link.bridge.pfil_local_phys=1
+crate run -f brfw.crate &          # the lease, then the policy
+jexec <jid> fetch -qo - http://…   # works;  jexec <jid> ping -c 1 <gateway>  does not
+crate validate ptfw.yml            # mode: passthrough + firewall: → "firewall: is not available with …"
+
+# passthrough with static-mac      spec: … mode: passthrough, interface: vtnet2, static-mac: true
+crate run -f ptm.crate & crate stop <jid>
+ifconfig vtnet2 | grep ether       # the NIC's own MAC again (was the jail's 58:9c:fc:…)
+
+# a host on local_unbound          /etc/resolv.conf: nameserver 127.0.0.1; /var/unbound/forward.conf: forward-addr: <resolver>
+crate run -f nat.crate &           # spec: options: [net]
+cat <jail>/etc/resolv.conf         # nameserver <resolver>, not 127.0.0.1
+jexec <jid> drill example.com      # answered
+```
+
+Pass criteria: a NAT jail with `ipv6: true` reaches an IPv6 host beyond
+this one through pf and is told what it has without pf; the host keeps
+its own IPv6 default route for as long as such a jail runs; the three
+sysctls, the ipfw rules and NAT instances, the pf anchors and crate's
+bridge are as they were once the last jail has stopped, in whichever
+order; a bridge/auto jail reaches the outside through ipfw; a jail
+whose `firewall:` cannot be applied does not start.
+
+---
+
+## 4z. 1.1.84 — the firewall policy holds whatever address the jail takes
+
+pf loaded with the three anchor lines of §4x; a `network_pool` in
+crate.yml. Spec for every jail below:
+`firewall: {default: block, allow_tcp: [80], allow_udp: [53]}`.
+
+```sh
+# NAT mode                          spec: options: [net]
+crate run -f natfw.crate &
+pfctl -a crate/<name>_pid<N> -sr   # pass in quick on epair0a proto tcp … port = http
+                                   # pass in quick on epair0a … icmp6-type neighbrsol no state  (and neighbradv, routersol)
+                                   # block drop in quick on epair0a all          — no "from <jail ip>" anywhere
+jexec <jid> fetch -qo - http://<an address>/     # works
+jexec <jid> ping -c 1 10.0.0.100; jexec <jid> nc -z -w 3 <host> 22    # neither
+jexec <jid> ifconfig epair0b inet 10.0.0.101 delete
+jexec <jid> ifconfig epair0b inet 10.0.0.111/24  # the jail takes another address
+jexec <jid> ping -c 1 10.0.0.100                 # still nothing
+pfctl -a crate/<name>_pid<N> -vsr | grep -A1 'block drop in'   # Packets counts them
+
+# mode: auto on the pool            spec: net: {mode: auto}
+sysctl net.link.bridge.pfil_member=0 net.link.bridge.pfil_local_phys=0
+crate run -f aufw.crate            # refused: "… Set net.link.bridge.pfil_member=1 net.link.bridge.pfil_local_phys=1 …"
+sysctl net.link.bridge.pfil_member=1
+crate run -f aufw.crate            # refused: "… Set net.link.bridge.pfil_local_phys=1 …"
+sysctl net.link.bridge.pfil_local_phys=1
+crate run -f aufw.crate & crate run -f aup.crate &    # the second one: a neighbour without a policy
+jexec <jid> fetch -qo - http://<an address>/          # works
+jexec <jid> ping -c 1 10.66.0.1; jexec <jid> ping -c 1 <neighbour>    # neither
+jexec <jid> ifconfig epair0b inet 10.66.0.2 delete; jexec <jid> ifconfig epair0b inet 10.66.0.77/24
+jexec <jid> ping -c 1 10.66.0.1; jexec <jid> ping -c 1 <neighbour>    # still neither
+#   what 1.1.83 loaded, for comparison — the same jail, the same new address:
+printf 'pass quick proto tcp from 10.66.0.2 to any port 80\nblock drop quick from 10.66.0.2 to any\n' \
+  | pfctl -a crate/<name>_pid<N> -f -
+jexec <jid> ping -c 1 10.66.0.1; jexec <jid> ping -c 1 <neighbour>    # both answer
+#   rootless: su -l alice -c 'crate run -f aufw.crate' — the same rules through crated, the same result
+
+# an extra interface is covered     spec: net: {mode: bridge, bridge: bridge1, ip: <LAN address>, gateway: …,
+#                                               extra: [{mode: bridge, bridge: bridge8, ip: 10.8.8.5/24}]}
+ifconfig bridge8 create; ifconfig bridge8 inet 10.8.8.1/24 up
+crate run -f brxfw.crate &
+pfctl -a crate/<name>_pid<N> -sr | grep -c 'on epair1a'   # the same rules as on epair0a
+jexec <jid> ping -c 1 10.8.8.1     # nothing
+#   extra: [{mode: passthrough, …}] or netgraph with firewall: — refused by crate validate
+
+# a DHCP jail keeps its lease       spec: net: {mode: bridge, bridge: bridge1, ip: dhcp}
+crate run -f brfw.crate &
+pfctl -a crate/<name>_pid<N> -sr | grep bootps    # pass in quick on epair0a inet proto udp from any port = bootpc to any port = bootps
+
+# crate sets the two sysctls (1.1.85)    crate.yml: firewall_bridge_pfil: true
+sysctl net.link.bridge.pfil_member=0 net.link.bridge.pfil_local_phys=0
+crate run -f aufw.crate &
+sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys   # 1 1
+cat /var/run/crate/ctx-forwarding  # orig4 … origpfm 0 origpfl 0, and "<jid> -1 1 0 1"
+jexec <jid> ping -c 1 10.66.0.1    # nothing: the policy is applied
+crate run -f brfw.crate &          # a second holder
+crate stop <first jid>; sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys   # still 1 1
+crate stop <second jid>; sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys  # 0 0
+cat /var/run/crate/ctx-forwarding  # no origpfm / origpfl any more
+#   a value the operator set stays:
+sysctl net.link.bridge.pfil_member=1; crate run -f aufw.crate &; crate stop <jid>
+sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys   # 1 0
+#   rootless: crated reads ITS crate.yml (restart crated after editing it)
+su -l alice -c 'crate run -f aufw.crate' &
+sysctl net.link.bridge.pfil_member net.link.bridge.pfil_local_phys   # 1 1
+cat /var/db/crate/fw_leases.tsv    # origpfm 0 origpfl 0, the lease with a fifth field 1
+su -l alice -c 'crate stop <jid>'  # 0 0 again
+#   without the key in crated's crate.yml the same rootless run is refused, sysctls stay 0 0
+
+# IPv6 under default: block         spec: net: {ipv6: true, outbound: all}
+crate run -f nat6fw.crate &
+(echo hi | nc -6 -l 80 &); jexec <jid> nc -6 -w 4 fd00:c7a7:e::101 80 < /dev/null   # "hi": neighbour discovery passes, port 80 is allowed
+jexec <jid> nc -6 -z -w 4 fd00:c7a7:e::101 22     # sshd is not reached
+```
+
+Pass criteria: under `default: block` a jail reaches the ports its spec
+allows and nothing else — not its gateway, not the host, not a
+neighbour on the same bridge — and that does not change when the jail
+changes its address or sends through an `extra:` interface; a bridge
+jail whose policy pf cannot see does not start; with
+`firewall_bridge_pfil: true` crate switches the two sysctls on for the
+first such jail and restores what it changed after the last.
 
 ---
 

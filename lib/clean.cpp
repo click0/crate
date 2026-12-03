@@ -238,6 +238,9 @@ bool cleanCrates(const Args &args) {
             << rang::style::reset << std::endl;
   if (::access("/sbin/ipfw", X_OK) != 0) {
     std::cout << "  /sbin/ipfw not present — skipping ipfw orphan sweep" << std::endl;
+  } else if (!IpfwOps::present()) {
+    // 1.1.82: was "ipfw: retrieving config failed: Protocol not available" twice
+    std::cout << "  ipfw is not loaded — nothing to scan" << std::endl;
   } else {
     std::set<int> runningJids;
     try {
@@ -378,7 +381,10 @@ bool cleanCrates(const Args &args) {
   std::cout << std::endl << rang::style::bold
             << "Scanning for stale pf anchors (crate/*)..."
             << rang::style::reset << std::endl;
-  {
+  if (!PfctlOps::present()) {
+    // 1.1.82: was "pfctl: /dev/pf: No such file or directory ... run as root" — said to root
+    std::cout << "  pf is not loaded — nothing to scan" << std::endl;
+  } else {
     try {
       auto out = Util::execCommandGetOutput(
         {CRATE_PATH_PFCTL, "-a", "crate", "-s", "Anchors"}, "list crate pf anchors");

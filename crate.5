@@ -789,33 +789,100 @@ or
 .Pq no rule \(em the host's ruleset decides .
 .El
 .Pp
-Every rule is scoped to the jail's own address
+Every rule is scoped on the host's end of the jail's epair
+.Pq Li in quick on epair<N>a ,
+for every interface the jail has, those under
+.Sy extra
+included; since 1.1.84.
+1.1.74 scoped the rules on the jail's address
 .Pq Li from <jail ip> ,
-quick, in both directions, so that it holds where the host sees the
-jail's packets arrive on the epair or bridge member; since 1.1.74 \(em
-before, the default was an unscoped
+and root in a vnet jail can give its interface another address \(em on a
+bridge that was a way past every rule.
+Before 1.1.74 the default was an unscoped
 .Li pass all
 or
 .Li block drop all
-that also applied to the host's own traffic, and the allow rules
-.Pq Li pass out No only
-never matched.
-In bridge mode the policy is loaded together with the SNAT / rdr rules
-of the same anchor
-.Pq it used to replace them .
-A NAT-mode jail whose policy cannot be loaded (no pf) does not start.
+that also applied to the host's own traffic.
+The policy covers what the jail sends; answers to connections the host
+let in are not touched.
+Under
+.Cm block
+three things stay open: IPv6 neighbour discovery
+.Pq neighbour solicitation and advertisement, router solicitation ,
+without which the interface has no IPv6 at all, and, for a jail
+addressed by DHCP, the renewal of its lease
+.Pq udp 68 to 67 .
 .Pp
-The policy is loaded into the per-jail pf anchor
+The rules are loaded into the per-jail pf anchor
 .Pa crate/<jail>
-in NAT mode and, since 1.1.38, in bridge mode when the jail's IPv4
-address is known at start (a static
-.Sy ip
-or a
+together with the NAT / rdr rules of the same anchor, after every
+interface of the jail exists and before anything of the spec runs in
+it.
+A jail whose policy cannot be loaded does not start, in any mode
+.Pq NAT mode since 1.1.74, bridge mode since 1.1.84 .
+The anchor is flushed at teardown.
+.Pp
+In NAT mode the host routes the jail's epair and nothing else is
+needed.
+On a bridge
+.Pq Cm bridge No and Cm auto , on a LAN or on a Sy network_pool
+pf sees a member's packets on the member itself only with
+.Bd -literal -offset indent
+net.link.bridge.pfil_member=1
+net.link.bridge.pfil_local_phys=1
+.Ed
+.Pp
+\(em the first for frames the bridge forwards, the second, with it, for
+the ones addressed to the host, such as the jail's default gateway.
+Both are 0 on
+.Fx 14 ,
+and they are the host's to set
+.Pq Xr sysctl.conf 5 :
+pf then filters every bridge member of the host.
+Without them a jail with a
+.Sy firewall
+section on a bridge does not start.
+With
+.Sy firewall_bridge_pfil: true
+in
+.Pa crate.yml
+.Pq since 1.1.85, see Sx CONFIGURATION
+crate sets both itself while such a jail runs.
+With
+.Cm passthrough
+and
+.Cm netgraph ,
+as the main interface or under
+.Sy extra ,
+the jail's traffic does not pass the host's pf at all, and
+.Cm validate
+refuses a
+.Sy firewall
+section for them.
+.Pp
+pf evaluates the per-jail anchors only when the main ruleset refers to
+them.
+.Pa /etc/pf.conf
+needs, translation lines before filter lines:
+.Bd -literal -offset indent
+nat-anchor "crate/*"
+rdr-anchor "crate/*"
+anchor "crate/*"
+.Ed
+.Pp
+The first two carry the source NAT of
+.Cm bridge
+and
+.Cm auto
+jails with a
 .Sy network_pool
-allocation).
-With DHCP addressing there is no address to anchor the
-rules on and the policy is skipped with a warning.
-The anchor is flushed at teardown in every mode.
+address and, since 1.1.83, the IPv6 translation and port forwards of a
+.Cm nat
+jail with
+.Sy ipv6: true ;
+the third the policy.
+.Nm crate Cm run
+as root reads the main ruleset and names the lines that are missing.
 .Ss GUI
 .Bl -tag -width "vnc_password"
 .It Sy gui/mode
@@ -1173,7 +1240,11 @@ inside the container.
 .Ss Socket proxying
 .Bl -tag -width "proxy"
 .It Sy socket_proxy/share
-Host socket paths to share via nullfs.
+Host socket paths to share.
+Since 1.1.81 a private directory beside the socket on the host, holding
+a hard link to it, is mounted read-only in the container and a symbolic
+link at the socket's path points into it
+.Pq Xr nullfs 5 does not mount a socket over a file, so before that a spec with this key did not start .
 Each path is mirrored at the same path inside the container, and that
 container-side path must resolve inside the container's root \(em a
 value that escapes it
@@ -1450,8 +1521,12 @@ Epair virtual interface with ipfw NAT.
 Automatic 10.0.0.0/8 IP assignment, outbound traffic control
 .Pq wan/lan/host/dns ,
 and inbound port forwarding.
-IPv6 ULA (fd00:cra7:e::/48) pass-through via
-.Sy ipv6: true .
+With
+.Sy ipv6: true
+the jail also gets a unique-local IPv6 address from fd00:c7a7:e::/48,
+see
+.Sy ipv6
+below.
 .It Cm bridge
 Epair attached to an existing
 .Xr if_bridge 4
@@ -1483,7 +1558,54 @@ mode for L2 networking.
 Requires the
 .Sy interface
 field for the physical interface.
+Root only, and one jail per physical interface: the
+.Xr ng_bridge 4
+takes the interface's
+.Li lower
+hook.
+While the jail runs the interface is promiscuous and does not rewrite
+source addresses; both are restored at exit.
+.It Cm auto
+.Cm bridge
+on
+.Sy default_bridge
+.Pq or Li crate0 ,
+created when missing, with the address taken from
+.Sy network_pool
+when the host has one
+.Pq DHCP otherwise .
+A bridge crate created carries the pool's first address, the jail's
+gateway, and is removed when its last member leaves; under rootless
+.Xr crated 8
+creates it and, since 1.1.83, removes it the same way.
+Outbound traffic is source-NATed through pf, see
+.Sx Firewall policy ,
+or, on a host without pf, through the ipfw NAT instance that
+.Cm nat
+jails share
+.Pq since 1.1.83; before, an ipfw host gave such a jail no outbound connectivity .
+The host forwards IPv4 only while a
+.Cm nat
+jail or a jail on a
+.Sy network_pool
+runs.
 .El
+.Pp
+.Sy ip: dhcp
+and
+.Sy ip6: slaac
+run
+.Xr dhclient 8
+and
+.Xr rtsol 8
+inside the jail.
+.Nm crate Cm create
+keeps both, and what
+.Xr dhclient-script 8
+runs, in the crate since 1.1.82; a crate made earlier lists them under
+.Sy base/keep
+or is created again.
+A run without a lease after dhclient's timeout fails.
 .Ss Network option fields
 .Bl -tag -width "static-mac"
 .It Sy network
@@ -1521,11 +1643,19 @@ or a static IPv6 address.
 .It Sy static-mac
 Generate deterministic MAC address using SHA-256
 .Pq vendor OUI 58:9c:fc
-over the jail name and interface name, so the same container gets
-the same MAC on every run (since 1.1.38; earlier releases hashed a
-per-run name and the MAC changed each start).
+over the container's name and the interface's role
+.Pq main, or the n-th extra ,
+so the same container gets the same MAC on every run.
+Since 1.1.82 the role, not the kernel's name of the epair, is hashed:
+that name depends on what else runs on the host, and the MAC changed
+with it.
+A container that ran alone keeps the MAC it had; extra interfaces get
+a new one once.
 .It Sy vlan
 802.1Q VLAN ID, 1-4094.
+The jail's addresses are configured on the VLAN interface
+.Pa <interface>.<id>
+.Pq since 1.1.82; before, on the untagged parent .
 Only valid with
 .Cm bridge , passthrough ,
 or
@@ -1540,9 +1670,34 @@ List of allowed outbound targets:
 Port forwarding rules.
 Map of external port/range to internal port/range.
 .It Sy ipv6
-.Pq NAT mode only
-Enable IPv6 ULA pass-through
-.Pq boolean .
+.Pq NAT mode only, boolean
+Give the jail a unique-local IPv6 address
+.Pq a /126 of fd00:c7a7:e::/48 per jail
+next to its IPv4 one.
+The host answers that address.
+To reach anything beyond the host it is translated to the host's own
+global address by pf
+.Pq NAT66 ,
+and
+.Sy inbound-tcp / inbound-udp
+are forwarded over IPv6 as well; both need the
+.Li nat-anchor
+and
+.Li rdr-anchor
+lines of
+.Sx Firewall policy
+in
+.Pa /etc/pf.conf .
+Without pf
+.Nm crate run
+says that the address goes no further than the host.
+While such a jail runs the host forwards IPv6 and, so that it does not
+lose its own default route, keeps accepting router advertisements
+.Pq Li net.inet6.ip6.rfc6204w3 ;
+the last such jail puts both sysctls back.
+Before 1.1.83 the prefix was not a valid address and
+.Sy ipv6: true
+failed.
 .It Sy extra
 List of additional interfaces, each with the same fields as above
 .Pq except Sy outbound No and Sy inbound .
@@ -1877,6 +2032,30 @@ or empty (auto-detect via
 .Xr kldstat 8 ,
 pf preferred) for the SNAT/rdr auto-rules of
 .Cm network: auto .
+.It Sy firewall_bridge_pfil
+Boolean, default false.
+When true, a jail that has a
+.Sy firewall
+section and a bridge interface
+.Pq Cm bridge , auto , No or a bridge under Sy extra
+makes crate set
+.Va net.link.bridge.pfil_member
+and
+.Va net.link.bridge.pfil_local_phys
+to 1 for the time it runs; pf does not see such a jail's packets
+without them, and with the key unset the jail is refused unless the
+operator has set both.
+The reference is counted: the last such jail to stop restores the
+values crate changed, a value that was already 1 stays.
+Both sysctls are host-wide \(em while they are on, pf filters every
+bridge member of the host, and the host's ruleset has to pass what its
+other bridges carry.
+For a rootless run the key is read from the
+.Pa crate.yml
+of
+.Xr crated 8 ,
+not from the caller's.
+Since 1.1.85.
 .It Sy bootstrap_method
 Base system bootstrap method.
 Default:

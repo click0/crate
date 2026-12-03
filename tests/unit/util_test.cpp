@@ -260,8 +260,13 @@ ATF_TEST_CASE_BODY(fileExists_dirExists_reject_socket)
 	ATF_REQUIRE_EQ(::bind(fd, (struct sockaddr *)&sa, sizeof sa), 0);
 	ATF_REQUIRE(!Util::Fs::fileExists(sockPath));
 	ATF_REQUIRE(!Util::Fs::dirExists(sockPath));
+	// 1.1.80: and the question the GUI code meant to ask. It kept calling
+	// fileExists() for the host's Wayland / PipeWire / PulseAudio / seatd
+	// sockets, which says "no" to every one of them since 1.1.46.
+	ATF_REQUIRE(Util::Fs::socketExists(sockPath));
 	::close(fd);
 	::unlink(sockPath);
+	ATF_REQUIRE(!Util::Fs::socketExists(sockPath));
 
 	// and the plain cases keep working
 	ATF_REQUIRE_EQ(::mkdir("adir", 0700), 0);
@@ -274,11 +279,28 @@ ATF_TEST_CASE_BODY(fileExists_dirExists_reject_socket)
 	ATF_REQUIRE(!Util::Fs::dirExists("afile"));
 	ATF_REQUIRE(!Util::Fs::fileExists("missing"));
 	ATF_REQUIRE(!Util::Fs::dirExists("missing"));
+	ATF_REQUIRE(!Util::Fs::socketExists("adir"));
+	ATF_REQUIRE(!Util::Fs::socketExists("afile"));
+	ATF_REQUIRE(!Util::Fs::socketExists("missing"));
+}
+
+// 1.1.81: a bare `kldload ipfw_nat` on a host without ipfw is a lockout
+ATF_TEST_CASE_WITHOUT_HEAD(ipfw_nat_load_advice);
+ATF_TEST_CASE_BODY(ipfw_nat_load_advice)
+{
+	const auto with = Util::ipfwNatLoadAdvice(true);
+	ATF_REQUIRE(with.find("kldload ipfw_nat") != std::string::npos);
+	ATF_REQUIRE(with.find("default_to_accept") == std::string::npos);
+	const auto without = Util::ipfwNatLoadAdvice(false);
+	ATF_REQUIRE(without.find("deny-all") != std::string::npos);
+	ATF_REQUIRE(without.find("kenv net.inet.ip.fw.default_to_accept=1 && kldload ipfw_nat") != std::string::npos);
+	ATF_REQUIRE(without.find("firewall_enable") != std::string::npos);
 }
 
 ATF_INIT_TEST_CASES(tcs)
 {
 	ATF_ADD_TEST_CASE(tcs, fileExists_dirExists_reject_socket);
+	ATF_ADD_TEST_CASE(tcs, ipfw_nat_load_advice);
 	ATF_ADD_TEST_CASE(tcs, filePathToBareName_full_path);
 	ATF_ADD_TEST_CASE(tcs, filePathToBareName_no_dir);
 	ATF_ADD_TEST_CASE(tcs, filePathToBareName_no_ext);
