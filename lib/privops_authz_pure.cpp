@@ -55,7 +55,14 @@ Decision checkOwnedJid(unsigned jid, const PerUserEnvPure::Env &env,
                        const OwnerLookup &lookup) {
   if (!lookup.byJid) return Decision::Allow;
   Owner o = lookup.byJid(jid);
-  if (!o.known) return Decision::Allow;          // unknown jid -> bootstrap
+  if (!o.known)
+    // 1.1.86: the bootstrap concession (unknown jid -> Allow) stands
+    // only in the single-trust-domain deployment. With a per-user path
+    // split configured, root/host jails are "unknown" too (they are
+    // never registered: maybeUpdateJidOwnerRegistry skips uid 0), so
+    // the concession let a tenant signal/destroy/rctl/cpuset every jail
+    // the host admin runs. Fail closed there, like checkOwnedPath.
+    return env.pathMasterPrefix.empty() ? Decision::Allow : Decision::DenyUnownedJid;
   return o.uid == env.uid ? Decision::Allow : Decision::DenyForeignJid;
 }
 
@@ -85,7 +92,13 @@ Decision checkOwnedIface(const std::string &ifname, const PerUserEnvPure::Env &e
   if (!lookup.byIface) return Decision::Allow;
   if (!isEpairIfaceName(ifname)) return Decision::DenyHostIface;
   Owner o = lookup.byIface(ifname);
-  if (!o.known) return Decision::Allow;
+  if (!o.known)
+    // 1.1.86: an unknown epair half is denied under a per-user split —
+    // a root/host container's epair (created without an owner record)
+    // was otherwise "unknown -> Allow", so a tenant could configure_iface
+    // its host half into its own vnet (MITM) or teardown/set_iface_mac
+    // it. The caller's own halves are always registered by create_epair.
+    return env.pathMasterPrefix.empty() ? Decision::Allow : Decision::DenyForeignIface;
   return o.uid == env.uid ? Decision::Allow : Decision::DenyForeignIface;
 }
 
@@ -108,7 +121,11 @@ Decision checkOwnedName(const std::string &name,
                         const OwnerLookup &lookup) {
   if (!lookup.byName) return Decision::Allow;
   Owner o = lookup.byName(name);
-  if (!o.known) return Decision::Allow;
+  if (!o.known)
+    // 1.1.86: as checkOwnedJid — fail closed on an unknown name once a
+    // per-user split is configured (destroy_jail / reclaim of a
+    // root/host jail by name was an accident waiting to happen).
+    return env.pathMasterPrefix.empty() ? Decision::Allow : Decision::DenyForeignJailName;
   return o.uid == env.uid ? Decision::Allow : Decision::DenyForeignJailName;
 }
 
@@ -178,12 +195,22 @@ Decision checkOwnedPath(const std::string &path,
 // by the time it gets here (1.1.35 realpath gate in the dispatcher).
 bool sourceForeign(const std::string &source, const PerUserEnvPure::Env &env) {
   if (env.pathMasterPrefix.empty()) return false;       // opt-in
-  // (an empty source is validateMountNullfs's to refuse; ownedUnder
-  // treats an empty prefix as "everything")
-  if (!source.empty() && pathOwned(env.pathMasterPrefix, source))   // contains the tenant root
-    return true;
-  return pathOwned(source, env.pathMasterPrefix)        // under the tenant root
-      && !pathOwned(source, env.pathPrefix);            // but not the caller's
+  if (source.empty()) return false;                     // validateMountNullfs refuses it
+  // Contains the tenant root (e.g. "/var/run", "/") -> mounting it would
+  // reach every tenant; always foreign.
+  if (pathOwned(env.pathMasterPrefix, source)) return true;
+  // 1.1.86: a positive allow-list. mount_nullfs runs as root, so the
+  // only sources a per-user caller may name are ones it could reach
+  // itself: its own jail slice, its home, and the operator-approved
+  // GUI/audio socket prefixes. Everything else — the host's /etc, /var,
+  // another tenant's files — is foreign, closing the "bind /etc
+  // read-write into my jail and edit it as root" escalation.
+  if (pathOwned(source, env.pathPrefix)) return false;             // own slice
+  if (!env.homePrefix.empty() && pathOwned(source, env.homePrefix))
+    return false;                                                  // own home
+  for (const auto &p : env.shareSourcePrefixes)
+    if (!p.empty() && pathOwned(source, p)) return false;          // approved socket dir
+  return true;
 }
 
 } // namespace
@@ -220,12 +247,15 @@ Decision authorize(PrivOpsPure::Verb v,
 
     case V::SetLoginclassRctl:
     case V::ClearLoginclassRctl:
-      // env.loginclass is the caller's crate-<uid> umbrella (always
-      // populated for uid > 0). An empty or foreign request loginclass
-      // can't match, so it's denied — fail closed.
-      return req.loginclass == env.loginclass
-                 ? Decision::Allow
-                 : Decision::DenyForeignLoginclass;
+      // 1.1.86: loginclass rctl is an administrator control. crated
+      // applies the rctl_umbrella to loginclass crate-<uid> itself
+      // after create_jail; no rootless client sends these verbs. A
+      // per-user caller that could reach them would clear its OWN
+      // umbrella (env.loginclass is exactly crate-<uid>, so the old
+      // "is it your loginclass?" test said yes) and shed its quota.
+      // This authorize() runs only for per-user callers (root skips
+      // the gate), so deny outright.
+      return Decision::DenyLoginclassManaged;
 
     // jid-scoped verbs gated against the registry (1.1.13).
     // 1.1.17: configure_iface joins the group — it carries a `jid` and
@@ -407,7 +437,8 @@ const char *decisionReason(Decision d) {
     case Decision::DenyForeignCreatePath:
       return "create_jail path is outside the caller's per-user path prefix";
     case Decision::DenyForeignSource:
-      return "mount source lies inside another operator's per-user path prefix, or contains the per-user tenant root";
+      return "mount source is not the caller's own (its jail slice, its home, or an approved share-source prefix); "
+             "a per-user caller cannot bind an arbitrary host path into its jail";
     case Decision::DenyUnownedPath:
       return "path is neither inside a jail owned by the caller nor inside the caller's per-user path prefix";
     case Decision::DenyForeignAnchor:
@@ -423,6 +454,8 @@ const char *decisionReason(Decision d) {
     case Decision::DenyDevfsSharedRuleset:
       return "add_devfs_unhide_rule edits the devfs ruleset the mount uses, which other jails may share; "
              "use apply_devfs_rules with a private ruleset";
+    case Decision::DenyLoginclassManaged:
+      return "loginclass rctl limits are an administrator control; a per-user caller cannot set or clear them";
   }
   return "deny";
 }

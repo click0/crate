@@ -27,12 +27,21 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace PerUserEnvPure {
 
 struct Config {
   // Master ZFS prefix; empty → no per-user ZFS split (legacy shape).
   std::string zfsMasterPrefix;
+
+  // 1.1.86: extra host path prefixes a per-user caller may mount_nullfs
+  // a SOURCE from, on top of its own slice and home — the GUI/audio
+  // runtime sockets, say. Empty by default; the daemon seeds the
+  // standard X11 socket dirs. Without a match (and outside slice/home)
+  // a per-user mount source is refused, so a tenant cannot bind the
+  // host's /etc (or another user's files) read-write into its jail.
+  std::vector<std::string> shareSourcePrefixes;
 
   // 1.1.15: master jail-path prefix. Each operator's permitted jail
   // paths sit under `<pathMasterPrefix>/<uid>/...`. Empty → no per-user
@@ -82,6 +91,15 @@ struct Env {
   // RCTL umbrella loginclass + the subject tag for rctl(8) rules.
   std::string loginclass;          // crate-<uid>
   std::string loginclassSubject;   // loginclass:crate-<uid>
+
+  // 1.1.86: the caller's home directory (the daemon fills it from the
+  // peer's passwd entry; composeForUid leaves it empty). A mount_nullfs
+  // source under it is the caller's own, so allowed.
+  std::string homePrefix;
+
+  // 1.1.86: copied from Config::shareSourcePrefixes — extra allowed
+  // mount_nullfs source prefixes (GUI/audio sockets).
+  std::vector<std::string> shareSourcePrefixes;
 };
 
 struct Result {

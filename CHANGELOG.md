@@ -6,6 +6,85 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.86] — 2026-12-03
+
+**A pass at TODO §1 — privops as a boundary towards the host. With a
+per-user split configured (`path_master_prefix` in `crated.conf`), a
+hostile member of the privops group no longer has the routes to host
+root and to other tenants' jails that an audit of every filesystem,
+devfs, jail and network verb turned up. The bootstrap concession (an
+unknown jid/name/interface → allow) is gone in per-user mode, mounts
+are nosuid/nodev, a fresh devfs is born restricted, `apply_devfs_rules`
+only unhides the device classes crate itself uses, a mount source must
+be the caller's own, and `set_iface_inet_addr` can only set the
+point-to-point prefix. None of this changes a single-trust-domain
+(no per-user split) deployment, where privops members are trusted
+operators by design (`docs/trust-model.md`, Plane 1).**
+
+#### Changed behaviour — read before upgrading (per-user deployments only)
+
+- **An unknown jid, jail name or epair is now denied, not allowed**, for
+  a per-user caller (`path_master_prefix` set). Root and host jails are
+  never in the owner registry, so the old concession let a tenant
+  `signal_jail` / `destroy_jail` / `set_rctl` / `set_jail_cpuset` /
+  `query_jail_rctl` / `configure_iface` / `teardown_iface` /
+  `set_iface_mac` / `flush_pf_anchor` / `acquire_fw_lease` against the
+  host's own containers. A tenant still reaches its own jails (always
+  registered). A single-trust deployment is unchanged.
+- **`mount_nullfs` / `mount_tmpfs` / `mount_devfs` mount nosuid** (and
+  nodev for nullfs/tmpfs). A setuid-root file or device node planted by
+  jail root on one of these — all under the caller-owned
+  `/var/run/crate/<uid>` tree — is no longer usable from the host.
+- **A per-user `mount_nullfs` source must be the caller's own**: under
+  its jail slice, its home, or a prefix in
+  `rootless.share_source_prefixes` (default: the X11 socket dirs).
+  Binding the host's `/etc` read-write into a jail and editing it as
+  root is refused. Operators who share other host paths into rootless
+  jails must list the prefixes.
+- **`mount_devfs` applies `devfsrules_jail` (ruleset 4) at mount time**,
+  so a jail's `/dev` is never momentarily the host's whole device tree.
+  One consequence, whenever a privops socket is in use (every rootless
+  run, and a root run that found the socket): `devices: all` *without* a
+  `terminal/devfs_ruleset:` now yields the stock jail device set, not
+  the host's entire `/dev` (handing a privops caller that is host root).
+  An operator who needs more names a permissive host ruleset with
+  `terminal/devfs_ruleset: N`, or runs the jail without the socket.
+- **`apply_devfs_rules` only unhides crate's device-class globs** (the
+  base nodes, `bpf*`, and the `devices:` classes). `path kmem unhide`,
+  `path * unhide`, a raw disk — refused.
+- **`create_jail` per-user rejects `enforce_statfs=0`** (it shows the
+  whole host mount table — every other tenant's jail paths). crate never
+  sends 0; it stays available to a root `crate run`. (`allow.mount*` is
+  left alone: crate sends it on every create_jail, so blocking it would
+  break the common path and rootless ZFS jails; its setuid angle is
+  covered by nosuid, and an in-jail ZFS mount is a TODO residual.)
+- **`set_iface_inet_addr` per-user accepts only a /31 (or /126 for
+  inet6)** — the prefix crate puts on an epair host end. A broad prefix
+  hijacked the host's routing.
+- A control character in a `create_jail` path is refused (it corrupted
+  the owner registry's TSV and stopped crated starting next time); a
+  per-user environment that fails to compose is a 403, not an open gate.
+
+#### Still open (recorded in TODO §1/§2)
+
+- The pf/ipfw rule *text* a per-user caller sends is still free-form:
+  `add_pf_rule` can cut the host off or `rdr` a host port, the shared
+  NAT instance is created by the client, a freed slot's rules outlive
+  it, `bridge_add_member` is not gated on the bridge, and there is no
+  per-uid quota on epairs/bridges/leases. A rule-shape allow-list and
+  daemon-owned firewall state are the next step. privops is not yet a
+  full boundary; the trust model says so.
+
+#### Tests
+
+- `privops_authz_pure_test`: unknown jid/name/iface denied under a
+  per-user split and allowed in single-trust; loginclass rctl denied;
+  the mount-source allow-list.
+- `privops_pure_test`: the devfs glob vocabulary, the per-user
+  create_jail parameter narrowing.
+- `devices_pure_test`: `allowedUnhideGlobs` covers everything
+  `buildRules` emits and nothing else.
+
 ## [1.1.85] — 2026-12-03
 
 **crate can switch on the two bridge sysctls a `firewall:` policy needs

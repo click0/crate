@@ -8,6 +8,7 @@
 #include "per_user_rctl_pure.h"
 #include "retune_pure.h"
 #include "mounts_pure.h"   // 1.1.63: mount_tmpfs field validators
+#include "devices_pure.h"  // 1.1.86: apply_devfs_rules glob allow-list
 
 #include <cctype>
 #include <cstdlib>
@@ -225,6 +226,13 @@ std::string validateAbsolutePath(const std::string &p) {
   if (p.empty()) return "path is empty";
   if (p.size() > 1024) return "path longer than 1024 chars";
   if (p.front() != '/') return "path must be absolute";
+  // 1.1.86: no control characters. A TAB or newline in a create_jail
+  // path was not a shell metacharacter, so it passed — and the owner
+  // registry is TSV: a tab split the line into extra columns, and the
+  // next crated start threw parsing it and refused to come up.
+  for (unsigned char c : p)
+    if (c < 0x20 || c == 0x7f)
+      return "path contains a control character";
   if (hasDotDotSegment(p))
     return "path must not contain '..' segments";
   if (hasShellMetachar(p))
@@ -515,7 +523,7 @@ std::string validateJailParamValue(ParamKind kind, const std::string &v) {
 
 } // anon
 
-std::string validateJailParameters(const std::string &parameters) {
+std::string validateJailParameters(const std::string &parameters, bool perUser) {
   if (parameters.empty()) return "";
   if (parameters.size() > 4096) return "jail parameters longer than 4096 chars";
   if (auto e = validateRuleText(parameters); !e.empty()) return "jail parameters: " + e;
@@ -539,18 +547,31 @@ std::string validateJailParameters(const std::string &parameters) {
              "enforce_statfs securelevel children.max host.hostuuid host.hostid)";
     if (auto e = validateJailParamValue(spec->kind, val); !e.empty())
       return "jail parameters: '" + key + "=" + val + "': " + e;
+    // 1.1.86: enforce_statfs=0 shows a per-user caller the whole host
+    // mount table (every other tenant's jail paths). crate itself never
+    // sends 0 (it sends 2, or 1 for a ZFS jail), so refuse it under a
+    // per-user split. (allow.mount / allow.mount.zfs are NOT refused:
+    // crate sends allow.mount=<true-for-a-ZFS-jail> on every create_jail,
+    // so blocking them breaks the common path and rootless ZFS jails;
+    // the setuid angle they carry is closed by nosuid on every privops
+    // mount, and an in-jail ZFS mount is tracked as a residual in TODO.)
+    if (perUser && key == "enforce_statfs" && val == "0")
+      return "jail parameters: 'enforce_statfs=0' is not allowed for a per-user caller "
+             "(it exposes every mount of the host)";
   }
   return "";
 }
 
-std::string validateCreateJail(const CreateJailReq &r) {
+std::string validateCreateJail(const CreateJailReq &r, bool perUser) {
   if (auto e = validateJailName(r.name); !e.empty()) return e;
   if (auto e = validateAbsolutePath(r.path); !e.empty()) return e;
   if (auto e = validateHostname(r.hostname); !e.empty()) return e;
   // `parameters` is the optional jail(8) parameter list. 1.1.35: it is
   // whitelisted key=value by key=value (validateJailParameters), not
   // just checked for newlines/metachars — see the whitelist comment.
-  if (auto e = validateJailParameters(r.parameters); !e.empty()) return e;
+  // 1.1.86: perUser narrows the whitelist further (allow.mount*,
+  // enforce_statfs=0).
+  if (auto e = validateJailParameters(r.parameters, perUser); !e.empty()) return e;
   return "";
 }
 
@@ -718,15 +739,26 @@ std::string validateBridgeDelMember(const BridgeDelMemberReq &r) {
   return "";
 }
 
-std::string validateSetIfaceInetAddr(const SetIfaceInetAddrReq &r) {
+std::string validateSetIfaceInetAddr(const SetIfaceInetAddrReq &r, bool perUser) {
   if (auto e = validateIfaceName(r.ifname); !e.empty()) return "ifname: " + e;
   if (r.inet6) {   // 1.1.57
     if (r.prefixLen > 128) return "prefix_len out of range (0..128)";
+    // 1.1.86: a per-user caller may set only a /126 — exactly the
+    // point-to-point prefix crate puts on an epair's host end. A broad
+    // prefix (e.g. ::/3) makes a connected route more specific than the
+    // host's default and pulls the host's (and other tenants') IPv6
+    // traffic into the caller's jail.
+    if (perUser && r.prefixLen != 126)
+      return "prefix_len must be 126 for a per-user caller";
     std::string cidr6 = r.addr + "/" + std::to_string(r.prefixLen);
     if (auto e = validateIpv6Cidr(cidr6); !e.empty()) return "addr: " + e;
     return "";
   }
   if (r.prefixLen > 32) return "prefix_len out of range (0..32)";
+  // 1.1.86: a per-user caller may set only a /31 (the epair host end);
+  // a short prefix (e.g. 0.0.0.0/1) would hijack the host's routing.
+  if (perUser && r.prefixLen != 31)
+    return "prefix_len must be 31 for a per-user caller";
   // Reuse validateIpv4Cidr by reassembling addr+prefix; cheaper than
   // duplicating the IPv4 octet logic.
   std::string cidr = r.addr + "/" + std::to_string(r.prefixLen);
@@ -838,8 +870,14 @@ std::string validateAddDevfsUnhideRule(const AddDevfsUnhideRuleReq &r) {
   return validateDevfsPathGlob(r.pathPattern, "path_pattern");
 }
 
-// 1.1.62
-std::string validateDevfsRuleSpec(const std::string &rule) {
+// 1.1.62; 1.1.86: classVocabularyOnly gates a `path <glob> unhide` rule
+// to the globs crate(1) itself emits (DevicesPure::allowedUnhideGlobs) —
+// the base nodes, bpf* and the device-class patterns. Without it the
+// grammar accepts any well-formed glob, and `path kmem unhide` (or
+// `path * unhide`, `path ada0 unhide`) put the host's memory and disks
+// into a jail the caller is root in. apply_devfs_rules passes true; the
+// shape-only form is kept for callers that are themselves root.
+std::string validateDevfsRuleSpec(const std::string &rule, bool classVocabularyOnly) {
   // split on single spaces; no tabs, no empty tokens
   std::vector<std::string> tok;
   std::string cur;
@@ -860,8 +898,13 @@ std::string validateDevfsRuleSpec(const std::string &rule) {
     if (v == 0 || v > 65535) return "include: ruleset number out of range (1..65535)";
     return "";
   }
-  if (tok.size() == 3 && tok[0] == "path" && tok[2] == "unhide")
-    return validateDevfsPathGlob(tok[1], "path glob");
+  if (tok.size() == 3 && tok[0] == "path" && tok[2] == "unhide") {
+    if (auto e = validateDevfsPathGlob(tok[1], "path glob"); !e.empty()) return e;
+    if (classVocabularyOnly && !DevicesPure::isAllowedUnhideGlob(tok[1]))
+      return "path glob '" + tok[1] + "' is not a device crate unhides "
+             "(only the base nodes, bpf* and the device classes are allowed)";
+    return "";
+  }
   return "rule must be 'hide', 'include <n>' or 'path <glob> unhide'";
 }
 
@@ -874,7 +917,7 @@ std::string validateApplyDevfsRules(const ApplyDevfsRulesReq &r) {
   if (r.rules.size() > kApplyDevfsRulesMaxRules)
     return "rules: more than " + std::to_string(kApplyDevfsRulesMaxRules) + " entries";
   for (size_t i = 0; i < r.rules.size(); i++)
-    if (auto e = validateDevfsRuleSpec(r.rules[i]); !e.empty())
+    if (auto e = validateDevfsRuleSpec(r.rules[i], /*classVocabularyOnly=*/true); !e.empty())
       return "rule" + std::to_string(i) + ": " + e;
   return "";
 }

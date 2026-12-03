@@ -142,7 +142,34 @@ ATF_TEST_CASE_BODY(ruleset_number_and_warnings) {
   ATF_REQUIRE(warnings(all)[0].find("whole /dev") != std::string::npos);
 }
 
+ATF_TEST_CASE_WITHOUT_HEAD(allowed_unhide_globs);
+ATF_TEST_CASE_BODY(allowed_unhide_globs) {
+  // 1.1.86: the vocabulary the apply_devfs_rules verb accepts — base
+  // nodes, bpf*, and every class pattern — and nothing else.
+  ATF_REQUIRE(isAllowedUnhideGlob("null"));
+  ATF_REQUIRE(isAllowedUnhideGlob("bpf*"));
+  ATF_REQUIRE(isAllowedUnhideGlob("pts/*"));
+  ATF_REQUIRE(isAllowedUnhideGlob("dri"));
+  ATF_REQUIRE(isAllowedUnhideGlob("dri/*"));
+  ATF_REQUIRE(isAllowedUnhideGlob("nvidia*"));
+  ATF_REQUIRE(isAllowedUnhideGlob("ugen*"));
+  // the host-reaching ones are not in the vocabulary
+  ATF_REQUIRE(!isAllowedUnhideGlob("*"));
+  ATF_REQUIRE(!isAllowedUnhideGlob("kmem"));
+  ATF_REQUIRE(!isAllowedUnhideGlob("mem"));
+  ATF_REQUIRE(!isAllowedUnhideGlob("ada0"));
+  ATF_REQUIRE(!isAllowedUnhideGlob(""));
+  // every glob crate can emit must be in the allow-list (no drift)
+  Devices every; every.sound = every.gpu = every.video = every.input = every.usb = every.serial = true;
+  for (const auto &r : buildRules(every, /*customRuleset=*/-1, /*withBpf=*/true)) {
+    if (r.rfind("path ", 0) != 0) continue;
+    std::string g = r.substr(5, r.size() - 5 - std::string(" unhide").size());
+    ATF_REQUIRE(isAllowedUnhideGlob(g));
+  }
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, allowed_unhide_globs);
   ATF_ADD_TEST_CASE(tcs, classes_set_describe_merge);
   ATF_ADD_TEST_CASE(tcs, patterns_per_class);
   ATF_ADD_TEST_CASE(tcs, base_rules_and_build);

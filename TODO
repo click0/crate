@@ -20,16 +20,15 @@ The bhyve/VM track is in TODO2.
 
 === 1. Blocker: the rootless (1.0.0) model is not actually reachable ===
 
-* (HIGH) exec_in_jail follow-ups:
-    - no on-hardware run yet: the whole rootless `crate run` path
-      (ensure_user_root → create_jail → mounts → exec_in_jail …) has
-      never been exercised end to end; docs/on-hardware-validation.md
-      §4.1 is the first thing to run.
-    - NAT mode under rootless (acquire_fw_lease / release_fw_lease,
-      1.1.57) and rootless bridge mode on a host with forwarding=0 are
-      not validated on hardware either (on-hardware-validation §4).
+* (LOW, was HIGH; exercised 1.1.80–1.1.85) the rootless `crate run` path
+  end to end (ensure_user_root → create_jail → mounts → exec_in_jail),
+  rootless NAT (acquire_fw_lease / release_fw_lease) and rootless bridge
+  with forwarding=0 all ran on FreeBSD 14.5 in a QEMU guest
+  (docs/on-hardware-validation.md §0a, §4v–§4z). What is left is a run on
+  bare metal — the VM has no real IPv6 upstream and one NIC family.
 
-* (HIGH) remaining direct privileged calls under rootless:
+* (LOW, was HIGH; the remaining pieces are root-only by design)
+  direct privileged calls under rootless:
     - Util::ensureKernelModuleIsLoaded (ipfw_nat, if_bridge, ng_*)
       now checks kldfind first and, unprivileged, tells the operator
       which module to load instead of failing in kldload — loading
@@ -49,21 +48,47 @@ The bhyve/VM track is in TODO2.
       with auto_create_bridge and a renamed bridge (e.g. "lan0") gets a
       clear 400 under rootless — needs create + `name` rename in the
       daemon if that is wanted.
-* (HIGH, bug hunt 1.1.71) privops is not a boundary towards the host
-  (docs said otherwise; trust-model.md Plane 1 and CLAUDE.md now say
-  so). A member of the privops group, or an admin token, is root on the
-  host through gated verbs: mount_nullfs from any host path outside the
-  tenant root (sourceForeign, privops_authz_pure.cpp:147-160 — /etc
-  read-write, then exec_in_jail as root, then a line in /etc/crontab);
-  apply_devfs_rules, whose rules are checked for shape only
-  (privops_pure.cpp:790-813 — `path * unhide` puts the host's disks, mem
-  and kmem into the own jail); and the host-wide ipfw verbs (§2). The
-  cross-tenant gates of 1.1.12-1.1.71 therefore stop accidents between
-  trusted operators, not a hostile tenant. To make rootless multi-tenant
-  real: a source allow list (the caller's home, its own slice, the GUI
-  runtime sockets), devfs rules built from device classes (DevicesPure)
-  instead of free globs, and the ipfw verbs tied to the caller's fw
-  lease slot.
+* (HIGH, bug hunt 1.1.71; the filesystem/jail/devfs routes closed in
+  1.1.86, the network ones still open) privops is not yet a full
+  boundary towards the host (trust-model.md Plane 1, CLAUDE.md). 1.1.86,
+  for a per-user split, closed: the mount_nullfs source (now the
+  caller's slice / home / an approved prefix only — no more /etc
+  read-write), nosuid/nodev on every privops mount, a born-restricted
+  mount_devfs, apply_devfs_rules limited to the device-class globs, the
+  create_jail allow.mount*/enforce_statfs=0 grants, set_iface_inet_addr
+  prefix, and the unknown-jid/name/iface bootstrap concession that let a
+  tenant touch root/host jails. What a hostile tenant can STILL do, and
+  the next step:
+    - add_pf_rule / configure_ipfw_nat text is free-form: `block drop
+      quick all` cuts the host off, `pass quick` bypasses its filter,
+      `rdr`/`redirect_port` can forward a host port (22) to the tenant,
+      `dup-to`/`route-to` copy or redirect host traffic. Fix: an
+      allow-list of the rule shapes a legitimate run sends per fw-lease
+      slot (inventory in the 1.1.86 audit), interfaces from the daemon's
+      config, no hostnames in the text (a tarpit-DNS name also holds the
+      pf lock for everyone — pfctl_ops.cpp, no timeout).
+    - bridge_add_member names any host bridge (the LAN, a VM bridge,
+      another tenant's) — L2 presence there. Fix: a bridge allow-list in
+      crated.conf and `private` members.
+    - the shared NAT instance (50000) is created by whichever client is
+      "first", and a fw-lease slot is freed (destroy_jail) before the
+      client removes the slot's ipfw rules — a reused slot then has the
+      next jail delete the wrong rules. Fix: the daemon owns the shared
+      NAT and the per-slot rules, creating/removing them on the lease
+      transitions, and frees the slot only after.
+    - no per-uid quota on create_epair / create_bridge / fw-lease slots
+      (1500), and the lease reconcile runs only at crated start, so a
+      tenant can exhaust them / pin net.inet.ip.forwarding on. Fix:
+      per-uid quotas and a reconcile inside acquire.
+    - data-plane isolation between tenants: nothing stops jail→jail via
+      the host's forwarding (NAT mode) or the shared L2 (mode auto).
+      Fix: daemon-authored `deny ... recv epair* xmit epair*` and
+      `private` bridge members.
+    - (LOW) a rootless ZFS jail is created with allow.mount.zfs=true, so
+      jail root can `zfs mount` its own (attach_zfs-gated) dataset
+      in-jail, bypassing the nosuid crate puts on privops mounts. Check
+      on 14.5 whether such a mountpoint is reachable from the host and,
+      if so, pin it nosuid or refuse in-jail zfs mounts under per-user.
 * (LOW, left open by 1.1.76) `cow:` with backend unionfs is refused
   under rootless up front: its overlay is nmount(2) and there is no
   privops verb for unionfs. Worth a verb once `cow:` does something

@@ -517,7 +517,10 @@ struct MountDevfsReq {
 // 1.1.62: one devfs rulespec: "hide" | "include <1..65535>" |
 // "path <glob> unhide" (glob: alnum . _ - / *, no leading slash,
 // <=256 chars). "" when valid, otherwise the reason.
-std::string validateDevfsRuleSpec(const std::string &rule);
+// 1.1.86: classVocabularyOnly restricts a `path <glob> unhide` rule to
+// the globs crate(1) emits (DevicesPure::allowedUnhideGlobs); default
+// off keeps the shape-only grammar for root callers.
+std::string validateDevfsRuleSpec(const std::string &rule, bool classVocabularyOnly = false);
 
 // 1.1.8: configure an ipfw NAT instance. The `config` field is
 // the textual body following `ipfw nat <number> config` — e.g.
@@ -600,7 +603,9 @@ constexpr size_t   kExecInJailMaxArgvBytes = 65536;   // sum of all args
 // from both `crate(1)` (pre-flight) and `crated` (post-receive)
 // with identical results.
 
-std::string validateCreateJail(const CreateJailReq &r);
+// 1.1.86: perUser narrows the jail-parameter whitelist (rejects
+// allow.mount*, enforce_statfs=0) for an unprivileged caller.
+std::string validateCreateJail(const CreateJailReq &r, bool perUser = false);
 // 1.1.35: create_jail `parameters` whitelist. Whitespace-separated
 // key=value tokens; key must be one of allow.raw_sockets,
 // allow.socket_af, allow.sysvipc, allow.mount, allow.mount.zfs,
@@ -609,8 +614,9 @@ std::string validateCreateJail(const CreateJailReq &r);
 // children.max (unsigned). Everything else jail(8) understands —
 // exec.* host hooks, mount.fstab, devfs_ruleset, ip4.addr, name=,
 // path=, vnet — is rejected. Empty is allowed. Called by
-// validateCreateJail; exposed for tests.
-std::string validateJailParameters(const std::string &parameters);
+// validateCreateJail; exposed for tests. 1.1.86: perUser rejects
+// allow.mount / allow.mount.zfs / enforce_statfs=0.
+std::string validateJailParameters(const std::string &parameters, bool perUser = false);
 std::string validateDestroyJail(const DestroyJailReq &r);
 std::string validateMountNullfs(const MountNullfsReq &r);
 std::string validateUnmountNullfs(const UnmountNullfsReq &r);
@@ -628,7 +634,10 @@ std::string validateSetIfaceUp(const SetIfaceUpReq &r);
 std::string validateDisableIfaceOffload(const DisableIfaceOffloadReq &r);
 std::string validateBridgeAddMember(const BridgeAddMemberReq &r);
 std::string validateBridgeDelMember(const BridgeDelMemberReq &r);
-std::string validateSetIfaceInetAddr(const SetIfaceInetAddrReq &r);
+// 1.1.86: perUser requires the point-to-point prefix (/31, or /126 for
+// inet6) crate puts on an epair host end — a broad prefix hijacks host
+// routing.
+std::string validateSetIfaceInetAddr(const SetIfaceInetAddrReq &r, bool perUser = false);
 std::string validateCreateEpair(const CreateEpairReq &r);
 std::string validateEnsureUserRoot(const EnsureUserRootReq &r);
 std::string validateSetLoginclassRctl(const SetLoginclassRctlReq &r);

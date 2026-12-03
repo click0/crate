@@ -211,7 +211,14 @@ DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r) {
   add("fspath", (void*)r.target.c_str(), r.target.size() + 1);
   add("target", (void*)r.source.c_str(), r.source.size() + 1);
   add("errmsg", errmsg, sizeof(errmsg));
-  int flags = r.readOnly ? MNT_RDONLY : 0;
+  // 1.1.86: nosuid. Every mount target is under the caller's own
+  // /var/run/crate/<uid> tree, which the unprivileged operator can
+  // reach from the host; without it a setuid-root file that jail-root
+  // plants on the mount would run from the host. The jail's base system
+  // is its own ZFS/dir, not a nullfs mount, so no legitimate run execs
+  // a setuid binary off one of these. (FreeBSD has no MNT_NODEV — device
+  // nodes live only in devfs, which is mounted separately.)
+  int flags = MNT_NOSUID | (r.readOnly ? MNT_RDONLY : 0);
   int res = ::nmount(iov.data(), iov.size(), flags);
   int savedErrno = errno;
   for (size_t i = 0; i < iov.size(); i += 2)
@@ -715,7 +722,9 @@ DispatchResult handleMountTmpfs(const PrivOpsPure::MountTmpfsReq &r) {
   if (!r.gid.empty())  add("gid",  r.gid.c_str(),  r.gid.size() + 1);
   if (!r.mode.empty()) add("mode", r.mode.c_str(), r.mode.size() + 1);
   add("errmsg", errmsg, sizeof(errmsg));
-  int res = ::nmount(iov.data(), iov.size(), 0);
+  // 1.1.86: nosuid, as for nullfs — a tmpfs on the user-owned tree must
+  // not carry a setuid binary the operator can run from the host.
+  int res = ::nmount(iov.data(), iov.size(), MNT_NOSUID);
   int savedErrno = errno;
   for (size_t i = 0; i < iov.size(); i += 2)
     ::free(iov[i].iov_base);
@@ -746,7 +755,8 @@ DispatchResult handleMountDevfs(const PrivOpsPure::MountDevfsReq &r) {
   add("fstype", "devfs", 6);
   add("fspath", r.target.c_str(), r.target.size() + 1);
   add("errmsg", errmsg, sizeof(errmsg));
-  int res = ::nmount(iov.data(), iov.size(), MNT_IGNORE);
+  // 1.1.86: nosuid (devfs needs its device nodes, so no nodev).
+  int res = ::nmount(iov.data(), iov.size(), MNT_IGNORE | MNT_NOSUID);
   int savedErrno = errno;
   for (size_t i = 0; i < iov.size(); i += 2)
     ::free(iov[i].iov_base);
@@ -754,6 +764,24 @@ DispatchResult handleMountDevfs(const PrivOpsPure::MountDevfsReq &r) {
     std::string msg = ::strerror(savedErrno);
     if (errmsg[0]) { msg += " ("; msg += errmsg; msg += ")"; }
     return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", msg)};
+  }
+  // 1.1.86: a freshly nmounted devfs is ruleset 0 — every device of the
+  // host is visible. crate(1) then calls apply_devfs_rules with the
+  // jail's private set, but a caller is free NOT to and to exec_in_jail
+  // as root over an open /dev (mem, kmem, the host's raw disks). Make
+  // the mount born restricted to the stock jail ruleset (devfsrules_jail
+  // = 4) before returning; the private set is layered on top afterwards.
+  // If devfs(8) fails, unmount rather than leave /dev wide open.
+  try {
+    Util::execCommand({CRATE_PATH_DEVFS, "-m", r.target, "ruleset", "4"},
+                      "privops mount_devfs (ruleset 4)");
+    Util::execCommand({CRATE_PATH_DEVFS, "-m", r.target, "rule", "applyset"},
+                      "privops mount_devfs (applyset)");
+  } catch (const std::exception &e) {
+    ::unmount(r.target.c_str(), MNT_FORCE);
+    return {500, PrivOpsWirePure::formatHandlerError(
+                  "devfs_ruleset_failed",
+                  std::string("devfs mounted but could not be restricted, unmounted: ") + e.what())};
   }
   return {200, PrivOpsWirePure::formatMountDevfsSuccess(r.target)};
 #endif
@@ -1464,7 +1492,8 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
       PrivOpsPure::SetIfaceInetAddrReq r;
       if (auto e = PrivOpsWirePure::parseSetIfaceInetAddr(body, r); !e.empty())
         return {400, PrivOpsWirePure::formatParseError(e)};
-      if (auto e = PrivOpsPure::validateSetIfaceInetAddr(r); !e.empty())
+      if (auto e = PrivOpsPure::validateSetIfaceInetAddr(r, rootlessPerUser && operatorUid > 0);
+          !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
       return handleSetIfaceInetAddr(r);
     }
@@ -1678,8 +1707,19 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
   // covers jails created before 1.1.13. The HTTP path (uid==0,
   // admin-only) skips the gate by design and stays host-wide.
   if (rootlessPerUser && operatorUid > 0) {
-    const PerUserEnvPure::Env env =
-        PerUserEnvPure::composeForUid(g_perUserAuthzCfg, operatorUid).env;
+    // 1.1.86: fail closed when the per-user environment does not compose
+    // (e.g. a uid out of range) — an empty env has empty prefixes, which
+    // would open every path/dataset/source gate.
+    PerUserEnvPure::Result composed =
+        PerUserEnvPure::composeForUid(g_perUserAuthzCfg, operatorUid);
+    if (!composed.error.empty())
+      return {403, PrivOpsWirePure::formatHandlerError(
+                     "forbidden", "per-user environment error: " + composed.error)};
+    PerUserEnvPure::Env env = composed.env;
+    // 1.1.86: the caller's home, for the mount_nullfs source allow-list.
+    if (struct passwd *pw = ::getpwuid((uid_t)operatorUid)) {
+      if (pw->pw_dir && pw->pw_dir[0] == '/') env.homePrefix = pw->pw_dir;
+    }
     auto field = [&m](const char *key) -> std::string {
       auto it = m.find(key);
       return it == m.end() ? std::string() : it->second;
@@ -1879,7 +1919,10 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       PrivOpsPure::CreateJailReq r;
       if (auto e = PrivOpsNvPure::parseCreateJail(m, r); !e.empty())
         return {400, PrivOpsWirePure::formatParseError(e)};
-      if (auto e = PrivOpsPure::validateCreateJail(r); !e.empty())
+      // 1.1.86: a per-user caller gets the narrowed parameter whitelist
+      // (no allow.mount*, no enforce_statfs=0).
+      if (auto e = PrivOpsPure::validateCreateJail(r, rootlessPerUser && operatorUid > 0);
+          !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
       return handleCreateJail(r);
     }
@@ -1927,7 +1970,8 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       PrivOpsPure::SetIfaceInetAddrReq r;
       if (auto e = PrivOpsNvPure::parseSetIfaceInetAddr(m, r); !e.empty())
         return {400, PrivOpsWirePure::formatParseError(e)};
-      if (auto e = PrivOpsPure::validateSetIfaceInetAddr(r); !e.empty())
+      if (auto e = PrivOpsPure::validateSetIfaceInetAddr(r, rootlessPerUser && operatorUid > 0);
+          !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
       return handleSetIfaceInetAddr(r);
     }

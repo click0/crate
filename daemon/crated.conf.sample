@@ -180,6 +180,19 @@ log:
 # network_sub_prefix_len_v6: 64
 
 ##
+## 1.1.86: host path prefixes a per-user caller may mount_nullfs a
+## SOURCE from, beyond its own jail slice and its home directory — the
+## GUI/audio runtime sockets, say. A per-user mount_nullfs source
+## outside slice, home and this list is refused (so a tenant cannot bind
+## the host's /etc read-write into its jail and edit it as root). Only
+## applies when path_master_prefix is set. Defaults to the standard X11
+## socket directories; set this (even to []) to override.
+#
+# share_source_prefixes:
+#     - /tmp/.X11-unix
+#     - /tmp/.ICE-unix
+
+##
 ## Equivalent nested form. Useful if you want to keep all rootless
 ## knobs grouped:
 #
@@ -190,6 +203,7 @@ log:
 #     network_sub_prefix_len_v4: 24
 #     network_master_cidr_v6: "fd00:dead::/48"
 #     network_sub_prefix_len_v6: 64
+#     share_source_prefixes: [/tmp/.X11-unix, /tmp/.ICE-unix]
 
 ##
 ## --- 0.9.14: privops Unix-socket listener (libnv transport) ---

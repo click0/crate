@@ -153,6 +153,10 @@ int main(int argc, char **argv) {
       PerUserEnvPure::Config authzCfg;
       authzCfg.zfsMasterPrefix  = config.zfsMasterPrefix;
       authzCfg.pathMasterPrefix = config.pathMasterPrefix;
+      // 1.1.86: host path prefixes a per-user caller may mount_nullfs a
+      // source from (beyond its own slice and home) — the GUI/audio
+      // sockets. Operator-set; default to the standard X11 socket dirs.
+      authzCfg.shareSourcePrefixes = config.shareSourcePrefixes;
       Crated::setPerUserAuthzConfig(authzCfg);
     }
 

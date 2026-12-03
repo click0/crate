@@ -92,4 +92,16 @@ unsigned nextRulesetNumber(unsigned ruleset);
 // `crate validate` notes for classes that are a real privilege grant.
 std::vector<std::string> warnings(const Devices &d);
 
+// 1.1.86: every devfs path glob crate itself ever unhides — the base
+// nodes (baseRules), bpf*, and the patterns of every device class
+// (patternsFor). The privops apply_devfs_rules verb accepts a `path
+// <glob> unhide` rule only when its glob is in this set, so a per-user
+// caller cannot unhide the host's disks, memory or kmem into its own
+// jail's devfs (which it is root in). Order is not significant; no
+// duplicates.
+const std::vector<std::string> &allowedUnhideGlobs();
+
+// True when `glob` is one allowedUnhideGlobs() lists.
+bool isAllowedUnhideGlob(const std::string &glob);
+
 } // namespace DevicesPure
