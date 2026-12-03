@@ -116,6 +116,13 @@ struct Config {
   // target).
   std::string pathMasterPrefix;
 
+  // 1.1.86: host path prefixes a per-user caller may mount_nullfs a
+  // SOURCE from, beyond its own jail slice and its home — the GUI/audio
+  // runtime sockets. `rootless.share_source_prefixes` in crated.conf;
+  // defaults to the standard X11 socket dirs. Anything outside slice,
+  // home and this list is refused for a per-user mount_nullfs source.
+  std::vector<std::string> shareSourcePrefixes{"/tmp/.X11-unix", "/tmp/.ICE-unix"};
+
   // Master IPv4 CIDR + sub-prefix length for per-user network
   // allocation. See PerUserNetPure::composeIpv4. Empty master
   // disables v4 per-user (operator can still use v6).

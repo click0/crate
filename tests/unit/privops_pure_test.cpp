@@ -504,6 +504,46 @@ ATF_TEST_CASE_BODY(jail_parameters_rejects_bad_values) {
   ATF_REQUIRE(!validateJailParameters("allow.raw_sockets=$(id)").empty());
 }
 
+ATF_TEST_CASE_WITHOUT_HEAD(jail_parameters_per_user_rejects_enforce_statfs0);
+ATF_TEST_CASE_BODY(jail_parameters_per_user_rejects_enforce_statfs0) {
+  // 1.1.86: a per-user caller may not set enforce_statfs=0; a root
+  // caller still can.
+  ATF_REQUIRE(!validateJailParameters("enforce_statfs=0", /*perUser=*/true).empty());
+  ATF_REQUIRE_EQ(validateJailParameters("enforce_statfs=0"), std::string());     // root ok
+  ATF_REQUIRE_EQ(validateJailParameters("enforce_statfs=2", true), std::string());
+  // allow.mount* is NOT refused — crate sends it (true for ZFS jails)
+  // on every create_jail, so the common rootless path keeps working.
+  ATF_REQUIRE_EQ(validateJailParameters("allow.mount=false allow.mount.zfs=false", true), std::string());
+  ATF_REQUIRE_EQ(validateJailParameters("allow.mount=true allow.mount.zfs=true", true), std::string());
+  ATF_REQUIRE_EQ(validateJailParameters("allow.raw_sockets=1 children.max=8", true), std::string());
+  // threaded through validateCreateJail
+  CreateJailReq r;
+  r.name = "web"; r.path = "/var/run/crate/1000/web"; r.hostname = "web";
+  r.parameters = "enforce_statfs=0";
+  ATF_REQUIRE(!validateCreateJail(r, /*perUser=*/true).empty());
+  ATF_REQUIRE_EQ(validateCreateJail(r, /*perUser=*/false), std::string());
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(apply_devfs_rules_restricts_glob_vocabulary);
+ATF_TEST_CASE_BODY(apply_devfs_rules_restricts_glob_vocabulary) {
+  // 1.1.86: apply_devfs_rules accepts only the globs crate emits.
+  ApplyDevfsRulesReq r;
+  r.mountPath = "/var/run/crate/1000/web/dev";
+  r.ruleset = 12345;
+  r.rules = {"hide", "path null unhide", "path bpf* unhide",
+             "path dri unhide", "path dri/* unhide", "include 4"};
+  ATF_REQUIRE_EQ(validateApplyDevfsRules(r), std::string());   // all legitimate
+  for (const char *bad : {"path kmem unhide", "path * unhide",
+                          "path ada0 unhide", "path mem unhide"}) {
+    ApplyDevfsRulesReq b = r;
+    b.rules = {"hide", bad};
+    ATF_REQUIRE(!validateApplyDevfsRules(b).empty());
+  }
+  // The shape-only form (root path) still takes any well-formed glob.
+  ATF_REQUIRE_EQ(validateDevfsRuleSpec("path kmem unhide"), std::string());
+  ATF_REQUIRE(!validateDevfsRuleSpec("path kmem unhide", /*classVocabularyOnly=*/true).empty());
+}
+
 ATF_TEST_CASE_WITHOUT_HEAD(mount_nullfs_validates_both_paths);
 ATF_TEST_CASE_BODY(mount_nullfs_validates_both_paths) {
   MountNullfsReq r;
@@ -1316,6 +1356,8 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, jail_parameters_accepts_client_string);
   ATF_ADD_TEST_CASE(tcs, jail_parameters_rejects_non_whitelisted_keys);
   ATF_ADD_TEST_CASE(tcs, jail_parameters_rejects_bad_values);
+  ATF_ADD_TEST_CASE(tcs, jail_parameters_per_user_rejects_enforce_statfs0);
+  ATF_ADD_TEST_CASE(tcs, apply_devfs_rules_restricts_glob_vocabulary);
   ATF_ADD_TEST_CASE(tcs, mount_nullfs_validates_both_paths);
   ATF_ADD_TEST_CASE(tcs, set_rctl_uses_retune_validators);
   ATF_ADD_TEST_CASE(tcs, attach_zfs_requires_jid_and_dataset);

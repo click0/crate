@@ -93,6 +93,9 @@ enum class Decision {
                            // operator (or of root) uses
   DenyDevfsSharedRuleset,  // 1.1.70: add_devfs_unhide_rule edits whatever set
                            // the mount uses — possibly a shared one (4, …)
+  DenyLoginclassManaged,   // 1.1.86: loginclass rctl is an admin control, not
+                           // a per-user verb (the caller could otherwise clear
+                           // its own rctl_umbrella quota)
 };
 
 // 1.1.70: the private devfs ruleset numbers crate(1) hands out

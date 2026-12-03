@@ -77,7 +77,12 @@ ATF_TEST_CASE_BODY(owned_trailing_slash_prefix) {
 
 ATF_TEST_CASE_WITHOUT_HEAD(authorize_attach_zfs_own_dataset);
 ATF_TEST_CASE_BODY(authorize_attach_zfs_own_dataset) {
+  // The dataset arm in isolation (single-trust env so the 1.1.86 jid
+  // gate on the convenience overload's jid 0 does not mask it; the
+  // per-user jid behaviour is attach_zfs_gates_jid_too).
   auto e = env1000();
+  e.pathMasterPrefix.clear();
+  e.pathPrefix.clear();
   ATF_REQUIRE(authorize(Verb::AttachZfs, "zroot/crate-tenants/1000/web", "", e)
               == Decision::Allow);
   ATF_REQUIRE(authorize(Verb::DetachZfs, "zroot/crate-tenants/1000/web", "", e)
@@ -105,30 +110,21 @@ ATF_TEST_CASE_BODY(authorize_dataset_unconfigured_split_allows) {
 
 // --- authorize: loginclass verbs ---
 
-ATF_TEST_CASE_WITHOUT_HEAD(authorize_loginclass_own_umbrella);
-ATF_TEST_CASE_BODY(authorize_loginclass_own_umbrella) {
+ATF_TEST_CASE_WITHOUT_HEAD(authorize_loginclass_rctl_denied_per_user);
+ATF_TEST_CASE_BODY(authorize_loginclass_rctl_denied_per_user) {
+  // 1.1.86: loginclass rctl is an administrator control (crated applies
+  // the rctl_umbrella itself). A per-user caller — the only kind that
+  // reaches authorize() — is denied set/clear for any loginclass,
+  // including its own crate-<uid>, so it cannot shed its own quota.
   auto e = env1000();
-  ATF_REQUIRE(authorize(Verb::SetLoginclassRctl, "", "crate-1000", e)
-              == Decision::Allow);
+  ATF_REQUIRE(authorize(Verb::SetLoginclassRctl,   "", "crate-1000", e)
+              == Decision::DenyLoginclassManaged);
   ATF_REQUIRE(authorize(Verb::ClearLoginclassRctl, "", "crate-1000", e)
-              == Decision::Allow);
-}
-
-ATF_TEST_CASE_WITHOUT_HEAD(authorize_loginclass_foreign_denied);
-ATF_TEST_CASE_BODY(authorize_loginclass_foreign_denied) {
-  auto e = env1000();
-  ATF_REQUIRE(authorize(Verb::SetLoginclassRctl, "", "crate-1001", e)
-              == Decision::DenyForeignLoginclass);
-  ATF_REQUIRE(authorize(Verb::ClearLoginclassRctl, "", "system", e)
-              == Decision::DenyForeignLoginclass);
-}
-
-ATF_TEST_CASE_WITHOUT_HEAD(authorize_loginclass_empty_fails_closed);
-ATF_TEST_CASE_BODY(authorize_loginclass_empty_fails_closed) {
-  // A missing loginclass field can't match crate-<uid> → deny.
-  auto e = env1000();
-  ATF_REQUIRE(authorize(Verb::SetLoginclassRctl, "", "", e)
-              == Decision::DenyForeignLoginclass);
+              == Decision::DenyLoginclassManaged);
+  ATF_REQUIRE(authorize(Verb::ClearLoginclassRctl, "", "crate-1001", e)
+              == Decision::DenyLoginclassManaged);
+  ATF_REQUIRE(authorize(Verb::SetLoginclassRctl,   "", "", e)
+              == Decision::DenyLoginclassManaged);
 }
 
 // --- authorize: ungated verbs return Allow ---
@@ -143,30 +139,33 @@ ATF_TEST_CASE_BODY(authorize_host_global_verbs_allowed) {
   ATF_REQUIRE(authorize(Verb::AddPfRule, "", "", e)        == Decision::DenyForeignAnchor);
   ATF_REQUIRE(authorize(Verb::AddIpfwRule, "", "", e)      == Decision::Allow);
   ATF_REQUIRE(authorize(Verb::CreateEpair, "", "", e)      == Decision::Allow);
-  ATF_REQUIRE(authorize(Verb::ConfigureIface, "", "", e)   == Decision::Allow);
   ATF_REQUIRE(authorize(Verb::ConfigureIpfwNat, "", "", e) == Decision::Allow);
+  // configure_iface is jid-scoped (1.1.17), not host-global — see
+  // configure_iface_jid_scoped; with no jid it is a deny under per-user.
 }
 
-ATF_TEST_CASE_WITHOUT_HEAD(authorize_jid_scoped_under_null_lookup_allows);
-ATF_TEST_CASE_BODY(authorize_jid_scoped_under_null_lookup_allows) {
-  // 1.1.13 backward-compatibility: the 4-arg authorize() wrapper passes
-  // PrivOpsAuthzPure::nullLookup(), which reports every jid/name as
-  // unknown. Unknown targets are treated as the bootstrap concession
-  // (jails predating 1.1.13 aren't in the registry yet) -> Allow.
-  // Legitimate pre-1.1.13 rootless operations must keep working.
+ATF_TEST_CASE_WITHOUT_HEAD(authorize_jid_scoped_null_lookup_per_user_vs_single);
+ATF_TEST_CASE_BODY(authorize_jid_scoped_null_lookup_per_user_vs_single) {
+  // The 4-arg authorize() wrapper passes nullLookup(), which reports
+  // every jid/name as unknown.
   //
-  // CreateJail is intentionally NOT in this list: 1.1.15 gates it on
-  // env.pathPrefix (a *config* prefix, not a registry lookup), so the
-  // 4-arg wrapper with an empty req.path against env1000() (which has
-  // pathPrefix populated) now correctly denies. The
-  // authorize_create_jail_* tests below pin that new behavior.
+  // 1.1.86: under a per-user split an unknown jid/name fails closed
+  // (root/host jails are never registered), so these verbs deny.
   auto e = env1000();
-  ATF_REQUIRE(authorize(Verb::SetRctl,        "", "", e) == Decision::Allow);
-  ATF_REQUIRE(authorize(Verb::ClearRctl,      "", "", e) == Decision::Allow);
-  ATF_REQUIRE(authorize(Verb::SignalJail,     "", "", e) == Decision::Allow);
-  ATF_REQUIRE(authorize(Verb::SetJailCpuset,  "", "", e) == Decision::Allow);
-  ATF_REQUIRE(authorize(Verb::QueryJailRctl,  "", "", e) == Decision::Allow);
-  ATF_REQUIRE(authorize(Verb::DestroyJail,    "", "", e) == Decision::Allow);
+  ATF_REQUIRE(authorize(Verb::SetRctl,        "", "", e) == Decision::DenyUnownedJid);
+  ATF_REQUIRE(authorize(Verb::ClearRctl,      "", "", e) == Decision::DenyUnownedJid);
+  ATF_REQUIRE(authorize(Verb::SignalJail,     "", "", e) == Decision::DenyUnownedJid);
+  ATF_REQUIRE(authorize(Verb::SetJailCpuset,  "", "", e) == Decision::DenyUnownedJid);
+  ATF_REQUIRE(authorize(Verb::QueryJailRctl,  "", "", e) == Decision::DenyUnownedJid);
+  ATF_REQUIRE(authorize(Verb::DestroyJail,    "", "", e) == Decision::DenyForeignJailName);
+
+  // No per-user split: the bootstrap concession still allows them, so a
+  // single-trust-domain deployment keeps working as before.
+  PerUserEnvPure::Env s;
+  s.uid = 0;
+  ATF_REQUIRE(authorize(Verb::SetRctl,        "", "", s) == Decision::Allow);
+  ATF_REQUIRE(authorize(Verb::SignalJail,     "", "", s) == Decision::Allow);
+  ATF_REQUIRE(authorize(Verb::DestroyJail,    "", "", s) == Decision::Allow);
 }
 
 // --- 1.1.13: jid/name-scoped gating via OwnerLookup ---
@@ -216,14 +215,29 @@ Request reqPath(std::string p) {
 
 } // namespace
 
-ATF_TEST_CASE_WITHOUT_HEAD(authorize_jid_unknown_target_allowed_bootstrap);
-ATF_TEST_CASE_BODY(authorize_jid_unknown_target_allowed_bootstrap) {
-  // A jid not in the registry pre-dates 1.1.13 - bootstrap concession.
+ATF_TEST_CASE_WITHOUT_HEAD(authorize_jid_unknown_target_denied_per_user);
+ATF_TEST_CASE_BODY(authorize_jid_unknown_target_denied_per_user) {
+  // 1.1.86: with a per-user split configured, an unknown jid is denied
+  // — root/host jails are never registered, so the old bootstrap
+  // concession (unknown -> Allow) let a tenant signal/rctl/query them.
   auto e = env1000();
   auto l = fixedOwner(/*ownedJid=*/77, /*ownedName=*/"web", /*ownerUid=*/1000);
   ATF_REQUIRE(PrivOpsAuthzPure::authorize(Verb::SignalJail,    reqJid(123), e, l)
-              == Decision::Allow);
+              == Decision::DenyUnownedJid);
   ATF_REQUIRE(PrivOpsAuthzPure::authorize(Verb::SetRctl,       reqJid(123), e, l)
+              == Decision::DenyUnownedJid);
+  ATF_REQUIRE(PrivOpsAuthzPure::authorize(Verb::QueryJailRctl, reqJid(123), e, l)
+              == Decision::DenyUnownedJid);
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(authorize_jid_unknown_target_allowed_single_trust);
+ATF_TEST_CASE_BODY(authorize_jid_unknown_target_allowed_single_trust) {
+  // No per-user split (pathMasterPrefix empty): the single-trust-domain
+  // bootstrap concession still stands — an unknown jid is allowed.
+  PerUserEnvPure::Env e;
+  e.uid = 0;
+  auto l = fixedOwner(/*ownedJid=*/77, /*ownedName=*/"web", /*ownerUid=*/0);
+  ATF_REQUIRE(PrivOpsAuthzPure::authorize(Verb::SignalJail,    reqJid(123), e, l)
               == Decision::Allow);
   ATF_REQUIRE(PrivOpsAuthzPure::authorize(Verb::QueryJailRctl, reqJid(123), e, l)
               == Decision::Allow);
@@ -275,11 +289,18 @@ ATF_TEST_CASE_BODY(authorize_destroy_jail_foreign_name_denied) {
               == Decision::DenyForeignJailName);
 }
 
-ATF_TEST_CASE_WITHOUT_HEAD(authorize_destroy_jail_unknown_name_allowed_bootstrap);
-ATF_TEST_CASE_BODY(authorize_destroy_jail_unknown_name_allowed_bootstrap) {
+ATF_TEST_CASE_WITHOUT_HEAD(authorize_destroy_jail_unknown_name_denied_per_user);
+ATF_TEST_CASE_BODY(authorize_destroy_jail_unknown_name_denied_per_user) {
+  // 1.1.86: an unknown jail name is denied under a per-user split (a
+  // root/host jail is "unknown"); a single-trust deployment still
+  // bootstrap-allows it.
   auto e = env1000();
   auto l = fixedOwner(77, "web", 1000);
   ATF_REQUIRE(PrivOpsAuthzPure::authorize(Verb::DestroyJail, reqName("legacy-vm"), e, l)
+              == Decision::DenyForeignJailName);
+  PerUserEnvPure::Env single;
+  single.uid = 0;
+  ATF_REQUIRE(PrivOpsAuthzPure::authorize(Verb::DestroyJail, reqName("legacy-vm"), single, l)
               == Decision::Allow);
 }
 
@@ -509,22 +530,36 @@ Request reqMount(std::string target, std::string source) {
 }
 } // namespace
 
-ATF_TEST_CASE_WITHOUT_HEAD(mount_source_own_and_host_allowed);
-ATF_TEST_CASE_BODY(mount_source_own_and_host_allowed) {
+ATF_TEST_CASE_WITHOUT_HEAD(mount_source_allowlist);
+ATF_TEST_CASE_BODY(mount_source_allowlist) {
   auto e = env1000();
-  // owner of jid/name/path 1000; target path owned -> Allow, then source.
+  e.homePrefix = "/home/alice";
+  e.shareSourcePrefixes = {"/tmp/.X11-unix"};
   auto l = fixedOwner(77, "web", 1000, "/jails-tenants/1000/web");
-  // own source (inside caller prefix)
-  ATF_REQUIRE(authorize(Verb::MountNullfs,
-                reqMount("/jails-tenants/1000/web/data", "/jails-tenants/1000/share"),
-                e, l) == Decision::Allow);
-  // host path outside the tenant root — privops is single-trust-domain for host
-  ATF_REQUIRE(authorize(Verb::MountNullfs,
-                reqMount("/jails-tenants/1000/web/data", "/etc"), e, l) == Decision::Allow);
-  // GUI runtime socket — not under any tenant prefix
-  ATF_REQUIRE(authorize(Verb::MountNullfs,
-                reqMount("/jails-tenants/1000/web/data", "/tmp/.X11-unix"), e, l)
+  auto T = "/jails-tenants/1000/web/data";
+  // own slice, own home, an approved socket dir -> Allow
+  ATF_REQUIRE(authorize(Verb::MountNullfs, reqMount(T, "/jails-tenants/1000/share"), e, l)
               == Decision::Allow);
+  ATF_REQUIRE(authorize(Verb::MountNullfs, reqMount(T, "/home/alice/data"), e, l)
+              == Decision::Allow);
+  ATF_REQUIRE(authorize(Verb::MountNullfs, reqMount(T, "/tmp/.X11-unix"), e, l)
+              == Decision::Allow);
+  ATF_REQUIRE(authorize(Verb::MountNullfs, reqMount(T, "/tmp/.X11-unix/X0"), e, l)
+              == Decision::Allow);
+  // 1.1.86: a host path outside slice/home/approved -> Deny (the old
+  // "privops is single-trust for the host" allow is gone). /etc was the
+  // mount-/etc-rw-then-edit-as-root escalation.
+  ATF_REQUIRE(authorize(Verb::MountNullfs, reqMount(T, "/etc"), e, l)
+              == Decision::DenyForeignSource);
+  ATF_REQUIRE(authorize(Verb::MountNullfs, reqMount(T, "/home/bob/data"), e, l)
+              == Decision::DenyForeignSource);
+  ATF_REQUIRE(authorize(Verb::MountNullfs, reqMount(T, "/var/run/user/0"), e, l)
+              == Decision::DenyForeignSource);
+  // no per-user split: still allowed (single-trust domain)
+  PerUserEnvPure::Env s; s.uid = 0;
+  auto ls = fixedOwner(77, "web", 0, "/var/run/crate/0/web");
+  ATF_REQUIRE(authorize(Verb::MountNullfs,
+                reqMount("/var/run/crate/0/web/data", "/etc"), s, ls) == Decision::Allow);
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(mount_source_foreign_tenant_denied);
@@ -558,10 +593,12 @@ ATF_TEST_CASE_BODY(mount_source_above_tenant_root_denied) {
     ATF_REQUIRE(authorize(Verb::MountNullfs,
                   reqMount("/var/run/crate/1000/jail-web-0011aabb/mnt", src), e, l2)
                 == Decision::DenyForeignSource);
-  // a sibling that merely shares a name prefix is not an ancestor
+  // a sibling that merely shares a name prefix is not an ancestor (so
+  // not the "contains the tenant root" deny); 1.1.86: it is still a
+  // foreign source — outside the caller's slice/home/approved list.
   ATF_REQUIRE(authorize(Verb::MountNullfs,
                 reqMount("/var/run/crate/1000/jail-web-0011aabb/mnt", "/var/run/cra"), e, l2)
-              == Decision::Allow);
+              == Decision::DenyForeignSource);
   // the caller's own slice is still fine
   ATF_REQUIRE(authorize(Verb::MountNullfs,
                 reqMount("/var/run/crate/1000/jail-web-0011aabb/mnt", "/var/run/crate/1000/data"), e, l2)
@@ -608,7 +645,7 @@ ATF_TEST_CASE_BODY(configure_iface_jid_scoped) {
   ATF_REQUIRE(authorize(Verb::ConfigureIface, reqJid(77), e, fixedOwner(77,"web",1001))
               == Decision::DenyForeignJid);                     // foreign jid
   ATF_REQUIRE(authorize(Verb::ConfigureIface, reqJid(999), e, fixedOwner(77,"web",1000))
-              == Decision::Allow);                              // unknown -> bootstrap
+              == Decision::DenyUnownedJid);                     // 1.1.86: unknown -> deny (per-user)
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(reclaim_iface_name_scoped);
@@ -619,7 +656,7 @@ ATF_TEST_CASE_BODY(reclaim_iface_name_scoped) {
   ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqName("web"), e, fixedOwner(77,"web",1001))
               == Decision::DenyForeignJailName);                // foreign jail
   ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqName("other"), e, fixedOwner(77,"web",1000))
-              == Decision::Allow);                              // unknown -> bootstrap
+              == Decision::DenyForeignJailName);                // 1.1.86: unknown -> deny (per-user)
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(host_global_verbs_still_allowed);
@@ -665,8 +702,9 @@ ATF_TEST_CASE_BODY(pf_anchor_verbs_name_scoped) {
     // another tenant's jail anchor -> Deny (flush/inject into their rules)
     ATF_REQUIRE(authorize(v, reqAnchor("crate/web_pid1"), e, foreign)
                 == Decision::DenyForeignAnchor);
-    // unknown jail (pre-registry / bootstrap) -> Allow, like destroy_jail
-    ATF_REQUIRE(authorize(v, reqAnchor("crate/legacy_pid9"), e, foreign) == Decision::Allow);
+    // 1.1.86: an unknown jail's anchor -> Deny under a per-user split
+    // (checkOwnedName fails closed; the pf arm maps it to DenyForeignAnchor)
+    ATF_REQUIRE(authorize(v, reqAnchor("crate/legacy_pid9"), e, foreign) == Decision::DenyForeignAnchor);
     // not a per-jail crate anchor at all -> Deny: root "crate", nested,
     // or some unrelated host anchor; a tenant has no business there.
     ATF_REQUIRE(authorize(v, reqAnchor("crate"), e, mine) == Decision::DenyForeignAnchor);
@@ -689,8 +727,8 @@ ATF_TEST_CASE_BODY(attach_zfs_gates_jid_too) {
     ATF_REQUIRE(authorize(v, rq, e, fixedOwner(77, "web", 1000)) == Decision::Allow);
     // own dataset + another tenant's jid -> Deny
     ATF_REQUIRE(authorize(v, rq, e, fixedOwner(77, "web", 1001)) == Decision::DenyForeignJid);
-    // own dataset + unknown jid -> Allow (bootstrap)
-    ATF_REQUIRE(authorize(v, rq, e, fixedOwner(78, "web", 1001)) == Decision::Allow);
+    // 1.1.86: own dataset + unknown jid -> Deny under a per-user split
+    ATF_REQUIRE(authorize(v, rq, e, fixedOwner(78, "web", 1001)) == Decision::DenyUnownedJid);
     // foreign dataset still wins first, whatever the jid says
     Request bad = rq; bad.dataset = "zroot/crate-tenants/1001/web";
     ATF_REQUIRE(authorize(v, bad, e, fixedOwner(77, "web", 1000)) == Decision::DenyForeignDataset);
@@ -708,9 +746,10 @@ ATF_TEST_CASE_BODY(exec_in_jail_fails_closed) {
   ATF_REQUIRE(authorize(Verb::ExecInJail, rq, e, fixedOwner(77, "web", 1000)) == Decision::Allow);
   // another tenant's jid -> DenyForeignJid
   ATF_REQUIRE(authorize(Verb::ExecInJail, rq, e, fixedOwner(77, "web", 1001)) == Decision::DenyForeignJid);
-  // UNKNOWN jid -> denied (signal_jail & co. allow this as bootstrap; exec must not)
+  // UNKNOWN jid -> denied. exec_in_jail always was strict; 1.1.86 made
+  // signal_jail & co. fail closed too under a per-user split.
   ATF_REQUIRE(authorize(Verb::ExecInJail, rq, e, fixedOwner(78, "web", 1000)) == Decision::DenyUnownedJid);
-  ATF_REQUIRE(authorize(Verb::SignalJail, rq, e, fixedOwner(78, "web", 1000)) == Decision::Allow);
+  ATF_REQUIRE(authorize(Verb::SignalJail, rq, e, fixedOwner(78, "web", 1000)) == Decision::DenyUnownedJid);
   // no registry wired at all -> denied too
   OwnerLookup none;
   ATF_REQUIRE(authorize(Verb::ExecInJail, rq, e, none) == Decision::DenyUnownedJid);
@@ -751,8 +790,10 @@ ATF_TEST_CASE_BODY(iface_verbs_gated_by_epair_owner) {
     ATF_REQUIRE(authorize(v, reqIface("epair5a"), e, ifaceOwner("epair5a", 1000)) == Decision::Allow);
     // another tenant's half -> Deny
     ATF_REQUIRE(authorize(v, reqIface("epair5a"), e, ifaceOwner("epair5a", 1001)) == Decision::DenyForeignIface);
-    // unregistered half (pre-1.1.43 / root-made) -> bootstrap Allow
-    ATF_REQUIRE(authorize(v, reqIface("epair9b"), e, ifaceOwner("epair5a", 1001)) == Decision::Allow);
+    // 1.1.86: an unregistered half (root-made epair) -> Deny under a
+    // per-user split (was bootstrap-Allow; the hole was MITM'ing a root
+    // container's epair into one's own vnet).
+    ATF_REQUIRE(authorize(v, reqIface("epair9b"), e, ifaceOwner("epair5a", 1001)) == Decision::DenyForeignIface);
     // a host interface by name -> refused outright for a per-user caller
     ATF_REQUIRE(authorize(v, reqIface("em0"), e, ifaceOwner("epair5a", 1000)) == Decision::DenyHostIface);
     ATF_REQUIRE(authorize(v, reqIface("bridge0"), e, ifaceOwner("epair5a", 1000)) == Decision::DenyHostIface);
@@ -782,7 +823,8 @@ ATF_TEST_CASE_BODY(configure_and_reclaim_gate_both_ends) {
   auto r = ifaceOwner("epair5b", 1001);
   r.byName = [](const std::string &n) -> Owner { Owner o; if (n == "web") { o.known = true; o.uid = 1000; } return o; };
   ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqIface("epair5b", 0, "web"), e, r) == Decision::DenyForeignIface);
-  ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqIface("epair6a", 0, "web"), e, r) == Decision::Allow);
+  // 1.1.86: an unregistered epair is a deny under a per-user split (was Allow).
+  ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqIface("epair6a", 0, "web"), e, r) == Decision::DenyForeignIface);
   ATF_REQUIRE(!std::string(decisionReason(Decision::DenyForeignIface)).empty());
   ATF_REQUIRE(!std::string(decisionReason(Decision::DenyHostIface)).empty());
 }
@@ -891,17 +933,16 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, authorize_attach_zfs_own_dataset);
   ATF_ADD_TEST_CASE(tcs, authorize_attach_zfs_foreign_dataset_denied);
   ATF_ADD_TEST_CASE(tcs, authorize_dataset_unconfigured_split_allows);
-  ATF_ADD_TEST_CASE(tcs, authorize_loginclass_own_umbrella);
-  ATF_ADD_TEST_CASE(tcs, authorize_loginclass_foreign_denied);
-  ATF_ADD_TEST_CASE(tcs, authorize_loginclass_empty_fails_closed);
+  ATF_ADD_TEST_CASE(tcs, authorize_loginclass_rctl_denied_per_user);
   ATF_ADD_TEST_CASE(tcs, authorize_host_global_verbs_allowed);
-  ATF_ADD_TEST_CASE(tcs, authorize_jid_scoped_under_null_lookup_allows);
-  ATF_ADD_TEST_CASE(tcs, authorize_jid_unknown_target_allowed_bootstrap);
+  ATF_ADD_TEST_CASE(tcs, authorize_jid_scoped_null_lookup_per_user_vs_single);
+  ATF_ADD_TEST_CASE(tcs, authorize_jid_unknown_target_denied_per_user);
+  ATF_ADD_TEST_CASE(tcs, authorize_jid_unknown_target_allowed_single_trust);
   ATF_ADD_TEST_CASE(tcs, authorize_jid_own_target_allowed);
   ATF_ADD_TEST_CASE(tcs, authorize_jid_foreign_owner_denied);
   ATF_ADD_TEST_CASE(tcs, authorize_destroy_jail_own_name_allowed);
   ATF_ADD_TEST_CASE(tcs, authorize_destroy_jail_foreign_name_denied);
-  ATF_ADD_TEST_CASE(tcs, authorize_destroy_jail_unknown_name_allowed_bootstrap);
+  ATF_ADD_TEST_CASE(tcs, authorize_destroy_jail_unknown_name_denied_per_user);
   ATF_ADD_TEST_CASE(tcs, authorize_create_jail_not_keyed_on_jail_name);
   ATF_ADD_TEST_CASE(tcs, authorize_null_callbacks_in_lookup_allow);
   ATF_ADD_TEST_CASE(tcs, authorize_path_own_target_allowed);
@@ -914,7 +955,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, authorize_create_jail_inside_own_prefix);
   ATF_ADD_TEST_CASE(tcs, authorize_create_jail_outside_prefix_denied);
   ATF_ADD_TEST_CASE(tcs, authorize_create_jail_unconfigured_split_allows);
-  ATF_ADD_TEST_CASE(tcs, mount_source_own_and_host_allowed);
+  ATF_ADD_TEST_CASE(tcs, mount_source_allowlist);
   ATF_ADD_TEST_CASE(tcs, mount_source_foreign_tenant_denied);
   ATF_ADD_TEST_CASE(tcs, mount_source_above_tenant_root_denied);
   ATF_ADD_TEST_CASE(tcs, mount_source_unconfigured_allows);

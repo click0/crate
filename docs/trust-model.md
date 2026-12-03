@@ -139,9 +139,10 @@ differs by transport:
   tenant's `path_master_prefix/<uid>` is denied `403`
   `DenyForeignSource`; since 1.1.71 so is a source that *contains*
   `path_master_prefix` — `/`, `/var`, `/var/run` — which before held
-  every tenant's slice one mount away; other host paths and GUI runtime
-  sockets stay allowed — which is why this is not a boundary, see the
-  consequence below), and the two interface verbs that operate on a *specific*
+  every tenant's slice one mount away; and since 1.1.86 a source is
+  allowed only when it is the caller's own — its jail slice, its home,
+  or a `rootless.share_source_prefixes` entry — so an arbitrary host
+  path such as `/etc` is refused, not mounted), and the two interface verbs that operate on a *specific*
   jail rather than shared host state — `configure_iface` (it `jexec`s
   into the named `jid` and moves an iface into its vnet → gated by
   `jid`) and `reclaim_iface_from_vnet` (pulls an iface out of a named
@@ -187,17 +188,18 @@ remain uid-blind; the gate runs ahead of them.
 > host root open, by the "single trust domain w.r.t. the host" design.
 > The known ones:
 >
-> 1. **`mount_nullfs` from a host path.** Only another tenant's slice and
->    a directory that contains the tenant root are refused as a
->    *source*. `/etc` (or `/usr/local/etc`, `/root`, `/boot`) can be
->    mounted read-write into the caller's own jail, and `exec_in_jail`
->    runs as root there. One line appended to the host's `/etc/crontab`
->    is host root.
-> 2. **`apply_devfs_rules` on the caller's own private ruleset.** The
->    ruleset number and the mount path are gated. The rules are checked
->    for shape (`path <glob> unhide`), not for which devices they reach,
->    so `path * unhide` puts the host's disks, `mem`, `kmem` and `io`
->    into the caller's jail.
+> 1. **`mount_nullfs` from a host path.** *Closed for a per-user split in
+>    1.1.86*: a source must now be the caller's own — under its jail
+>    slice, its home, or a `rootless.share_source_prefixes` entry — and
+>    every privops mount is nosuid/nodev. `/etc` read-write into the
+>    jail is refused. In a single-trust deployment (no `path_master_prefix`)
+>    the old "any host path" rule still stands by design.
+> 2. **`apply_devfs_rules` on the caller's own private ruleset.** *Closed
+>    for a per-user split in 1.1.86*: the rules may now unhide only the
+>    globs crate itself emits (the base nodes, `bpf*`, the `devices:`
+>    classes), so `path kmem unhide` / `path * unhide` / a raw disk are
+>    refused; and `mount_devfs` applies the stock jail ruleset at mount
+>    time, so `/dev` is never momentarily the host's whole device tree.
 > 3. **The host-global verbs.** `add_ipfw_rule`, `configure_ipfw_nat`,
 >    `delete_ipfw_nat` and `remove_ipfw_rule` act on the host's whole ipfw
 >    ruleset (any rule number, any NAT instance). `create_epair` and
@@ -211,19 +213,26 @@ remain uid-blind; the gate runs ahead of them.
 >
 > The 1.1.12 → 1.1.71 gates close cross-tenant ZFS-dataset, RCTL
 > umbrella, jid-, name-, path-scoped, create-jail-path, mount-source and
-> per-jail interface access on the libnv path. Each verb that carries an
-> operator-controlled ownership signal checks it. **Against a hostile
-> operator these gates are not a boundary**, because 1–3 reach the host
-> and through it every tenant. They keep trusted operators of one host
-> from stepping on each other's containers by mistake.
+> per-jail interface access on the libnv path. 1.1.86 goes further for a
+> per-user split: it closes 1 and 2 above, makes an unknown
+> jid/name/interface a denial instead of a bootstrap-allow (so a tenant
+> can no longer signal, destroy, rctl or re-plumb the host's own jails),
+> narrows `create_jail` (no `enforce_statfs=0`) and
+> pins `set_iface_inet_addr` to a point-to-point prefix.
 >
-> Handing an operator privops access is still handing them the old
-> setuid `crate(1)`. Mutually distrusting operators get a pool-scoped
-> control socket or bearer token only (Plane 2). Making privops itself a
-> boundary — a source allow list (the caller's home, the GUI runtime
-> sockets), devfs rules from device classes instead of free text, the
-> firewall and interface verbs tied to the caller's jails — is tracked
-> in TODO §1.
+> **This is still not a full boundary against a hostile operator**, because
+> 3 — the firewall and interface verbs — remains: the pf/ipfw rule text
+> a tenant sends is free-form (`block drop quick all`, `rdr` a host port,
+> `dup-to`), the shared NAT instance is client-created, a freed lease
+> slot's rules outlive it, `bridge_add_member` names any host bridge, and
+> there is no per-uid quota. Those reach the host and through it every
+> tenant.
+>
+> Handing an operator privops access is, for those verbs, still handing
+> them the old setuid `crate(1)`. Mutually distrusting operators get a
+> pool-scoped control socket or bearer token only (Plane 2). The
+> remaining step — a rule-shape allow-list, daemon-owned firewall state,
+> a bridge allow-list and per-uid quotas — is tracked in TODO §1.
 
 ### Per-user namespacing is convenience, not a boundary
 

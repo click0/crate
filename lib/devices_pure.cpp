@@ -117,6 +117,36 @@ unsigned nextRulesetNumber(unsigned ruleset) {
   return ruleset + 1;
 }
 
+const std::vector<std::string> &allowedUnhideGlobs() {
+  // Built once from the same two sources buildRules() draws from, so the
+  // allow-list can never drift from what crate(1) actually sends: the
+  // base-rule nodes (the "path X unhide" of baseRules, with bpf*) and
+  // every class pattern. "hide" and "include N" are not globs and are
+  // handled by the rule-spec grammar, not here.
+  static const std::vector<std::string> v = [] {
+    std::vector<std::string> out;
+    auto add = [&out](const std::string &g) {
+      if (std::find(out.begin(), out.end(), g) == out.end()) out.push_back(g);
+    };
+    for (const std::string &r : baseRules(/*withBpf=*/true)) {
+      // r is "hide" or "path <glob> unhide"
+      if (r.rfind("path ", 0) != 0) continue;
+      std::string rest = r.substr(5);               // "<glob> unhide"
+      auto sp = rest.find(' ');
+      if (sp != std::string::npos) add(rest.substr(0, sp));
+    }
+    for (const auto &cls : classNames())
+      for (const auto &p : patternsFor(cls)) add(p);
+    return out;
+  }();
+  return v;
+}
+
+bool isAllowedUnhideGlob(const std::string &glob) {
+  const auto &v = allowedUnhideGlobs();
+  return std::find(v.begin(), v.end(), glob) != v.end();
+}
+
 std::vector<std::string> warnings(const Devices &d) {
   std::vector<std::string> w;
   if (d.all)

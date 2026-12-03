@@ -1034,7 +1034,10 @@ DispatchResult parseValidateAndDispatch(PrivOpsPure::Verb v,
   using namespace PrivOpsPure;
   switch (v) {
     case Verb::CreateJail:
-      return runVerb<CreateJailReq>(body, v, parseCreateJail, validateCreateJail);
+      // 1.1.86: validateCreateJail took a second (perUser) parameter;
+      // the HTTP/admin wire transport is never per-user, so bind it off.
+      return runVerb<CreateJailReq>(body, v, parseCreateJail,
+                                    [](const CreateJailReq &r) { return validateCreateJail(r); });
     case Verb::DestroyJail:
       return runVerb<DestroyJailReq>(body, v, parseDestroyJail, validateDestroyJail);
     case Verb::MountNullfs:
@@ -1070,7 +1073,10 @@ DispatchResult parseValidateAndDispatch(PrivOpsPure::Verb v,
     case Verb::BridgeDelMember:
       return runVerb<BridgeDelMemberReq>(body, v, parseBridgeDelMember, validateBridgeDelMember);
     case Verb::SetIfaceInetAddr:
-      return runVerb<SetIfaceInetAddrReq>(body, v, parseSetIfaceInetAddr, validateSetIfaceInetAddr);
+      // 1.1.86: validateSetIfaceInetAddr took a second (perUser) param;
+      // the HTTP/admin wire transport is never per-user.
+      return runVerb<SetIfaceInetAddrReq>(body, v, parseSetIfaceInetAddr,
+                                          [](const SetIfaceInetAddrReq &r) { return validateSetIfaceInetAddr(r); });
     case Verb::CreateEpair:
       return runVerb<CreateEpairReq>(body, v, parseCreateEpair, validateCreateEpair);
     case Verb::EnsureUserRoot:

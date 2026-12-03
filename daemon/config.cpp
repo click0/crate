@@ -181,6 +181,14 @@ Config Config::load(const std::string &path) {
       cfg.networkMasterCidr6 = rl["network_master_cidr_v6"].as<std::string>();
     if (rl["network_sub_prefix_len_v6"])
       cfg.networkSubPrefixLen6 = rl["network_sub_prefix_len_v6"].as<unsigned>();
+    // 1.1.86: replace the default allow-list of mount_nullfs source
+    // prefixes when the operator lists their own (an empty list means
+    // "only the caller's slice and home").
+    if (rl["share_source_prefixes"]) {
+      cfg.shareSourcePrefixes.clear();
+      for (const auto &p : rl["share_source_prefixes"])
+        cfg.shareSourcePrefixes.push_back(p.as<std::string>());
+    }
   }
   // Top-level shorthand (avoids the `rootless:` block for operators
   // who only flip the toggle without changing pools).

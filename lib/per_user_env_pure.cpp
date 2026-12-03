@@ -32,6 +32,7 @@ Result composeForUid(const Config &cfg, uint32_t uid) {
   // for it; the subject string drives rctl(8) regardless.
   r.env.loginclass        = PerUserRctlPure::loginclassName(uid);
   r.env.loginclassSubject = PerUserRctlPure::loginclassSubject(uid);
+  r.env.shareSourcePrefixes = cfg.shareSourcePrefixes;   // 1.1.86
 
   // ZFS — opt-in via non-empty master prefix.
   if (!cfg.zfsMasterPrefix.empty()) {
