@@ -83,6 +83,15 @@ listen:
 #           role: admin
 #           pools: ["dev", "stage"]    # may NOT touch prod-* jails
 
+## GET /metrics (1.1.91). The exposition lists every jail on the host
+## (names, VNC / WS ports) and each collection runs jls + rctl per jail.
+## cache_seconds serves the last collection that long (0..300, 0 = off);
+## require_token: true demands a viewer token that is NOT pool-scoped
+## (or a unix-socket peer). Default: open, as before, with a 5 s cache.
+# metrics:
+#     cache_seconds: 5
+#     require_token: false
+
 log:
     file: /var/log/crated.log
     level: info

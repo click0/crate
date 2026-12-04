@@ -133,7 +133,14 @@ Viewer token (1.1.36; was open on the TCP listener).
 Host-level info: kernel release, hostname, ncpu, physmem.
 Viewer token (1.1.36).
 .It GET Pa /metrics
-Prometheus exposition. No auth, rate-limited.
+Prometheus exposition, rate-limited.
+Open by default; with
+.Ar metrics.require_token
+a viewer token that is not pool-scoped (the data is host-wide) or a
+unix-socket peer.
+Served from a cache of
+.Ar metrics.cache_seconds
+(default 5) since 1.1.91.
 .It GET Pa /api/v1/containers/:name/stats
 Snapshot RCTL counters for the named container.
 .It GET Pa /api/v1/containers/:name/stats/stream
@@ -245,6 +252,10 @@ auth:
 console_ws:
     port: 9802
     bind: "::"
+
+metrics:
+    cache_seconds: 5      # serve the last /metrics collection; 0..300, 0 = off
+    require_token: false  # true: viewer token, not pool-scoped
 
 log:
     file:  /var/log/crated.log

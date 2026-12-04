@@ -236,11 +236,12 @@ The bhyve/VM track is in TODO2.
   restarts `alice-x`, and bob's .crate runs as root, recorded for alice.
   Needs a root registry, i.e. the §1 ensure_user_root fix. Fix:
   pool-gate the container name too.
-* (MED, bug hunt 1.1.71) /metrics needs no token and runs 2 jls plus one
-  rctl per jail per request, at up to 100 rps per IP
-  (routes.cpp:1201-1208, metrics.cpp:169-259), and lists jail names and
-  the VNC / WS ports 1.1.36 hid elsewhere. Fix: a few seconds of cache,
-  an optional token.
+* (LOW, left open by 1.1.91) /metrics is cached and can require a
+  non-pool-scoped token (`metrics.require_token`), but the default stays
+  open for existing scrape configs: out of the box it still lists every
+  jail name and the VNC / WS ports to anyone who reaches the TCP
+  listener. Flip the default (with a release note) once scrapers have
+  had a release to add a token.
 * (MED, bug hunt 1.1.71) ws-console: pre-auth slowloris — SO_RCVTIMEO is
   per recv and the handshake reads one byte at a time, so a byte every
   14 s holds a slot forever and 64 connections lock the console out

@@ -10,7 +10,9 @@
 #include "pathnames.h"
 #include "util.h"
 
+#include <chrono>
 #include <map>
+#include <mutex>
 #include <sstream>
 
 namespace Crated {
@@ -123,6 +125,20 @@ std::string collectPrometheusMetrics() {
   } catch (...) {}
 
   return ss.str();
+}
+
+std::string collectPrometheusMetricsCached(unsigned ttlSeconds) {
+  static std::mutex mu;
+  static std::string cached;
+  static long collectedAt = -1;
+  std::lock_guard<std::mutex> lk(mu);
+  long now = (long)std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+  if (!MetricsPure::cacheFresh(now, collectedAt, ttlSeconds)) {
+    cached = collectPrometheusMetrics();
+    collectedAt = now;
+  }
+  return cached;
 }
 
 }

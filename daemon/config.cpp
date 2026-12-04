@@ -117,6 +117,18 @@ Config Config::load(const std::string &path) {
       cfg.logLevel = log["level"].as<std::string>();
   }
 
+  // 1.1.91
+  if (auto m = root["metrics"]) {
+    if (m["cache_seconds"]) {
+      auto c = m["cache_seconds"].as<unsigned>();
+      if (c > 300)
+        throw std::runtime_error("metrics.cache_seconds: expected 0..300");
+      cfg.metricsCacheSeconds = c;
+    }
+    if (m["require_token"])
+      cfg.metricsRequireToken = m["require_token"].as<bool>();
+  }
+
   if (auto cons = root["console_ws"]) {
     if (cons["port"])
       cfg.consoleWsPort = cons["port"].as<unsigned>();

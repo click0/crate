@@ -5,10 +5,14 @@
 #include <atf-c++.hpp>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "metrics_pure.h"
 
 using MetricsPure::parseRctlUsage;
+using MetricsPure::cacheFresh;
+using MetricsPure::decideAccess;
+using MetricsPure::Access;
 
 ATF_TEST_CASE_WITHOUT_HEAD(parseRctl_empty);
 ATF_TEST_CASE_BODY(parseRctl_empty)
@@ -93,6 +97,31 @@ ATF_TEST_CASE_BODY(parseRctl_duplicate_key_last_wins)
 	ATF_REQUIRE_EQ(m["k"], "3");
 }
 
+// 1.1.91: /metrics cache window.
+ATF_TEST_CASE_WITHOUT_HEAD(cache_fresh_window);
+ATF_TEST_CASE_BODY(cache_fresh_window) {
+	ATF_REQUIRE(!cacheFresh(100, -1, 5));   // never collected
+	ATF_REQUIRE(cacheFresh(100, 100, 5));   // just collected
+	ATF_REQUIRE(cacheFresh(104, 100, 5));   // still inside the window
+	ATF_REQUIRE(!cacheFresh(105, 100, 5));  // window over
+	ATF_REQUIRE(!cacheFresh(100, 100, 0));  // ttl 0 = no cache
+	ATF_REQUIRE(!cacheFresh(99, 100, 5));   // clock went backwards
+}
+
+// 1.1.91: /metrics access decision.
+ATF_TEST_CASE_WITHOUT_HEAD(access_decision);
+ATF_TEST_CASE_BODY(access_decision) {
+	const std::vector<std::string> none;
+	// Default (require_token: false): unchanged, anyone.
+	ATF_REQUIRE(decideAccess(false, false, none) == Access::Allow);
+	// Token required.
+	ATF_REQUIRE(decideAccess(true, false, none) == Access::DenyUnauthorized);
+	ATF_REQUIRE(decideAccess(true, true, none) == Access::Allow);          // unrestricted / unix peer
+	ATF_REQUIRE(decideAccess(true, true, {"*"}) == Access::Allow);         // wildcard grant
+	ATF_REQUIRE(decideAccess(true, true, {"alice"}) == Access::DenyPoolScoped);
+	ATF_REQUIRE(decideAccess(true, true, {"alice", "*"}) == Access::Allow);
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
 	ATF_ADD_TEST_CASE(tcs, parseRctl_empty);
@@ -104,4 +133,6 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, parseRctl_empty_value);
 	ATF_ADD_TEST_CASE(tcs, parseRctl_empty_key);
 	ATF_ADD_TEST_CASE(tcs, parseRctl_duplicate_key_last_wins);
+	ATF_ADD_TEST_CASE(tcs, cache_fresh_window);
+	ATF_ADD_TEST_CASE(tcs, access_decision);
 }

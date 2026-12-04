@@ -18,4 +18,20 @@ std::map<std::string, std::string> parseRctlUsage(const std::string &rctlOutput)
   return result;
 }
 
+bool cacheFresh(long now, long collectedAt, unsigned ttlSeconds) {
+  if (ttlSeconds == 0 || collectedAt < 0) return false;
+  if (now < collectedAt) return false;            // clock went backwards: recollect
+  return now - collectedAt < (long)ttlSeconds;
+}
+
+Access decideAccess(bool requireToken, bool authorizedViewer,
+                    const std::vector<std::string> &tokenPools) {
+  if (!requireToken) return Access::Allow;
+  if (!authorizedViewer) return Access::DenyUnauthorized;
+  if (tokenPools.empty()) return Access::Allow;
+  for (const auto &p : tokenPools)
+    if (p == "*") return Access::Allow;
+  return Access::DenyPoolScoped;
+}
+
 }
