@@ -278,7 +278,10 @@ layers of defense:
    `chown`'d `root:<group>` so only group members can `connect(2)` —
    `bindSocketOrThrow()`, `daemon/control_socket.cpp`.
 2. **`getpeereid(2)` gid re-check.** Even if the mode is loosened, the
-   peer's gid must equal the socket's expected gid —
+   peer must belong to the socket's expected gid — by effective gid or
+   (1.1.90) by a supplementary group (`getgrouplist(2)`, the usual
+   `pw groupmod <group> -m <user>` case), so a legitimate group member
+   is not denied although the kernel's group perms admitted them —
    `handleConnection()`, `daemon/control_socket.cpp` feeding `ControlSocketPure::authorize`
    (`ControlSocketPure::authorize()`, `daemon/control_socket_pure.cpp`, `Decision::DenyGidMismatch`).
 3. **Pool ACL.** For per-container actions the container's pool

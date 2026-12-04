@@ -247,14 +247,46 @@ ATF_TEST_CASE_BODY(authz_typical_allow) {
 
 ATF_TEST_CASE_WITHOUT_HEAD(authz_gid_mismatch_denies);
 ATF_TEST_CASE_BODY(authz_gid_mismatch_denies) {
-  // Layer-2 defence: even if filesystem perms get loosened, peer.gid
-  // must equal the socket's expected gid.
+  // Layer-2 defence: even if filesystem perms get loosened, the peer
+  // must belong to the socket's expected gid.
   auto in = mkInput();
-  in.peerGid = 9999;  // wrong group
+  in.peerGid = 9999;  // wrong group, no supplementary groups
   ATF_REQUIRE(authorize(in) == Decision::DenyGidMismatch);
 
   in.peerGid = -1;    // unknown / not extracted
   ATF_REQUIRE(authorize(in) == Decision::DenyGidMismatch);
+
+  // A supplementary set that still doesn't include the expected gid.
+  in.peerGid  = 9999;
+  in.peerGids = {9998, 9997};
+  ATF_REQUIRE(authorize(in) == Decision::DenyGidMismatch);
+
+  // A misconfigured socket (no resolved gid) is denied regardless.
+  in = mkInput();
+  in.socketExpectedGid = -1;
+  ATF_REQUIRE(authorize(in) == Decision::DenyGidMismatch);
+}
+
+// 1.1.90: getpeereid(2) gives only the effective gid; a peer in the
+// socket's group through a SUPPLEMENTARY group must still be allowed.
+ATF_TEST_CASE_WITHOUT_HEAD(authz_supplementary_group_allows);
+ATF_TEST_CASE_BODY(authz_supplementary_group_allows) {
+  // Effective gid is some other group (e.g. the user's own primary
+  // group), but the socket's gid is among the supplementary groups.
+  auto in = mkInput();
+  in.peerGid  = 1001;                  // alice's primary group, not the socket's
+  in.peerGids = {1001, 20, 5000};      // 5000 == socketExpectedGid
+  ATF_REQUIRE(authorize(in) == Decision::Allow);
+
+  // Still works for a per-container action under the same membership.
+  in.action    = Action::GetContainer;
+  in.container = "dev-postgres";
+  ATF_REQUIRE(authorize(in) == Decision::Allow);
+
+  // The effective-gid fast path keeps working when peerGids is empty.
+  auto egidOnly = mkInput();
+  egidOnly.peerGids.clear();
+  ATF_REQUIRE(authorize(egidOnly) == Decision::Allow);
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(authz_pool_filter_per_container);
@@ -666,6 +698,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, route_unknown);
   ATF_ADD_TEST_CASE(tcs, authz_typical_allow);
   ATF_ADD_TEST_CASE(tcs, authz_gid_mismatch_denies);
+  ATF_ADD_TEST_CASE(tcs, authz_supplementary_group_allows);
   ATF_ADD_TEST_CASE(tcs, authz_pool_filter_per_container);
   ATF_ADD_TEST_CASE(tcs, authz_viewer_cant_patch);
   ATF_ADD_TEST_CASE(tcs, authz_unknown_action_denied);

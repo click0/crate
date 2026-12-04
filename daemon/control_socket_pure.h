@@ -112,6 +112,13 @@ struct AuthorizeInput {
   // Peer credentials extracted via getpeereid(2)
   long peerUid = -1;
   long peerGid = -1;
+  // 1.1.90: the peer's full group set (getgrouplist(2), filled by the
+  // caller). getpeereid(2) yields only the effective gid, so a user
+  // who is in the socket's group through a SUPPLEMENTARY group (the
+  // usual `pw groupmod crate -m alice`) would otherwise be denied
+  // although the kernel's group perms admitted the connection. May
+  // include peerGid; empty when the caller could not resolve it.
+  std::vector<long> peerGids;
   // Socket-side context (from ControlSocketSpec + resolved gid)
   long socketExpectedGid = -1;
   std::string socketRole;             // "admin" or "viewer"
@@ -126,9 +133,12 @@ struct AuthorizeInput {
 // Pure decision: would this peer be allowed to perform this action?
 //
 // Rules (in the order they're checked; first match returns):
-//   1. ListContainers and other actions on ANY socket require
-//      peer.gid == socketExpectedGid (the kernel already enforced
-//      this via filesystem perms — we re-check defensively).
+//   1. ListContainers and other actions on ANY socket require the
+//      peer to belong to socketExpectedGid — by effective gid
+//      (getpeereid) or by a supplementary group (peerGids, from
+//      getgrouplist). The kernel already enforced group membership via
+//      filesystem perms — we re-check defensively, 1.1.90 over the
+//      full group set rather than the effective gid alone.
 //   2. PATCH actions require role == "admin" (viewer is read-only).
 //   3. Per-container actions: inferPool(container) must be in
 //      socketPools (matches "*"). Pool-less containers (jail names

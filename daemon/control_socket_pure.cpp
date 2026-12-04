@@ -253,8 +253,18 @@ Decision authorize(const AuthorizeInput &in) {
   if (in.action == Action::Unknown)
     return Decision::DenyUnknownAction;
 
-  // Layer 2: peer.gid must match socket-expected gid.
-  if (in.peerGid < 0 || in.peerGid != in.socketExpectedGid)
+  // Layer 2: the peer must belong to the socket's group — by effective
+  // gid (getpeereid) or by a supplementary group (peerGids, from
+  // getgrouplist). 1.1.90: a supplementary-group member (`pw groupmod
+  // crate -m alice`, the usual way) used to be denied here although the
+  // kernel's group perms admitted the connection.
+  if (in.socketExpectedGid < 0)
+    return Decision::DenyGidMismatch;
+  bool inGroup = (in.peerGid == in.socketExpectedGid);
+  if (!inGroup)
+    for (long g : in.peerGids)
+      if (g == in.socketExpectedGid) { inGroup = true; break; }
+  if (!inGroup)
     return Decision::DenyGidMismatch;
 
   // 0.8.13: lifecycle (POST) actions require admin role too.
