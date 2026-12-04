@@ -6,6 +6,54 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.87] — 2026-12-04
+
+**Fixes a regression 1.1.86 shipped: on a host with a per-user split
+(`path_master_prefix`), a rootless `crate stop` left the jail's pf
+anchor and its forwarding / NAT-slot reference behind — `crate run`'s
+teardown sends `destroy_jail` first, and the `flush_pf_anchor` and
+`release_fw_lease` that follow were then denied on the now-forgotten
+jail by 1.1.86's fail-closed gate (the pf rules of a gone jail lingered
+and `net.inet.ip.forwarding` stayed on). The owner registry now keeps a
+short grace so a jail's OWN owner can finish tearing it down right after
+it is destroyed. As a second layer, an fw lease also reclaims itself on
+the next acquire, not only at a crated restart.**
+
+#### Fixed
+
+- **Rootless teardown in per-user mode.** `JidOwnerRegistry` remembers a
+  jail it just forgot (`forgetByJid` / `forgetByName`) in a small,
+  bounded, in-memory grace list, and `lookupByJid` / `lookupByName` fall
+  back to it. So the per-user caller's trailing `release_fw_lease` (by
+  jid) and `flush_pf_anchor` (by `crate/<name>`) still authorize for the
+  jail it just destroyed — and only that caller, only until a reused
+  jid/name is recorded live (`recordCreate` drops the tombstone). A
+  single-trust deployment never hit this (unknown stays allowed there).
+  This was found running `crate stop` on FreeBSD 14.5; 1.1.86 was
+  verified only on the start path.
+- **A killed jail no longer pins forwarding until a crated restart.**
+  `FwLeaseRegistry::acquire` runs the dead-jail reconcile (against the
+  live-jail probe) before it records the new lease, so a jail that died
+  without a clean stop (no `release_fw_lease`) has its forwarding / pfil
+  reference released and its slot freed as soon as the next jail starts,
+  not only when crated restarts.
+
+#### Still open (TODO §1)
+
+- No per-uid cap on leases/slots. The pf/ipfw rule-text allow-list and
+  daemon-owned shared firewall state remain the substantial next step
+  for the privops boundary.
+
+#### Tests
+
+- `jid_owner_registry_pure_test: grace_lets_owner_clean_up_just_destroyed_jail`
+  — after `forgetByJid`, the owner still resolves by jid and name; an
+  unrelated jid/name does not; a reused jid recorded live wins and drops
+  the tombstone.
+- `fw_lease_pure_test: acquire_reconciles_dead_first` — a jid holds a
+  slot and forwarding, dies (the probe drops it), and the next acquire
+  reclaims the slot and restores forwarding.
+
 ## [1.1.86] — 2026-12-03
 
 **A pass at TODO §1 — privops as a boundary towards the host. With a

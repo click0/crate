@@ -63,6 +63,7 @@ class FwLeaseRegistry {
  private:
   void applyTransitionLocked_(const FwLeasePure::Transition &t);
   void persistLocked_() const;
+  size_t reconcileLocked_();   // 1.1.87: caller holds m_
 
   std::string                        path_;
   SysctlIo                           io_;

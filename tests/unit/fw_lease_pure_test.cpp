@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -195,6 +196,36 @@ ATF_TEST_CASE_BODY(registry_flips_sysctls_and_persists) {
     try { FwLeaseRegistry reg(path, io); } catch (const std::exception &) { threw = true; }
     ATF_REQUIRE(threw);
   }
+  std::remove(path);
+}
+
+// 1.1.87: acquire reconciles dead jails before it takes a new lease, so
+// a jail that died without a clean stop no longer pins forwarding / a
+// slot until the next crated restart.
+ATF_TEST_CASE_WITHOUT_HEAD(acquire_reconciles_dead_first);
+ATF_TEST_CASE_BODY(acquire_reconciles_dead_first) {
+  std::map<std::string, int> sysctl = {{"net.inet.ip.forwarding", 0}};
+  FwLeaseRegistry::SysctlIo io;
+  io.get = [&sysctl](const char *n) { return sysctl.at(n); };
+  io.set = [&sysctl](const char *n, int v) { sysctl.at(n) = v; };
+  const char *path = "fw_leases_recacq.tsv";
+  std::remove(path);
+  std::set<unsigned> live = {60};
+  FwLeaseRegistry reg(path, io);
+  reg.setLiveProbe([&live](unsigned jid) { return live.count(jid) != 0; });
+  FwLeaseRegistry::Result r;
+  // jid 60 takes a slot and ipv4 forwarding
+  ATF_REQUIRE_EQ(reg.acquire(60, true, true, false, r), std::string());
+  ATF_REQUIRE_EQ(r.slot, 0);
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 1);
+  // 60 dies uncleanly (no release). 61 arrives wanting only a slot.
+  live = {61};
+  ATF_REQUIRE_EQ(reg.acquire(61, true, false, false, r), std::string());
+  // 60's lease was reconciled away: forwarding restored (61 doesn't ask
+  // for it), its slot 0 reused, and only 61 remains.
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 0);
+  ATF_REQUIRE_EQ(r.slot, 0);
+  ATF_REQUIRE_EQ(reg.size(), 1u);
   std::remove(path);
 }
 
@@ -397,6 +428,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, reconcile_drops_dead_and_reports_last);
   ATF_ADD_TEST_CASE(tcs, serialize_parse_round_trip_and_rejects);
   ATF_ADD_TEST_CASE(tcs, registry_flips_sysctls_and_persists);
+  ATF_ADD_TEST_CASE(tcs, acquire_reconciles_dead_first);
   ATF_ADD_TEST_CASE(tcs, ipv6_forwarding_keeps_router_advertisements);
   ATF_ADD_TEST_CASE(tcs, bridge_pfil_references);
 }

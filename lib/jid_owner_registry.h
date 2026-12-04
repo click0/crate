@@ -16,8 +16,10 @@
 #include "jid_owner_registry_pure.h"
 #include "privops_authz_pure.h"
 
+#include <deque>
 #include <mutex>
 #include <string>
+#include <utility>
 
 class JidOwnerRegistry {
  public:
@@ -81,6 +83,21 @@ class JidOwnerRegistry {
   JidOwnerRegistryPure::EntryMap           entries_;
   JidOwnerRegistryPure::LiveProbe          probe_;
   mutable std::mutex                       m_;
+
+  // 1.1.87: a bounded, in-memory grace list of jails forgotten by
+  // forgetByJid / forgetByName. A jail's own teardown (crate run or
+  // crate stop) sends destroy_jail FIRST and then flush_pf_anchor and
+  // release_fw_lease for the same jail; since 1.1.86 those trailing
+  // self-referential calls were denied for a per-user caller because
+  // the jail was already forgotten. lookupByJid / lookupByName fall
+  // back to this list so the ORIGINAL owner can still clean up its own
+  // just-destroyed jail — but not take it over: a live entry (a reused
+  // jid/name recorded again) always wins, and recordCreate drops any
+  // tombstone for the jid it records. Not persisted: teardown happens
+  // within the same crated lifetime as the create.
+  std::deque<std::pair<unsigned, JidOwnerRegistryPure::Entry>> recentlyForgotten_;
+  static constexpr size_t kMaxRecentlyForgotten = 256;
+  void rememberForgottenLocked_(unsigned jid, const JidOwnerRegistryPure::Entry &e);
 
   // Caller MUST hold `m_`. If a probe is installed and rejects the
   // entry at `it`, erase it, persist, and return true (stale).

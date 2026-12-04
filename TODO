@@ -77,9 +77,11 @@ The bhyve/VM track is in TODO2.
       NAT and the per-slot rules, creating/removing them on the lease
       transitions, and frees the slot only after.
     - no per-uid quota on create_epair / create_bridge / fw-lease slots
-      (1500), and the lease reconcile runs only at crated start, so a
-      tenant can exhaust them / pin net.inet.ip.forwarding on. Fix:
-      per-uid quotas and a reconcile inside acquire.
+      (1500). 1.1.87 made acquire_fw_lease reconcile dead jails first, so
+      a killed jail no longer pins net.inet.ip.forwarding or a slot until
+      a crated restart (and dead leases no longer count toward any cap);
+      a per-uid quota on the live ones is still open. Fix: per-uid
+      quotas; the same reconcile-first for create_epair / create_bridge.
     - data-plane isolation between tenants: nothing stops jail→jail via
       the host's forwarding (NAT mode) or the shared L2 (mode auto).
       Fix: daemon-authored `deny ... recv epair* xmit epair*` and

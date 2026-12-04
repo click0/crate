@@ -41,13 +41,33 @@ void JidOwnerRegistry::recordCreate(unsigned jid, uint32_t uid,
   e.name = name;
   e.path = path;
   entries_[jid] = std::move(e);       // replaces if present (idempotent)
+  // 1.1.87: a reused jid is live again — drop any grace tombstone for it
+  // so the stale owner can never shadow the new one.
+  for (auto it = recentlyForgotten_.begin(); it != recentlyForgotten_.end();) {
+    if (it->first == jid) it = recentlyForgotten_.erase(it);
+    else ++it;
+  }
   persistLocked_();
+}
+
+// Caller holds m_. 1.1.87: record a just-forgotten entry in the bounded
+// grace list (oldest evicted first).
+void JidOwnerRegistry::rememberForgottenLocked_(unsigned jid,
+                                                const JidOwnerRegistryPure::Entry &e) {
+  for (auto it = recentlyForgotten_.begin(); it != recentlyForgotten_.end();) {
+    if (it->first == jid) it = recentlyForgotten_.erase(it);   // keep the latest
+    else ++it;
+  }
+  recentlyForgotten_.emplace_back(jid, e);
+  while (recentlyForgotten_.size() > kMaxRecentlyForgotten)
+    recentlyForgotten_.pop_front();
 }
 
 bool JidOwnerRegistry::forgetByJid(unsigned jid) {
   std::lock_guard<std::mutex> g(m_);
   auto it = entries_.find(jid);
   if (it == entries_.end()) return false;
+  rememberForgottenLocked_(jid, it->second);   // 1.1.87
   entries_.erase(it);
   persistLocked_();
   return true;
@@ -57,6 +77,7 @@ bool JidOwnerRegistry::forgetByName(const std::string &name) {
   std::lock_guard<std::mutex> g(m_);
   for (auto it = entries_.begin(); it != entries_.end(); ++it) {
     if (it->second.name == name) {
+      rememberForgottenLocked_(it->first, it->second);   // 1.1.87
       entries_.erase(it);
       persistLocked_();
       return true;
@@ -85,6 +106,13 @@ bool JidOwnerRegistry::dropIfStaleLocked_(JidOwnerRegistryPure::EntryMap::iterat
   // logically const (a stale row carries no information), so the erase
   // is an allowed cache eviction.
   auto &self = const_cast<JidOwnerRegistry &>(*this);
+  // 1.1.87: the jail is gone, but this may be its OWN teardown looking
+  // itself up (crate(1) often sends destroy_jail by the jid-as-name,
+  // whose forget misses, so the entry is evicted here instead of by
+  // forget*). Remember it in the grace list first, so the same lookup's
+  // fallback — and the caller's trailing release_fw_lease / flush_pf_anchor
+  // — still authorize for the owner.
+  self.rememberForgottenLocked_(it->first, it->second);
   self.entries_.erase(it);
   try { persistLocked_(); } catch (...) { /* best-effort bookkeeping */ }
   return true;
@@ -98,7 +126,12 @@ PrivOpsAuthzPure::Owner JidOwnerRegistry::lookupByJid(unsigned jid) const {
   if (it != self.entries_.end() && !dropIfStaleLocked_(it)) {
     o.known = true;
     o.uid   = it->second.uid;
+    return o;
   }
+  // 1.1.87: grace fallback — a just-destroyed jail, so its own owner's
+  // trailing teardown (release_fw_lease) still authorizes.
+  for (auto rit = recentlyForgotten_.rbegin(); rit != recentlyForgotten_.rend(); ++rit)
+    if (rit->first == jid) { o.known = true; o.uid = rit->second.uid; break; }
   return o;
 }
 
@@ -112,8 +145,13 @@ PrivOpsAuthzPure::Owner JidOwnerRegistry::lookupByName(const std::string &name) 
     if (it != self.entries_.end() && !dropIfStaleLocked_(it)) {
       o.known = true;
       o.uid   = e.uid;
+      return o;
     }
   }
+  // 1.1.87: grace fallback — the jail's own owner can still flush its
+  // pf anchor (crate/<name>) right after destroy_jail forgot it.
+  for (auto rit = recentlyForgotten_.rbegin(); rit != recentlyForgotten_.rend(); ++rit)
+    if (rit->second.name == name) { o.known = true; o.uid = rit->second.uid; break; }
   return o;
 }
 
