@@ -428,6 +428,14 @@ void handlePatch(std::string &resBody, int &status,
     resBody = ControlSocketPure::renderErrorJson(e);
     return;
   }
+  // 1.1.89: the privops path validates rctl values (RetunePure::
+  // validateRctlValue); the control socket PATCH did not, so an
+  // out-of-range or ':'-bearing value reached the rctl rule string.
+  if (auto e = ControlSocketPure::validateResourcesPatch(patch); !e.empty()) {
+    status  = 400;
+    resBody = ControlSocketPure::renderErrorJson(e);
+    return;
+  }
   auto applyOne = [&](const char *key, const std::string &value) {
     if (value.empty()) return;
     auto rule = "jail:" + j->name + ":" + key + ":deny=" + value;

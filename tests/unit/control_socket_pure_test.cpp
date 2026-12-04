@@ -24,6 +24,7 @@ using ControlSocketPure::httpStatusFor;
 using ControlSocketPure::isModeSafe;
 using ControlSocketPure::parseHttpHead;
 using ControlSocketPure::parseResourcesPatch;
+using ControlSocketPure::validateResourcesPatch;
 using ControlSocketPure::parseRoute;
 using ControlSocketPure::poolVisibleOnSocket;
 using ControlSocketPure::renderContainersJson;
@@ -372,6 +373,46 @@ ATF_TEST_CASE_BODY(patch_malformed_json_rejected) {
   ATF_REQUIRE(!parseResourcesPatch(R"({"pcpu":"20" "x":"y"})", p).empty()); // missing comma
 }
 
+// 1.1.89: parseResourcesPatch gates only the keys; the values are
+// validated by validateResourcesPatch the same way the privops/retune
+// path does.
+ATF_TEST_CASE_WITHOUT_HEAD(patch_values_validated);
+ATF_TEST_CASE_BODY(patch_values_validated) {
+  // Well-formed values pass.
+  ResourcesPatch ok;
+  ATF_REQUIRE_EQ(parseResourcesPatch(
+    R"({"pcpu":"100","memoryuse":"512M","readbps":"2M","writebps":"1.5G"})", ok),
+    std::string());
+  ATF_REQUIRE_EQ(validateResourcesPatch(ok), std::string());
+
+  // pcpu out of the 0..100 range.
+  ResourcesPatch overPcpu;
+  ATF_REQUIRE_EQ(parseResourcesPatch(R"({"pcpu":"101"})", overPcpu), std::string());
+  ATF_REQUIRE(!validateResourcesPatch(overPcpu).empty());
+
+  // pcpu with a byte suffix is not a plain integer.
+  ResourcesPatch pcpuSuffix;
+  ATF_REQUIRE_EQ(parseResourcesPatch(R"({"pcpu":"50M"})", pcpuSuffix), std::string());
+  ATF_REQUIRE(!validateResourcesPatch(pcpuSuffix).empty());
+
+  // A value smuggling rctl's ':' field separator is rejected (would
+  // otherwise land verbatim in "jail:<name>:writebps:deny=<value>").
+  ResourcesPatch colon;
+  ATF_REQUIRE_EQ(parseResourcesPatch(R"({"writebps":"1M:nthr=1"})", colon), std::string());
+  ATF_REQUIRE(!validateResourcesPatch(colon).empty());
+
+  // A byte key with a bogus suffix.
+  ResourcesPatch badSuffix;
+  ATF_REQUIRE_EQ(parseResourcesPatch(R"({"readbps":"10X"})", badSuffix), std::string());
+  ATF_REQUIRE(!validateResourcesPatch(badSuffix).empty());
+
+  // Absent (empty) fields are skipped — only the present writebps is
+  // checked, and it is valid.
+  ResourcesPatch oneKey;
+  ATF_REQUIRE_EQ(parseResourcesPatch(R"({"writebps":"5M"})", oneKey), std::string());
+  ATF_REQUIRE_EQ(validateResourcesPatch(oneKey), std::string());
+}
+
 // ----------------------------------------------------------------------
 // JSON rendering
 // ----------------------------------------------------------------------
@@ -634,6 +675,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, patch_unknown_key_rejected);
   ATF_ADD_TEST_CASE(tcs, patch_empty_rejected);
   ATF_ADD_TEST_CASE(tcs, patch_malformed_json_rejected);
+  ATF_ADD_TEST_CASE(tcs, patch_values_validated);
   ATF_ADD_TEST_CASE(tcs, render_containers_sorted);
   ATF_ADD_TEST_CASE(tcs, render_containers_empty);
   ATF_ADD_TEST_CASE(tcs, render_error_escapes_quotes_and_newlines);

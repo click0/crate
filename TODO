@@ -253,9 +253,6 @@ The bhyve/VM track is in TODO2.
   plausible). The console also speaks cleartext while crated.8's example
   binds "::": the admin token that opens a root shell crosses the
   network in clear. Fix: a handshake deadline; TLS or loopback only.
-* (MED, bug hunt 1.1.71) control-socket PATCH puts its values into the
-  rctl rule unvalidated (control_socket.cpp:424-428); the privops path
-  uses RetunePure::validateRctlValue.
 * (LOW, bug hunt 1.1.71) JidOwnerRegistry::lookupByName
   (jid_owner_registry.cpp:105-118) takes the first match: a stale first
   row is dropped and "unknown" returned instead of the live row of the

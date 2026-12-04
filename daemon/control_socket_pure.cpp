@@ -3,6 +3,7 @@
 #include "control_socket_pure.h"
 #include "../lib/json_pure.h"
 #include "../lib/pool_pure.h"
+#include "../lib/retune_pure.h"  // 1.1.89: reuse the retune value validator
 
 #include <algorithm>
 #include <cctype>
@@ -295,6 +296,25 @@ std::string parseResourcesPatch(const std::string &body, ResourcesPatch &out) {
   if (out.pcpu.empty() && out.memoryuse.empty()
       && out.readbps.empty() && out.writebps.empty())
     return "no recognised keys in patch body";
+  return "";
+}
+
+std::string validateResourcesPatch(const ResourcesPatch &p) {
+  // Mirror the privops path: a present field is checked against the
+  // key's expected kind. Absent (empty) fields are skipped — the caller
+  // already rejected an all-empty patch in parseResourcesPatch.
+  struct Field { const char *key; const std::string &val; };
+  const Field fields[] = {
+    {"pcpu",      p.pcpu},
+    {"memoryuse", p.memoryuse},
+    {"readbps",   p.readbps},
+    {"writebps",  p.writebps},
+  };
+  for (const auto &f : fields) {
+    if (f.val.empty()) continue;
+    if (auto e = RetunePure::validateRctlValue(f.key, f.val); !e.empty())
+      return e;
+  }
   return "";
 }
 
