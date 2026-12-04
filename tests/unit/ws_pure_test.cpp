@@ -324,6 +324,52 @@ ATF_TEST_CASE_BODY(close_frame_encodes_status_code) {
   ATF_REQUIRE_EQ(f.payload.substr(2), std::string("bye"));
 }
 
+// --- 1.1.92: pre-auth handshake limits ---
+
+ATF_TEST_CASE_WITHOUT_HEAD(handshake_deadline_is_total);
+ATF_TEST_CASE_BODY(handshake_deadline_is_total) {
+  // The budget is for the whole header, not per byte: time spent
+  // between bytes is subtracted.
+  ATF_REQUIRE_EQ(WsPure::handshakeRemainingMs(1000, 1000, 15000), 15000L);
+  ATF_REQUIRE_EQ(WsPure::handshakeRemainingMs(1000, 15000, 15000), 1000L);
+  ATF_REQUIRE(WsPure::handshakeRemainingMs(1000, 16000, 15000) <= 0);
+  ATF_REQUIRE(WsPure::handshakeRemainingMs(1000, 60000, 15000) <= 0);
+  // A clock going backwards counts as no time used, not as extra time.
+  ATF_REQUIRE_EQ(WsPure::handshakeRemainingMs(5000, 4000, 15000), 15000L);
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(peer_slots_cap_per_address);
+ATF_TEST_CASE_BODY(peer_slots_cap_per_address) {
+  WsPure::PeerSlots s;
+  for (int i = 0; i < 4; i++) ATF_REQUIRE(s.tryAcquire("192.0.2.7", 4));
+  ATF_REQUIRE(!s.tryAcquire("192.0.2.7", 4));       // fifth refused
+  ATF_REQUIRE(s.tryAcquire("2001:db8::1", 4));      // other peers unaffected
+  ATF_REQUIRE_EQ(s.count("192.0.2.7"), 4u);
+  s.release("192.0.2.7");
+  ATF_REQUIRE(s.tryAcquire("192.0.2.7", 4));        // a freed slot is reusable
+  for (int i = 0; i < 4; i++) s.release("192.0.2.7");
+  ATF_REQUIRE_EQ(s.count("192.0.2.7"), 0u);
+  s.release("192.0.2.7");                           // extra release is harmless
+  s.release("2001:db8::1");
+  ATF_REQUIRE_EQ(s.peers(), (size_t)0);             // nothing left behind
+  ATF_REQUIRE(!s.tryAcquire("x", 0));               // cap 0 refuses
+  ATF_REQUIRE_EQ(s.peers(), (size_t)0);
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(loopback_bind);
+ATF_TEST_CASE_BODY(loopback_bind) {
+  ATF_REQUIRE(WsPure::isLoopbackBind("127.0.0.1"));
+  ATF_REQUIRE(WsPure::isLoopbackBind("127.1.2.3"));
+  ATF_REQUIRE(WsPure::isLoopbackBind("::1"));
+  ATF_REQUIRE(WsPure::isLoopbackBind("localhost"));
+  ATF_REQUIRE(!WsPure::isLoopbackBind("::"));
+  ATF_REQUIRE(!WsPure::isLoopbackBind("0.0.0.0"));
+  ATF_REQUIRE(!WsPure::isLoopbackBind("192.0.2.1"));
+  ATF_REQUIRE(!WsPure::isLoopbackBind("127.0.0.1.evil.example"));
+  ATF_REQUIRE(!WsPure::isLoopbackBind("127.example"));
+  ATF_REQUIRE(!WsPure::isLoopbackBind(""));
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, frame_rejects_payload_over_cap);
   ATF_ADD_TEST_CASE(tcs, sha1_known_vectors);
@@ -348,4 +394,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, frame_round_trip_with_mask);
   ATF_ADD_TEST_CASE(tcs, frame_round_trip_medium_and_large);
   ATF_ADD_TEST_CASE(tcs, close_frame_encodes_status_code);
+  ATF_ADD_TEST_CASE(tcs, handshake_deadline_is_total);
+  ATF_ADD_TEST_CASE(tcs, peer_slots_cap_per_address);
+  ATF_ADD_TEST_CASE(tcs, loopback_bind);
 }
