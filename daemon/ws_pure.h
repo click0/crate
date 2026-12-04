@@ -12,6 +12,7 @@
 //
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -109,5 +110,39 @@ std::string encodeFrame(Opcode opcode, const std::string &payload,
 // Build a CLOSE frame with a status code (RFC 6455 §7.4) and optional
 // reason. Both the runtime and tests use this to terminate cleanly.
 std::string encodeCloseFrame(uint16_t code, const std::string &reason = "");
+
+// --- 1.1.92: pre-auth handshake limits ---
+//
+// The console used to bound the handshake only by SO_RCVTIMEO, which
+// is per recv(2) — and the header is read one byte at a time, so a
+// client sending a byte every 14 s held a session slot forever, and 64
+// such connections locked the console out.
+
+// Milliseconds left of a handshake that started at `startMs` with a
+// total budget of `budgetMs`, at `nowMs` (all on one monotonic clock).
+// <= 0 means the deadline has passed. A clock that went backwards
+// (now < start) counts as no time used.
+long handshakeRemainingMs(long startMs, long nowMs, long budgetMs);
+
+// Concurrent pre-auth handshakes per peer address, so one address
+// cannot take every session slot by reconnecting as fast as the
+// deadline frees them. Not thread-safe: the caller holds a mutex.
+class PeerSlots {
+public:
+  // Take a slot for `peer` unless it already holds `maxPerPeer`.
+  bool tryAcquire(const std::string &peer, unsigned maxPerPeer);
+  // Give one back; a peer with none left is forgotten.
+  void release(const std::string &peer);
+  unsigned count(const std::string &peer) const;
+  size_t peers() const { return slots_.size(); }
+private:
+  std::map<std::string, unsigned> slots_;
+};
+
+// True when the console's bind address accepts loopback connections
+// only ("127.0.0.0/8", "::1", "localhost"). The console speaks
+// cleartext and its handshake carries an admin bearer token, so crated
+// warns at start-up when this is false.
+bool isLoopbackBind(const std::string &host);
 
 } // namespace WsPure

@@ -332,4 +332,46 @@ std::string encodeCloseFrame(uint16_t code, const std::string &reason) {
   return encodeFrame(Opcode::Close, payload);
 }
 
+// --- 1.1.92: pre-auth handshake limits ---
+
+long handshakeRemainingMs(long startMs, long nowMs, long budgetMs) {
+  long used = nowMs - startMs;
+  if (used < 0) used = 0;
+  return budgetMs - used;
+}
+
+bool PeerSlots::tryAcquire(const std::string &peer, unsigned maxPerPeer) {
+  auto &n = slots_[peer];
+  if (n >= maxPerPeer) {
+    if (n == 0) slots_.erase(peer);   // maxPerPeer == 0: don't leave a 0 entry
+    return false;
+  }
+  n++;
+  return true;
+}
+
+void PeerSlots::release(const std::string &peer) {
+  auto it = slots_.find(peer);
+  if (it == slots_.end()) return;
+  if (it->second <= 1) slots_.erase(it);
+  else it->second--;
+}
+
+unsigned PeerSlots::count(const std::string &peer) const {
+  auto it = slots_.find(peer);
+  return it == slots_.end() ? 0u : it->second;
+}
+
+bool isLoopbackBind(const std::string &host) {
+  if (host == "::1" || host == "localhost") return true;
+  // 127.0.0.0/8, written as a dotted quad.
+  if (host.compare(0, 4, "127.") != 0) return false;
+  int dots = 0;
+  for (char c : host) {
+    if (c == '.') { dots++; continue; }
+    if (c < '0' || c > '9') return false;
+  }
+  return dots == 3;
+}
+
 } // namespace WsPure

@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
@@ -27,8 +28,10 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -45,6 +48,32 @@ namespace {
 constexpr int kHandshakeTimeoutSec = 15;
 constexpr int kMaxActiveSessions   = 64;
 std::atomic<int> g_activeSessions{0};
+// 1.1.92: kHandshakeTimeoutSec is now a TOTAL deadline for the header
+// (SO_RCVTIMEO alone was per recv, and the header is read byte by
+// byte), and one peer address may hold at most this many handshakes
+// that have not authenticated yet.
+constexpr unsigned kMaxPendingPerPeer = 4;
+std::mutex         g_peerMu;
+WsPure::PeerSlots  g_peerSlots;
+
+long monotonicMs() {
+  return (long)std::chrono::duration_cast<std::chrono::milliseconds>(
+           std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Gives the peer's pre-auth slot back once — when the handshake is
+// over (authenticated or not), or when the client thread ends.
+struct PendingSlot {
+  std::string peer;
+  bool held = true;
+  void release() {
+    if (!held) return;
+    std::lock_guard<std::mutex> lk(g_peerMu);
+    g_peerSlots.release(peer);
+    held = false;
+  }
+  ~PendingSlot() { release(); }
+};
 } // namespace
 std::thread WsConsole::g_thread;
 int WsConsole::g_listenFd = -1;
@@ -67,13 +96,25 @@ std::string sha256hex(const std::string &input) {
 }
 
 // Read until "\r\n\r\n" or until `cap` bytes are buffered. Returns the
-// header block (incl. the terminator) or "" if the client disconnected
-// or the cap was exceeded.
+// header block (incl. the terminator) or "" if the client disconnected,
+// the cap was exceeded, or (1.1.92) the whole header did not arrive
+// within kHandshakeTimeoutSec — a deadline for the block, not per byte.
+// Still byte-at-a-time so nothing past the terminator is consumed.
 std::string readHttpHeaders(int fd, size_t cap = 8192) {
   std::string buf;
   buf.reserve(512);
   char ch;
+  const long startMs = monotonicMs();
   while (buf.size() < cap) {
+    long left = WsPure::handshakeRemainingMs(startMs, monotonicMs(),
+                                             kHandshakeTimeoutSec * 1000L);
+    if (left <= 0) return "";
+    struct pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    int pr = ::poll(&pfd, 1, (int)left);
+    if (pr < 0 && errno == EINTR) continue;
+    if (pr <= 0) return "";
     ssize_t n = ::recv(fd, &ch, 1, 0);
     if (n <= 0) return "";
     buf += ch;
@@ -247,8 +288,10 @@ void runJailSession(int wsFd, int jid) {
   ::close(master);
 }
 
-// One client connection: handshake + auth + session.
-void handleClient(int fd, Config config) {
+// One client connection: handshake + auth + session. `slot` is the
+// peer's pre-auth handshake slot (1.1.92), given back before the
+// session starts.
+void handleClient(int fd, Config config, PendingSlot &slot) {
   auto raw = readHttpHeaders(fd);
   if (raw.empty()) { ::close(fd); return; }
   auto hs = WsPure::parseHandshakeRequest(raw);
@@ -313,7 +356,9 @@ void handleClient(int fd, Config config) {
   {
     struct timeval none{};
     ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, sizeof(none));  // 1.1.92
   }
+  slot.release();   // 1.1.92: authenticated — no longer a pending handshake
   writeAll(fd, WsPure::buildHandshakeResponse(WsPure::computeAcceptKey(hs.clientKey)));
   runJailSession(fd, jail->jid);
   ::close(fd);
@@ -341,12 +386,31 @@ void acceptLoop(Config config, int listenFd) {
       ::close(cfd);
       continue;
     }
+    // 1.1.92: at most kMaxPendingPerPeer unauthenticated handshakes per
+    // peer address, so one address cannot hold every session slot by
+    // reconnecting as fast as the handshake deadline frees them.
+    char host[NI_MAXHOST] = "?";
+    ::getnameinfo((sockaddr*)&addr, len, host, sizeof(host), nullptr, 0, NI_NUMERICHOST);
+    std::string peer = host;
+    {
+      std::lock_guard<std::mutex> lk(g_peerMu);
+      if (!g_peerSlots.tryAcquire(peer, kMaxPendingPerPeer)) {
+        writeAll(cfd, WsPure::buildHandshakeRejection("too many pending console handshakes from this address"));
+        ::close(cfd);
+        continue;
+      }
+    }
     struct timeval io{};
     io.tv_sec = kHandshakeTimeoutSec;
     ::setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &io, sizeof(io));
+    // 1.1.92: a send to a client that never reads must not block the
+    // rejection path past the deadline either.
+    ::setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &io, sizeof(io));
     g_activeSessions.fetch_add(1);
-    std::thread([cfd, config]() {
-      handleClient(cfd, config);
+    std::thread([cfd, config, peer]() {
+      PendingSlot slot{peer};
+      handleClient(cfd, config, slot);
+      slot.release();
       g_activeSessions.fetch_sub(1);
     }).detach();
   }
@@ -405,6 +469,13 @@ bool WsConsole::start(const Config &config) {
   if (config.consoleWsPort == 0) return false;
   int fd = openListenSocket(config.consoleWsBind, config.consoleWsPort);
   if (fd < 0) return false;
+
+  // 1.1.92: the console speaks cleartext and its handshake carries an
+  // admin bearer token that opens a root shell in any container.
+  if (!WsPure::isLoopbackBind(config.consoleWsBind))
+    std::cerr << "crated: warning: console_ws listens on '" << config.consoleWsBind
+              << "' without TLS — the admin token crosses the network in clear; "
+                 "bind 127.0.0.1 and tunnel (ssh -L) instead" << std::endl;
 
   // 1.1.26: do NOT set SIGCHLD to SIG_IGN here. It is process-wide: on
   // FreeBSD it flags PS_NOCLDWAIT, children are auto-reaped by the

@@ -325,6 +325,15 @@ jail, so its gate is load-bearing. It requires an `admin` bearer token
 the token (`PoolPure::inferPool` / `tokenAllowsContainer`,
 `handleClient()`, `daemon/ws_console.cpp`).
 
+The listener has **no TLS**: that admin token crosses the network in
+clear unless the console is bound to loopback (the default,
+`console_ws.bind: 127.0.0.1`) and reached through a tunnel; since 1.1.92
+`crated` warns at start-up on a non-loopback bind. Pre-auth, the
+handshake has a 15 s total deadline and one peer address may hold at
+most 4 handshakes in progress (`readHttpHeaders()`, `acceptLoop()`,
+`WsPure::PeerSlots`), so a slow or idle client cannot pin the 64
+session slots.
+
 ### 2d. Local Unix-socket access to the main HTTP API — NOT isolated
 
 The main `crated` HTTP API is also reachable over a local Unix socket.

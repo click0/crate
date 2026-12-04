@@ -1000,13 +1000,22 @@ frames (text or binary) are written to the shell's stdin. PING/PONG
 round-trip; CLOSE terminates the shell with SIGTERM.
 
 The bind address goes through `getaddrinfo(3)` so it accepts
-`127.0.0.1`, `::1`, `::` (dual-stack), or a hostname:
+`127.0.0.1`, `::1`, `::` (dual-stack), or a hostname. The console has
+no TLS: the admin token in its handshake opens a root shell in any
+container the token's pools allow, so keep it on loopback and reach it
+through a tunnel (`ssh -L 9802:127.0.0.1:9802 host`). Since 1.1.92
+`crated` warns at start-up when the bind address is not loopback.
 
 ```yaml
 console_ws:
     port: 9802
-    bind: "::"      # dual-stack, or 127.0.0.1 / ::1 for loopback only
+    bind: 127.0.0.1   # the default; "::" exposes a cleartext root-shell login
 ```
+
+The handshake must arrive within 15 s **in total** (1.1.92; before, the
+timeout applied to each read and the header was read byte by byte, so a
+client trickling a byte every few seconds held a session slot forever),
+and one address may have at most 4 handshakes in progress at a time.
 
 #### SSE stats stream
 

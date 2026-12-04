@@ -6,6 +6,37 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.92] — 2026-12-04
+
+**The ws-console handshake has a total deadline and a per-address cap
+(TODO §2). The handshake timeout was `SO_RCVTIMEO`, which applies to
+each `recv(2)`, and the header is read one byte at a time — so a client
+sending a byte every 14 s held a session slot forever, and 64 such
+connections locked the console out before anyone authenticated. The
+15 s now covers the whole header (`poll(2)` with the time left before
+each read), and one peer address may have at most 4 handshakes in
+progress, so it cannot take the 64 slots by reconnecting as fast as the
+deadline frees them. The console also has no TLS while `crated.8`'s
+example bound it to `"::"`: the docs now bind it to loopback (the
+default) and `crated` warns at start-up when the bind address is not
+loopback.**
+
+#### Fixed
+
+- `readHttpHeaders` (`daemon/ws_console.cpp`) enforces a total
+  handshake deadline (`WsPure::handshakeRemainingMs`); still reads byte
+  by byte so nothing past the header terminator is consumed.
+- `acceptLoop` caps unauthenticated handshakes per peer address
+  (`WsPure::PeerSlots`, 4); the slot is given back once the client
+  authenticates or the connection ends. A send timeout bounds the
+  rejection path too and is cleared with the receive timeout when the
+  session starts.
+- `crated.8`, the README pair and `docs/trust-model{,.uk}.md`: bind the
+  console to loopback and tunnel in; `crated` warns on a non-loopback
+  `console_ws.bind` (`WsPure::isLoopbackBind`).
+
+---
+
 ## [1.1.91] — 2026-12-04
 
 **`GET /metrics` is cached and can require a token (TODO §2). Every

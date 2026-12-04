@@ -320,6 +320,15 @@ Websocket-консоль дає інтерактивний `jexec`-шелл ус
 (`PoolPure::inferPool` / `tokenAllowsContainer`,
 `handleClient()`, `daemon/ws_console.cpp`).
 
+Лісенер **без TLS**: цей admin-токен іде мережею відкритим текстом,
+якщо консоль не прив'язана до loopback (типово,
+`console_ws.bind: 127.0.0.1`) і не доступна через тунель; з 1.1.92
+`crated` попереджає при старті про не-loopback bind. До автентифікації
+handshake має сумарний дедлайн 15 с, а одна адреса піра може тримати
+щонайбільше 4 незавершені handshake (`readHttpHeaders()`,
+`acceptLoop()`, `WsPure::PeerSlots`), тож повільний чи бездіяльний
+клієнт не займе 64 слоти сесій.
+
 ### 2d. Локальний Unix-сокет до головного HTTP API — НЕ ізольовано
 
 Головний HTTP API `crated` також доступний через локальний Unix-сокет.
