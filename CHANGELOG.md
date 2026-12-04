@@ -6,6 +6,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.88] — 2026-12-04
+
+**`GET /api/v1/containers` is now filtered by the token's pool (TODO
+§2). A viewer bearer token scoped to pool `alice` listed every jail on
+the host — name, path, IP and hostname — while the control socket's
+list already filtered by pool. The HTTP list now drops the jails whose
+pool the token does not allow. An unrestricted token (admin, a `*`
+grant, or a unix-socket peer) still gets the output unchanged, byte for
+byte as `jls` produced it.**
+
+#### Fixed
+
+- The REST container list applies the same pool ACL the per-container
+  routes and the control socket use (`PoolPure::inferPool` +
+  `tokenAllowsContainer`). The filter preserves the exact `jls --libxo
+  json` shape — it removes only the disallowed jail objects, with full
+  JSON string/escape awareness so a jail's path or hostname cannot throw
+  off the object boundaries — and falls open to the prior output if the
+  body is not jls json (the route still passed the viewer-role gate).
+
+#### Tests
+
+- `routes_pure_test`: `filter_containers_unrestricted_is_unchanged`
+  (empty pools and `*`), `filter_containers_keeps_only_own_pool` (a path
+  with a comma and a brace exercises the string-aware split; no-pool
+  jails are visible to unrestricted tokens only), and
+  `filter_containers_empty_array_and_non_jls`.
+
 ## [1.1.87] — 2026-12-04
 
 **Fixes a regression 1.1.86 shipped: on a host with a per-user split

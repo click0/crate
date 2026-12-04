@@ -94,4 +94,17 @@ bool isAuthorizedForContainer(const httplib::Request &req,
   return false;
 }
 
+std::vector<std::string> tokenPoolsForRequest(const httplib::Request &req,
+                                              const Config &config) {
+  // A unix-socket peer is unrestricted (the socket file mode is the
+  // gate), as in isAuthorizedForContainer.
+  if (isUnixSocketPeer(req)) return {};
+  auto rawToken = AuthPure::parseBearerToken(req.get_header_value("Authorization"));
+  if (rawToken.empty()) return {};   // mTLS / unexpected — treat as unrestricted
+  auto hash = sha256hex(rawToken);
+  for (auto &t : config.tokens)
+    if (t.tokenHash == hash) return t.pools;   // may be empty = unrestricted
+  return {};
+}
+
 }

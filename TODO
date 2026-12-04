@@ -236,10 +236,6 @@ The bhyve/VM track is in TODO2.
   restarts `alice-x`, and bob's .crate runs as root, recorded for alice.
   Needs a root registry, i.e. the §1 ensure_user_root fix. Fix:
   pool-gate the container name too.
-* (MED, bug hunt 1.1.71) GET /api/v1/containers is not filtered by the
-  token's pool (routes.cpp:178-186, 1163-1174): a viewer token of pool
-  `alice` sees every jail's name, path, IP and hostname. The
-  control-socket list filters (control_socket.cpp:159-177).
 * (MED, bug hunt 1.1.71) /metrics needs no token and runs 2 jls plus one
   rctl per jail per request, at up to 100 rps per IP
   (routes.cpp:1201-1208, metrics.cpp:169-259), and lists jail names and
