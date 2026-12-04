@@ -210,11 +210,17 @@ static std::vector<std::string> runArgsForContainer(const std::string &container
 // --- GET /api/v1/containers ---
 // Returns JSON array of running containers (delegates to jls).
 
-static void handleListContainers(const httplib::Request &, httplib::Response &res) {
+static void handleListContainers(httplib::Response &res,
+                                 const std::vector<std::string> &allowedPools,
+                                 char poolSeparator) {
   try {
     auto jlsOutput = Util::execCommandGetOutput(
       {CRATE_PATH_JLS, "--libxo", "json"}, "list jails");
-    jsonOk(res, jlsOutput);
+    // 1.1.88: a pool-scoped token must not see jails outside its pools
+    // (name, path, IP, hostname were all leaked — the control socket
+    // already filtered). An unrestricted token (empty allowedPools)
+    // gets the output unchanged.
+    jsonOk(res, RoutesPure::filterContainersByPool(jlsOutput, allowedPools, poolSeparator));
   } catch (const std::exception &e) {
     jsonError(res, 500, e.what());
   }
@@ -1210,7 +1216,7 @@ void registerRoutes(httplib::Server &srv, const Config &config,
         jsonError(res, 403, "unauthorized");
         return;
       }
-      handleListContainers(req, res);
+      handleListContainers(res, tokenPoolsForRequest(req, config), config.poolSeparator);
     });
   srv.Get("/api/v1/containers/:name/gui",
     [&config](const httplib::Request &req, httplib::Response &res) {

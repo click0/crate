@@ -8,6 +8,7 @@
 #include "config.h"
 
 #include <string>
+#include <vector>
 
 namespace httplib { struct Request; }
 
@@ -30,5 +31,13 @@ bool isAuthorizedForContainer(const httplib::Request &req,
                               const Config &config,
                               const std::string &requiredRole,
                               const std::string &containerName);
+
+// 1.1.88: the `pools:` ACL of the token that authorized this request,
+// for routes that return a LIST and must filter it (GET
+// /api/v1/containers). An empty vector means unrestricted — a unix
+// socket peer, a token with no `pools:`, or (defensively) no matching
+// token. Call only after isAuthorized() returned true.
+std::vector<std::string> tokenPoolsForRequest(const httplib::Request &req,
+                                               const Config &config);
 
 }

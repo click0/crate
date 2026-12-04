@@ -59,4 +59,21 @@ std::string validateSnapshotName(const std::string &name);
 //     wins, which is acceptable given the daemon's controlled input.
 std::string extractStringField(const std::string &body, const std::string &fieldName);
 
+// --- Pool filtering of the container list ---
+
+// 1.1.88: filter a `jls --libxo json` body down to the jails whose pool
+// one of `allowedPools` permits (PoolPure::inferPool +
+// tokenAllowsContainer). An EMPTY `allowedPools` means unrestricted —
+// the body is returned unchanged (admin / unix-socket callers get it
+// byte-for-byte as jls produced it). The jls shape is preserved
+// exactly: only the disallowed jail objects are dropped from the
+// "jail" array, with full JSON string/escape awareness so a jail's
+// path or hostname cannot throw off the object split. A body that does
+// not look like jls json is returned unchanged — the route still had to
+// pass the viewer-role auth gate to reach here, so this fails open to
+// the prior behaviour rather than hiding everything on a surprise.
+std::string filterContainersByPool(const std::string &jlsJson,
+                                   const std::vector<std::string> &allowedPools,
+                                   char poolSeparator);
+
 } // namespace RoutesPure

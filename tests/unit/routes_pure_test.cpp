@@ -164,7 +164,55 @@ ATF_TEST_CASE_BODY(extract_unterminated_string_returns_empty) {
   ATF_REQUIRE(extractStringField(R"({"name":"oops)", "name").empty());
 }
 
+// 1.1.88: GET /api/v1/containers pool filtering.
+ATF_TEST_CASE_WITHOUT_HEAD(filter_containers_unrestricted_is_unchanged);
+ATF_TEST_CASE_BODY(filter_containers_unrestricted_is_unchanged) {
+  const std::string body =
+    R"({"jail-information":{"jail":[{"jid":1,"name":"alice-web","path":"/a"},{"jid":2,"name":"bob-db","path":"/b"}]}})";
+  // empty pools = admin/unix peer = no change
+  ATF_REQUIRE_EQ(RoutesPure::filterContainersByPool(body, {}, '-'), body);
+  // explicit "*" wildcard also keeps everything
+  ATF_REQUIRE_EQ(RoutesPure::filterContainersByPool(body, {"*"}, '-'), body);
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(filter_containers_keeps_only_own_pool);
+ATF_TEST_CASE_BODY(filter_containers_keeps_only_own_pool) {
+  // A path with a comma and a brace exercises the string-aware split.
+  const std::string body =
+    R"({"jail-information":{"jail":[)"
+    R"({"jid":1,"name":"alice-web","path":"/p/a,{x}"},)"
+    R"({"jid":2,"name":"bob-db","path":"/p/b"},)"
+    R"({"jid":3,"name":"alice-db","path":"/p/c"},)"
+    R"({"jid":4,"name":"hostjail","path":"/p/h"})"
+    R"(]}})";
+  auto out = RoutesPure::filterContainersByPool(body, {"alice"}, '-');
+  ATF_REQUIRE(out.find("alice-web") != std::string::npos);
+  ATF_REQUIRE(out.find("alice-db")  != std::string::npos);
+  ATF_REQUIRE(out.find("bob-db")    == std::string::npos);   // other tenant
+  ATF_REQUIRE(out.find("hostjail")  == std::string::npos);   // no pool: unrestricted only
+  ATF_REQUIRE(out.find("/p/a,{x}")  != std::string::npos);   // kept object intact
+  ATF_REQUIRE(out.find("\"jail-information\"") != std::string::npos);  // wrapper preserved
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(filter_containers_empty_array_and_non_jls);
+ATF_TEST_CASE_BODY(filter_containers_empty_array_and_non_jls) {
+  const std::string empty = R"({"jail-information":{"jail":[]}})";
+  ATF_REQUIRE_EQ(RoutesPure::filterContainersByPool(empty, {"alice"}, '-'), empty);
+  // a body that is not jls json is returned unchanged (fail-open; the
+  // route already passed the viewer auth gate)
+  const std::string junk = R"({"something":"else"})";
+  ATF_REQUIRE_EQ(RoutesPure::filterContainersByPool(junk, {"alice"}, '-'), junk);
+  // all dropped -> empty array, wrapper intact
+  const std::string b = R"({"jail-information":{"jail":[{"jid":1,"name":"bob-x","path":"/b"}]}})";
+  auto out = RoutesPure::filterContainersByPool(b, {"alice"}, '-');
+  ATF_REQUIRE(out.find("bob-x") == std::string::npos);
+  ATF_REQUIRE(out.find("\"jail\":[]") != std::string::npos);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, filter_containers_unrestricted_is_unchanged);
+  ATF_ADD_TEST_CASE(tcs, filter_containers_keeps_only_own_pool);
+  ATF_ADD_TEST_CASE(tcs, filter_containers_empty_array_and_non_jls);
   ATF_ADD_TEST_CASE(tcs, stats_sse_basic_shape);
   ATF_ADD_TEST_CASE(tcs, stats_sse_quotes_non_numeric_values);
   ATF_ADD_TEST_CASE(tcs, stats_sse_escapes_special_chars_in_name);

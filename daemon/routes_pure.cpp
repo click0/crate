@@ -2,6 +2,7 @@
 
 #include "routes_pure.h"
 #include "../lib/json_pure.h"
+#include "../lib/pool_pure.h"
 
 #include <sstream>
 
@@ -119,6 +120,104 @@ std::string extractStringField(const std::string &body, const std::string &field
   }
   // If we didn't find a closing quote, treat the field as malformed.
   if (k >= body.size()) return "";
+  return out;
+}
+
+namespace {
+
+// Advance past a JSON string whose opening quote is at s[i]. Returns the
+// index just after the closing quote (or s.size() if unterminated).
+size_t skipJsonString(const std::string &s, size_t i) {
+  // s[i] == '"'
+  for (size_t k = i + 1; k < s.size(); k++) {
+    if (s[k] == '\\') { k++; continue; }   // skip the escaped char
+    if (s[k] == '"') return k + 1;
+  }
+  return s.size();
+}
+
+// The value of the top-level "name" key inside one jls jail object
+// `obj` (the text between its { and }). "" if absent. jls jail objects
+// are flat, and the literal token is "name" with its quotes, so this
+// never matches a longer key such as "osrelname".
+std::string jailObjectName(const std::string &obj) {
+  const std::string key = "\"name\"";
+  for (size_t i = 0; i < obj.size(); ) {
+    if (obj[i] != '"') { i++; continue; }
+    // A string starts here. If it is the key "name" followed by ':',
+    // read the value. Otherwise skip the whole string (a value that
+    // merely equals "name" is not a key and must not be mistaken for one).
+    if (obj.compare(i, key.size(), key) == 0) {
+      size_t j = i + key.size();
+      while (j < obj.size() && (obj[j] == ' ' || obj[j] == '\t')) j++;
+      if (j < obj.size() && obj[j] == ':') {
+        j++;
+        while (j < obj.size() && (obj[j] == ' ' || obj[j] == '\t')) j++;
+        if (j >= obj.size() || obj[j] != '"') return "";
+        size_t end = skipJsonString(obj, j);   // value string
+        if (end > j + 1) return obj.substr(j + 1, end - j - 2);  // names have no escapes
+        return "";
+      }
+    }
+    i = skipJsonString(obj, i);   // not the key: skip this string
+  }
+  return "";
+}
+
+} // namespace
+
+std::string filterContainersByPool(const std::string &jlsJson,
+                                   const std::vector<std::string> &allowedPools,
+                                   char poolSeparator) {
+  if (allowedPools.empty()) return jlsJson;   // unrestricted: unchanged
+
+  // Locate the "jail" array: "jail-information":{"jail":[ ... ]
+  size_t ji = jlsJson.find("\"jail-information\"");
+  if (ji == std::string::npos) return jlsJson;
+  size_t jk = jlsJson.find("\"jail\"", ji);
+  if (jk == std::string::npos) return jlsJson;
+  size_t lb = jlsJson.find('[', jk);
+  if (lb == std::string::npos) return jlsJson;
+
+  // Walk from just after '[', splitting top-level {...} objects while
+  // skipping JSON strings and tracking [] / {} depth. Stop at the ']'
+  // that closes the jail array (depth back to 0).
+  std::vector<std::string> kept;
+  size_t i = lb + 1;
+  int depth = 0;
+  size_t objStart = std::string::npos;
+  size_t rb = std::string::npos;   // the array's closing ']'
+  for (; i < jlsJson.size(); i++) {
+    char c = jlsJson[i];
+    if (c == '"') { i = skipJsonString(jlsJson, i) - 1; continue; }
+    if (c == '{') { if (depth == 0) objStart = i; depth++; continue; }
+    if (c == '}') {
+      depth--;
+      if (depth == 0 && objStart != std::string::npos) {
+        std::string obj = jlsJson.substr(objStart, i - objStart + 1);
+        std::string name = jailObjectName(obj);
+        if (PoolPure::tokenAllowsContainer(allowedPools,
+                                           PoolPure::inferPool(name, poolSeparator)))
+          kept.push_back(obj);
+        objStart = std::string::npos;
+      }
+      continue;
+    }
+    if (c == '[') { depth++; continue; }
+    if (c == ']') {
+      if (depth == 0) { rb = i; break; }
+      depth--;
+      continue;
+    }
+  }
+  if (rb == std::string::npos) return jlsJson;   // malformed: leave as-is
+
+  std::string out = jlsJson.substr(0, lb + 1);
+  for (size_t n = 0; n < kept.size(); n++) {
+    if (n) out += ',';
+    out += kept[n];
+  }
+  out += jlsJson.substr(rb);   // from the ']' onward (closes array + wrapper)
   return out;
 }
 
