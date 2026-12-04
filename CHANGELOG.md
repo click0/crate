@@ -6,6 +6,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.89] — 2026-12-04
+
+**The control socket's `PATCH /resources` now validates the RCTL values
+it is given before building the `rctl(8)` rule (TODO §2). The privops
+retune path has validated values since 1.1.37 (`RetunePure::
+validateRctlValue`), but the per-user control socket only checked the
+keys: a value such as `pcpu=999`, `writebps=10X` or one carrying rctl's
+`:` field separator (`1M:nthr=1`) was spliced verbatim into
+`jail:<name>:<key>:deny=<value>`. The socket now rejects a malformed
+value with 400 before any `rctl -a` runs, applying the same rules as
+the retune verb (pcpu an integer 0..100, the byte keys a number with an
+optional K/M/G/T suffix, length-capped).**
+
+#### Fixed
+
+- `daemon/control_socket.cpp` `handlePatch` calls the new pure
+  `ControlSocketPure::validateResourcesPatch`, which delegates to
+  `RetunePure::validateRctlValue` for each present field. `parse`
+  still gates the keys; validation is a separate step so a bad value
+  is a clean 400 rather than a rejected or mis-parsed `rctl` rule.
+
+---
+
 ## [1.1.88] — 2026-12-04
 
 **`GET /api/v1/containers` is now filtered by the token's pool (TODO

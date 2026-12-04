@@ -164,6 +164,15 @@ struct ResourcesPatch {
 // At least one key is required (empty {} is rejected).
 std::string parseResourcesPatch(const std::string &body, ResourcesPatch &out);
 
+// 1.1.89: validate each present value the same way the privops/retune
+// path does (RetunePure::validateRctlValue): pcpu an integer 0..100,
+// the byte keys a number with an optional K/M/G/T suffix, length-capped.
+// parseResourcesPatch only gates the keys, so without this a value like
+// "100:nthr=1" or "999" would reach the rctl(8) rule string unchecked
+// (':' is rctl's field separator). Returns "" when every present value
+// is well-formed, a human-readable error otherwise.
+std::string validateResourcesPatch(const ResourcesPatch &p);
+
 // --- JSON rendering ---
 
 struct ContainerSummary {
