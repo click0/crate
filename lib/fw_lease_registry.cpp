@@ -44,6 +44,15 @@ FwLeaseRegistry::FwLeaseRegistry(std::string path, SysctlIo io)
 std::string FwLeaseRegistry::acquire(unsigned jid, bool wantSlot, bool want4, bool want6,
                                      Result &out, bool wantPfil) {
   std::lock_guard<std::mutex> g(m_);
+  // 1.1.87: drop the leases of jails that died without a clean stop
+  // (no release_fw_lease) before taking a new one. Until now that only
+  // happened at crated start, so a killed jail left its forwarding /
+  // pfil / slot reference held — net.inet.ip.forwarding stayed on, a
+  // slot stayed used — for the life of the daemon. Reclaiming here frees
+  // the slot for this acquire and restores a sysctl the dead jail was
+  // the last to hold. The jail we are acquiring for is live, so it is
+  // never the one dropped.
+  reconcileLocked_();
   FwLeasePure::Entry e;
   FwLeasePure::Transition t;
   std::string err;
@@ -84,6 +93,11 @@ void FwLeaseRegistry::setLiveProbe(std::function<bool(unsigned)> probe) {
 
 size_t FwLeaseRegistry::reconcile() {
   std::lock_guard<std::mutex> g(m_);
+  return reconcileLocked_();
+}
+
+// Caller holds m_. 1.1.87: shared by reconcile() and acquire().
+size_t FwLeaseRegistry::reconcileLocked_() {
   if (!probe_) return 0;
   size_t dropped = 0;
   auto t = FwLeasePure::reconcile(state_, probe_, dropped);

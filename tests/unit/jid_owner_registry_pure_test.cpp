@@ -1,8 +1,10 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "jid_owner_registry_pure.h"
+#include "jid_owner_registry.h"   // 1.1.87: the wrapper, for the grace test
 
 #include <atf-c++.hpp>
+#include <cstdio>
 
 using JidOwnerRegistryPure::Entry;
 using JidOwnerRegistryPure::EntryMap;
@@ -293,6 +295,54 @@ ATF_TEST_CASE_BODY(reconcile_without_probe_is_noop) {
                  (size_t)0);
 }
 
+// 1.1.87: after destroy_jail forgets a jail, its owner's trailing
+// teardown (release_fw_lease by jid, flush_pf_anchor by name) must still
+// authorize — but only the owner, and only until a reused jid/name is
+// recorded live.
+ATF_TEST_CASE_WITHOUT_HEAD(grace_lets_owner_clean_up_just_destroyed_jail);
+ATF_TEST_CASE_BODY(grace_lets_owner_clean_up_just_destroyed_jail) {
+  const char *path = "jid_owners_grace.tsv";
+  std::remove(path);
+  JidOwnerRegistry reg(path);
+  reg.recordCreate(7, 1000, "web_pid7", "/var/run/crate/1000/jail-web");
+  ATF_REQUIRE(reg.lookupByJid(7).known);
+  ATF_REQUIRE(reg.forgetByJid(7));
+  // live map no longer has it, but the grace keeps the owner reachable
+  ATF_REQUIRE_EQ(reg.size(), 0u);
+  auto bj = reg.lookupByJid(7);
+  ATF_REQUIRE(bj.known); ATF_REQUIRE_EQ(bj.uid, 1000u);
+  auto bn = reg.lookupByName("web_pid7");
+  ATF_REQUIRE(bn.known); ATF_REQUIRE_EQ(bn.uid, 1000u);
+  // an unrelated jid/name is still unknown
+  ATF_REQUIRE(!reg.lookupByJid(8).known);
+  ATF_REQUIRE(!reg.lookupByName("other").known);
+  // a reused jid recorded live wins and drops the tombstone
+  reg.recordCreate(7, 1001, "web_pid7b", "/var/run/crate/1001/jail-web");
+  auto re = reg.lookupByJid(7);
+  ATF_REQUIRE(re.known); ATF_REQUIRE_EQ(re.uid, 1001u);
+  // the old name's tombstone is gone (same jid was reused)
+  ATF_REQUIRE(!reg.lookupByName("web_pid7").known);
+  std::remove(path);
+
+  // The real teardown path: the entry is evicted by the live-probe on
+  // lookup (crate(1)'s destroy_jail by jid-as-name misses forget), not
+  // by forget*. That eviction must also feed the grace so the SAME
+  // lookup, and the caller's trailing release/flush, still authorize.
+  const char *p2 = "jid_owners_grace2.tsv";
+  std::remove(p2);
+  JidOwnerRegistry reg2(p2);
+  reg2.recordCreate(5, 1000, "web_pid5", "/var/run/crate/1000/jail-w5");
+  bool alive = true;
+  reg2.setLiveProbe([&alive](unsigned, const JidOwnerRegistryPure::Entry &) { return alive; });
+  alive = false;   // the jail is gone
+  auto g1 = reg2.lookupByJid(5);       // evicts from entries_ AND remembers
+  ATF_REQUIRE(g1.known); ATF_REQUIRE_EQ(g1.uid, 1000u);
+  ATF_REQUIRE_EQ(reg2.size(), 0u);     // live map emptied
+  auto g2 = reg2.lookupByName("web_pid5");   // still owned via grace
+  ATF_REQUIRE(g2.known); ATF_REQUIRE_EQ(g2.uid, 1000u);
+  std::remove(p2);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, serialize_empty_is_empty_string);
   ATF_ADD_TEST_CASE(tcs, serialize_sorts_by_jid_and_terminates);
@@ -316,4 +366,5 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, path_lookup_skips_entries_with_empty_path);
   ATF_ADD_TEST_CASE(tcs, reconcile_drops_dead_and_renamed_keeps_live);
   ATF_ADD_TEST_CASE(tcs, reconcile_without_probe_is_noop);
+  ATF_ADD_TEST_CASE(tcs, grace_lets_owner_clean_up_just_destroyed_jail);
 }
