@@ -241,11 +241,6 @@ The bhyve/VM track is in TODO2.
   (routes.cpp:1201-1208, metrics.cpp:169-259), and lists jail names and
   the VNC / WS ports 1.1.36 hid elsewhere. Fix: a few seconds of cache,
   an optional token.
-* (MED, bug hunt 1.1.71, plausible) control sockets check only the
-  peer's egid from getpeereid (control_socket_pure.cpp:256-257): a
-  member through a supplementary group (`pw groupmod … -m alice`, the
-  usual way) gets 403 although the kernel let them connect. Fix:
-  getgrouplist(uid).
 * (MED, bug hunt 1.1.71) ws-console: pre-auth slowloris — SO_RCVTIMEO is
   per recv and the handshake reads one byte at a time, so a byte every
   14 s holds a slot forever and 64 connections lock the console out

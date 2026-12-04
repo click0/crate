@@ -271,8 +271,11 @@ Enforce-нута ворожостійка ізоляція живе на Пло�
 1. **Права ФС (ядро).** Сокет `chmod`-нуто до spec-mode і `chown`-нуто
    `root:<group>`, тож тільки члени групи можуть `connect(2)` —
    `bindSocketOrThrow()`, `daemon/control_socket.cpp`.
-2. **`getpeereid(2)` re-check gid.** Навіть якщо mode послаблять, gid
-   піра має дорівнювати очікуваному gid сокета —
+2. **`getpeereid(2)` re-check gid.** Навіть якщо mode послаблять, пір
+   має належати до очікуваного gid сокета — за ефективним gid або
+   (1.1.90) за додатковою групою (`getgrouplist(2)`, звичний випадок
+   `pw groupmod <група> -m <користувач>`), щоб легітимного члена групи
+   не відхилили, хоч права групи на сокет його впустили —
    `handleConnection()`, `daemon/control_socket.cpp`, що живить `ControlSocketPure::authorize`
    (`ControlSocketPure::authorize()`, `daemon/control_socket_pure.cpp`, `Decision::DenyGidMismatch`).
 3. **Pool ACL.** Для пер-контейнерних дій пул контейнера

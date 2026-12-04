@@ -51,6 +51,7 @@
 
 #include <fcntl.h>
 #include <grp.h>
+#include <pwd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -66,6 +67,7 @@
 extern "C" int getpeereid(int s, uid_t *euid, gid_t *egid);
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -456,6 +458,40 @@ void handlePatch(std::string &resBody, int &status,
   resBody = ControlSocketPure::renderPatchOkJson(patch);
 }
 
+// 1.1.90: getpeereid(2) returns only the peer's effective gid. A user
+// who is in the socket's group through a SUPPLEMENTARY group (the usual
+// `pw groupmod crate -m alice`) has a different egid, so an egid-only
+// check denied them although the kernel's group perms let them connect.
+// Resolve the peer's full group set so authorize() can match any of
+// them. Returns {} if the uid can't be resolved (authorize then falls
+// back to the effective gid alone).
+static std::vector<long> peerSupplementaryGids(long peerUid) {
+  std::vector<long> out;
+  if (peerUid < 0) return out;
+
+  struct passwd pwd;
+  struct passwd *res = nullptr;
+  std::vector<char> buf(4096);
+  for (;;) {
+    int rc = ::getpwuid_r((uid_t)peerUid, &pwd, buf.data(), buf.size(), &res);
+    if (rc == ERANGE && buf.size() < (1u << 20)) { buf.resize(buf.size() * 2); continue; }
+    break;
+  }
+  if (!res) return out;
+
+  int ngroups = 64;
+  std::vector<gid_t> groups(ngroups);
+  if (::getgrouplist(pwd.pw_name, pwd.pw_gid, groups.data(), &ngroups) < 0) {
+    // The array was too small; getgrouplist set ngroups to what it needs.
+    if (ngroups <= 0) return out;
+    groups.assign(ngroups, 0);
+    if (::getgrouplist(pwd.pw_name, pwd.pw_gid, groups.data(), &ngroups) < 0)
+      return out;
+  }
+  for (int i = 0; i < ngroups; i++) out.push_back((long)groups[i]);
+  return out;
+}
+
 void handleConnection(int connFd,
                       const ControlSocketPure::ControlSocketSpec &spec,
                       long expectedGid,
@@ -526,6 +562,7 @@ void handleConnection(int connFd,
   ControlSocketPure::AuthorizeInput in;
   in.peerUid           = peerUid;
   in.peerGid           = peerGid;
+  in.peerGids          = peerSupplementaryGids(peerUid);  // 1.1.90
   in.socketExpectedGid = expectedGid;
   in.socketRole        = spec.role;
   in.socketPools       = spec.pools;

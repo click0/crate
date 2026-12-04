@@ -6,6 +6,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.90] — 2026-12-04
+
+**The per-user control socket now admits a peer who belongs to the
+socket's group through a *supplementary* group, not only by effective
+gid (TODO §2). `getpeereid(2)` yields only the peer's effective gid, so
+a user added to the operator group the usual way (`pw groupmod crate -m
+alice`, which makes it a supplementary group) connected through the
+kernel's group permissions but was then denied 403 by the layer-2
+re-check. `handleConnection` now resolves the peer's full group set
+with `getgrouplist(2)` and `authorize` matches the socket's gid against
+any of them (effective or supplementary). A peer in none of them is
+still denied, and a socket with no resolved gid is denied regardless.**
+
+#### Fixed
+
+- `ControlSocketPure::AuthorizeInput` gains `peerGids` (the full group
+  set); `authorize` checks group membership over it rather than the
+  effective gid alone. `daemon/control_socket.cpp` fills it via a new
+  `peerSupplementaryGids(uid)` helper (`getpwuid_r` + `getgrouplist`).
+  The effective-gid fast path is unchanged when `peerGids` is empty.
+
+---
+
 ## [1.1.89] — 2026-12-04
 
 **The control socket's `PATCH /resources` now validates the RCTL values
