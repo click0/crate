@@ -946,7 +946,7 @@ make HAVE_LIBZFS=1 HAVE_LIBIFCONFIG=1 HAVE_LIBPFCTL=1 HAVE_CAPSICUM=1 \
 | `GET /api/v1/exports/:filename` | так | Стрім раніше експортованого `.crate` до клієнта |
 | `POST /api/v1/imports/:name` | так | Завантаження raw `.crate` (octet-stream); атомарне rename у `/var/run/crate/0/<name>.crate` (1.1.73; раніше `/var/run/crate/<name>.crate`) |
 | `GET /api/v1/host` | — | Інформація про хост-систему |
-| `GET /metrics` | — | Prometheus-метрики |
+| `GET /metrics` | опційно (`metrics.require_token`; не pool-токен) | Prometheus-метрики; кеш `metrics.cache_seconds` (типово 5 с) |
 
 #### WebSocket-консоль
 

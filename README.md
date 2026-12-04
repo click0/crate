@@ -985,7 +985,7 @@ All native API wrappers fall back to shell commands when compiled without the co
 | `GET /api/v1/exports/:filename` | yes | Stream a previously-exported `.crate` back to the client |
 | `POST /api/v1/imports/:name` | yes | Upload a raw `.crate` body (octet-stream); atomic-rename into `/var/run/crate/0/<name>.crate` (1.1.73; `/var/run/crate/<name>.crate` before) |
 | `GET /api/v1/host` | — | Host system info |
-| `GET /metrics` | — | Prometheus metrics |
+| `GET /metrics` | optional (`metrics.require_token`; not pool-scoped) | Prometheus metrics; cached `metrics.cache_seconds` (default 5 s) |
 
 #### WebSocket console
 

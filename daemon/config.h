@@ -76,6 +76,14 @@ struct Config {
   std::string logFile = "/var/log/crated.log";
   std::string logLevel = "info";
 
+  // 1.1.91: GET /metrics. It used to run 2 x jls + one rctl per jail on
+  // every request with no token. `metrics.cache_seconds` serves the
+  // last collection for that long (0 = collect every time);
+  // `metrics.require_token: true` demands a viewer token that is not
+  // pool-scoped (the exposition is host-wide), or a unix-socket peer.
+  unsigned metricsCacheSeconds = 5;
+  bool     metricsRequireToken = false;
+
   // WebSocket console (opt-in: 0 disables). Handshakes are
   // authenticated via `Authorization: Bearer <admin-token>`.
   unsigned consoleWsPort = 0;

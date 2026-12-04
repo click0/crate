@@ -6,6 +6,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.91] — 2026-12-04
+
+**`GET /metrics` is cached and can require a token (TODO §2). Every
+scrape used to run `jls` twice plus one `rctl` per jail, with no token,
+at up to the read rate limit per client IP, and the exposition lists
+every jail name and the VNC / WS ports 1.1.36 hid elsewhere. crated now
+serves the last collection for `metrics.cache_seconds` (default 5 s,
+0..300, 0 = off); the collection runs under a mutex, so concurrent
+scrapes during a refresh wait for one pass instead of each spawning
+`jls` / `rctl`. The new `metrics.require_token: true` demands a viewer
+token — one that is not pool-scoped, since the data is host-wide (the
+cross-tenant leak 1.1.88 closed for `/api/v1/containers`) — or a
+unix-socket peer. The default stays open so existing Prometheus scrape
+configs keep working.**
+
+#### Added
+
+- `crated.conf` `metrics.cache_seconds` and `metrics.require_token`
+  (`daemon/config.{h,cpp}`, `crated.8`, `crated.conf.sample`, README
+  pair).
+- `MetricsPure::cacheFresh` and `MetricsPure::decideAccess` (unit
+  tested: cache window, ttl 0, clock going backwards; open default,
+  missing token, unrestricted / `*` / pool-scoped tokens);
+  `Crated::collectPrometheusMetricsCached`.
+
+---
+
 ## [1.1.90] — 2026-12-04
 
 **The per-user control socket now admits a peer who belongs to the

@@ -5,6 +5,7 @@
 #include "routes.h"
 #include "auth.h"
 #include "metrics.h"
+#include "metrics_pure.h"   // 1.1.91: decideAccess
 #include "privops_handlers.h"
 #include "privops_wire_pure.h"
 #include "rate_limit.h"
@@ -284,8 +285,26 @@ static void handleHostInfo(const httplib::Response &, httplib::Response &res) {
 
 // --- GET /metrics ---
 
-static void handleMetrics(const httplib::Request &, httplib::Response &res) {
-  res.set_content(Crated::collectPrometheusMetrics(), "text/plain; version=0.0.4");
+static void handleMetrics(const httplib::Request &req, httplib::Response &res,
+                          const Config &config) {
+  // 1.1.91: optional token (host-wide data: pool-scoped tokens refused)
+  // and a short cache, so a scrape no longer costs 2 x jls + N x rctl.
+  if (config.metricsRequireToken) {
+    bool authed = isAuthorized(req, config, "viewer");
+    auto access = MetricsPure::decideAccess(
+      true, authed,
+      authed ? tokenPoolsForRequest(req, config) : std::vector<std::string>{});
+    if (access == MetricsPure::Access::DenyUnauthorized) {
+      jsonError(res, 403, "unauthorized");
+      return;
+    }
+    if (access == MetricsPure::Access::DenyPoolScoped) {
+      jsonError(res, 403, "metrics cover every jail on the host; a pool-scoped token cannot read them");
+      return;
+    }
+  }
+  res.set_content(Crated::collectPrometheusMetricsCached(config.metricsCacheSeconds),
+                  "text/plain; version=0.0.4");
 }
 
 // --- F2: GET /api/v1/containers/:name/stats ---
@@ -1243,14 +1262,14 @@ void registerRoutes(httplib::Server &srv, const Config &config,
       handleHostInfo(res, res);
     });
 
-  // Prometheus metrics (no auth, with read rate limit)
+  // Prometheus metrics (read rate limit; 1.1.91: cached, optional token)
   srv.Get("/metrics",
-    [](const httplib::Request &req, httplib::Response &res) {
+    [&config](const httplib::Request &req, httplib::Response &res) {
       if (!checkRateLimit(getClientId(req), "/metrics", RateLimit::kRead)) {
         jsonError(res, 429, "rate limit exceeded");
         return;
       }
-      handleMetrics(req, res);
+      handleMetrics(req, res, config);
     });
 
   // API v1 — management (F2) with auth + rate limiting
