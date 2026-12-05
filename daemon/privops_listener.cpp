@@ -7,6 +7,7 @@
 #include "sandbox.h"
 
 #include "../lib/privops_nv_pure.h"
+#include "socket_perms_pure.h"   // 1.1.96: isModeTight
 
 #include <atomic>
 #include <chrono>    // 1.1.74: request deadline
@@ -356,6 +357,14 @@ int openListener(const std::string &path, const std::string &group,
   if (::chmod(path.c_str(), (mode_t)mode) != 0) {
     std::cerr << "privops_listener: chmod " << path
               << " failed: " << std::strerror(errno) << std::endl;
+  }
+  // 1.1.96: the same warning listen.unix_mode gets — and this socket is
+  // the stronger one: its peers run privileged verbs (trust-model.md,
+  // Plane 1), so a world-accessible mode hands them to every local user.
+  if (!SocketPermsPure::isModeTight(mode)) {
+    std::cerr << "privops_listener: privops socket mode 0" << std::oct << mode << std::dec
+              << " is looser than 0660 — every local user can send privileged verbs "
+                 "to crated. Tighten privops.mode unless you intend this." << std::endl;
   }
 
   // chown root:<group> if group resolvable.

@@ -186,17 +186,6 @@ The bhyve/VM track is in TODO2.
   them.
 * (LOW) Registry write happens after `jail -c` returns (:663-671);
   until then the new jid/path are unowned (bootstrap Allow).
-* (LOW) privops_socket_mode gets no tightness warning unlike
-  listen.unix_mode.
-* (LOW) handlers at privops_handlers.cpp :171,560,577 return raw
-  strerror/e.what() that may echo host paths. (jsonError escaping
-  fixed in 1.1.35.)
-* (LOW, bug hunt 1.1.70) JidOwnerRegistry::findOwnerByPath
-  (jid_owner_registry.cpp:120-129) answers from stale rows — byJid /
-  byName drop dead entries (dropIfStaleLocked_, :93-118), byPath does
-  not, contrary to daemon/main.cpp:150-156 and trust-model.md:149-151.
-  Practically masked (paths carry a random suffix under the owner's own
-  slice), but the lookup should skip dead matches.
 * (LOW, bug hunt 1.1.70, hardening) the ipfw verbs stay host-wide:
   delete_ipfw_nat / remove_ipfw_rule (privops_handlers.cpp:393-403,
   776-787) fall to authorize()'s default Allow like add_ipfw_rule /
@@ -232,16 +221,11 @@ The bhyve/VM track is in TODO2.
   `listen.http_workers` threads for a long time. Check httplib's
   keep-alive / read-timeout behaviour on a slow header and add a total
   request-head deadline if it holds.
-* (LOW, bug hunt 1.1.71) JidOwnerRegistry::lookupByName
-  (jid_owner_registry.cpp:105-118) takes the first match: a stale first
-  row is dropped and "unknown" returned instead of the live row of the
-  same name (variant of the byPath item above).
-  SpecRegistry::effectivePath (spec_registry.cpp:33-46) is a non-atomic
-  lazy static — the first concurrent start / restart race on the
-  std::string. `require_client_cert` is parsed and never used
-  (config.cpp:63-64, server.cpp:175-178; auth.h:115 promises an mTLS CN
-  check). WsConsole::stop relies on shutdown() waking accept()
-  (ws_console.cpp:422-429; plausible on older FreeBSD).
+* (LOW, plausible, bug hunt 1.1.71) WsConsole::stop relies on
+  shutdown() waking the accept() of the console's listener thread
+  (ws_console.cpp, WsConsole::stop); on a FreeBSD where it does not,
+  crated's stop waits in join(). A poll() with a timeout in acceptLoop
+  would not depend on it.
 
 === 3. Networking runtime ===
 

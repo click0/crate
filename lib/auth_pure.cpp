@@ -118,4 +118,22 @@ bool checkBearerAuthFull(const std::string &authHeader,
   return false;
 }
 
+TlsClientCertCheck checkTlsClientCert(bool requireClientCert,
+                                      const std::string &cert,
+                                      const std::string &key,
+                                      const std::string &ca) {
+  TlsClientCertCheck r;
+  const bool tls = !cert.empty() && !key.empty();
+  if (requireClientCert && (!tls || ca.empty())) {
+    r.error = "tls.require_client_cert: true needs tls.cert, tls.key and tls.ca "
+              "(the CA client certificates are verified against); without them "
+              "no client certificate is asked for";
+    return r;
+  }
+  if (tls && !ca.empty() && !requireClientCert)
+    r.note = "tls.ca is set, so every TCP client must present a certificate signed "
+             "by it (tls.require_client_cert: false does not make it optional)";
+  return r;
+}
+
 }

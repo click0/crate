@@ -6,6 +6,74 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.96] — 2026-12-05
+
+**crated's main API on the unix socket accepts connections again — it
+never did with the cpp-httplib this port builds against — and a
+daemonized crated writes its diagnostics to `log.file` instead of
+`/dev/null`, which is what had hidden that. Plus small privops / daemon
+hardening from TODO §2 (LOW) and two `jls` parsing bugs in the metrics
+exporters.**
+
+#### Fixed
+
+- **Main-API unix socket:** crated bound `listen.unix` with port 0;
+  cpp-httplib's `bind_internal` then asks `getsockname()` for the port,
+  finds neither AF_INET nor AF_INET6, logs "UnsupportedAddressFamily"
+  and returns -1 — after `bind(2)` had created the socket file. So the
+  socket existed (0700, from the umask; the configured owner/group/mode
+  were never applied) and nothing accepted on it; the same check failed
+  `listen(path, 0)` before 1.1.55. A non-zero port (ignored for
+  AF_UNIX) fixes it: on FreeBSD 14.5 the socket now gets its configured
+  mode and `GET /api/v1/host` over it answers 200.
+- **`crate_containers_running` and per-container metrics:** the
+  exporter compared `jls -q … dying` with `"0"`, but FreeBSD 14 prints
+  boolean parameters as `false` / `true` — no jail counted as running,
+  and the per-container RCTL series were never emitted
+  (`MetricsPure::jlsFlagIsFalse`). `crate-snmpd` had the same test
+  (every jail reported as state 3) and hard-coded `/usr/sbin/jls` and
+  `/usr/bin/rctl`; it uses `CRATE_PATH_JLS` / `CRATE_PATH_RCTL` now.
+
+- **crated's own log:** `log.file` (default `/var/log/crated.log`) was
+  parsed and used nowhere, and `daemonize()` pointed stdout/stderr at
+  `/dev/null` — so crated started by rc.d dropped every warning it
+  printed (an over-loose socket mode, a registry that failed to load,
+  the full text of a failed privops verb). They are appended to
+  `log.file` now (0640; `/dev/null` remains the fallback when it cannot
+  be opened). Found while checking the privops socket-mode warning
+  below on FreeBSD 14.5.
+
+- **Owner registry, stale rows:** `JidOwnerRegistry::lookupByPath`
+  answered from rows of jails that were gone (byJid / byName already
+  dropped those), and `lookupByName` gave up at a stale first row —
+  "unknown" instead of the live jail of the same name further on. Both
+  now drop stale matches and look again. An owner's own teardown inside
+  its slice still passes: an unknown path falls back to the caller's
+  prefix in `checkOwnedPath`.
+- **Host paths in privops errors:** a handler's 5xx text is the failed
+  command's argv and stderr, and can name host paths. For a per-user
+  tenant crated now replaces every absolute path outside the caller's
+  slice, home and the system command directories with `<path>`
+  (`PrivOpsWirePure::redactForeignPaths`) and logs the full text itself.
+- **privops socket mode:** `privops_socket_mode` / `privops.mode` are
+  parsed like `listen.unix_mode` (`"660"`, `"0660"`, `"0o660"`, at most
+  07777 — `std::stoul` took trailing junk and any size), and crated warns
+  at start-up when the mode is looser than 0660, as it does for the main
+  socket.
+- **SpecRegistry path cache:** `effectivePath()` cached the path in a
+  plain static string plus a flag, which crated's first concurrent
+  start / restart handlers could race on; it is a function-local static
+  with an initializer now (initialized once, thread-safely).
+- **`tls.require_client_cert`** was parsed and used nowhere, while
+  cpp-httplib requires a client certificate whenever `tls.ca` is set.
+  `require_client_cert: true` without `tls.ca` (read as mTLS, but no
+  client was verified) is now a start-up error, and a `tls.ca` without
+  the flag gets a note that certificates are mandatory. `auth.h` no
+  longer claims an mTLS CN check — the certificate is a transport gate
+  only (`crated.8`, `crated.conf.sample`).
+
+---
+
 ## [1.1.95] — 2026-12-05
 
 **A privops request that announces descriptors and never sends them no

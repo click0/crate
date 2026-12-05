@@ -64,4 +64,21 @@ bool checkBearerAuthFull(const std::string &authHeader,
                          long now,
                          const std::function<std::string(const std::string&)> &sha256Fn);
 
+// 1.1.96: the TLS listener's client-certificate settings. cpp-httplib's
+// SSLServer, given a CA (tls.ca), sets SSL_VERIFY_PEER |
+// SSL_VERIFY_FAIL_IF_NO_PEER_CERT itself: with tls.ca every TCP client
+// must present a certificate signed by it, and without tls.ca none is
+// asked for. tls.require_client_cert was parsed and used nowhere, so
+// `require_client_cert: true` without tls.ca read as mTLS while the
+// listener verified no client at all. A client certificate is a
+// transport gate only — the bearer token still decides the role.
+struct TlsClientCertCheck {
+  std::string error;   // refuse to start
+  std::string note;    // print once at start-up
+};
+TlsClientCertCheck checkTlsClientCert(bool requireClientCert,
+                                      const std::string &cert,
+                                      const std::string &key,
+                                      const std::string &ca);
+
 }

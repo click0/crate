@@ -1,7 +1,8 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 //
 // Authentication middleware for crated REST API.
-// Supports: mTLS client certificates, Bearer API tokens.
+// Supports: Bearer API tokens. 1.1.96: a client certificate (tls.ca) is
+// a transport gate enforced by the TLS listener; it carries no role.
 
 #pragma once
 
@@ -16,7 +17,9 @@ namespace Crated {
 
 // Check if request is authorized for the given role.
 // Returns true if authorized, false otherwise.
-// Checks in order: mTLS CN → Bearer token → Unix socket (always admin).
+// Unix socket peer (always admin), else the Bearer token. 1.1.96: there
+// is no mTLS CN check — a client certificate only gets a TCP client
+// past the TLS handshake (see AuthPure::checkTlsClientCert).
 bool isAuthorized(const httplib::Request &req, const Config &config,
                   const std::string &requiredRole);
 

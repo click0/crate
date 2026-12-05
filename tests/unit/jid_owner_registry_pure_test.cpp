@@ -5,6 +5,7 @@
 
 #include <atf-c++.hpp>
 #include <cstdio>
+#include <set>
 
 using JidOwnerRegistryPure::Entry;
 using JidOwnerRegistryPure::EntryMap;
@@ -343,6 +344,40 @@ ATF_TEST_CASE_BODY(grace_lets_owner_clean_up_just_destroyed_jail) {
   std::remove(p2);
 }
 
+// 1.1.96: byName / byPath skip rows of jails that are gone instead of
+// answering from them (byPath) or giving up at the first (byName).
+ATF_TEST_CASE_WITHOUT_HEAD(lookups_skip_stale_rows);
+ATF_TEST_CASE_BODY(lookups_skip_stale_rows) {
+  const char *path = "jid_owners_stale.tsv";
+  std::remove(path);
+  JidOwnerRegistry reg(path);
+  // jid 3: a dead jail of uid 1000; jid 9: a live jail of uid 1001 with
+  // the same name (jids are reused, names are not unique in the map).
+  reg.recordCreate(3, 1000, "web", "/var/run/crate/1000/jail-web-aaaaaaaa");
+  reg.recordCreate(9, 1001, "web", "/var/run/crate/1001/jail-web-bbbbbbbb");
+  std::set<unsigned> live = {9};
+  reg.setLiveProbe([&live](unsigned jid, const JidOwnerRegistryPure::Entry &) {
+    return live.count(jid) > 0;
+  });
+  auto n = reg.lookupByName("web");          // first row (jid 3) is stale
+  ATF_REQUIRE(n.known);
+  ATF_REQUIRE_EQ(n.uid, 1001u);              // the live row, not "unknown"
+
+  // byPath: a dead jail's path no longer has an owner.
+  auto p1 = reg.lookupByPath("/var/run/crate/1000/jail-web-aaaaaaaa/dev");
+  ATF_REQUIRE(!p1.known);
+  auto p2 = reg.lookupByPath("/var/run/crate/1001/jail-web-bbbbbbbb/dev");
+  ATF_REQUIRE(p2.known);
+  ATF_REQUIRE_EQ(p2.uid, 1001u);
+
+  // A stale nested jail falls back to its live parent.
+  reg.recordCreate(11, 1002, "inner", "/var/run/crate/1001/jail-web-bbbbbbbb/inner");
+  auto p3 = reg.lookupByPath("/var/run/crate/1001/jail-web-bbbbbbbb/inner/dev");
+  ATF_REQUIRE(p3.known);
+  ATF_REQUIRE_EQ(p3.uid, 1001u);
+  std::remove(path);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, serialize_empty_is_empty_string);
   ATF_ADD_TEST_CASE(tcs, serialize_sorts_by_jid_and_terminates);
@@ -367,4 +402,5 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, reconcile_drops_dead_and_renamed_keeps_live);
   ATF_ADD_TEST_CASE(tcs, reconcile_without_probe_is_noop);
   ATF_ADD_TEST_CASE(tcs, grace_lets_owner_clean_up_just_destroyed_jail);
+  ATF_ADD_TEST_CASE(tcs, lookups_skip_stale_rows);
 }

@@ -18,6 +18,10 @@ std::map<std::string, std::string> parseRctlUsage(const std::string &rctlOutput)
   return result;
 }
 
+bool jlsFlagIsFalse(const std::string &value) {
+  return value == "0" || value == "false" || value == "no";
+}
+
 bool cacheFresh(long now, long collectedAt, unsigned ttlSeconds) {
   if (ttlSeconds == 0 || collectedAt < 0) return false;
   if (now < collectedAt) return false;            // clock went backwards: recollect
