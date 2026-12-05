@@ -218,10 +218,17 @@ std::string parseNvlistHeader(const unsigned char *buf, size_t len, NvlistHeader
 // to nvlist_recv, otherwise the refusal reason (used in the 413 body).
 std::string checkNvlistHeaderLimits(const NvlistHeader &h);
 
-// 1.1.74: bytes of a request on the stream — header + data (libnv sends
-// the descriptors after these). The listener waits, with a deadline,
-// until this much is queued before handing the socket to nvlist_recv,
-// which itself waits without one.
+// 1.1.74: bytes of a request on the stream — header + data. The
+// listener waits, with a deadline, until this much is queued before
+// handing the socket to nvlist_recv, which itself waits without one.
+// 1.1.95: plus the descriptor part. libnv (msgio.c fd_send) sends the
+// descriptors after the data as SCM_RIGHTS messages of up to
+// PKG_MAX_SIZE descriptors each (dozens), every one carrying ONE dummy
+// data byte; FIONREAD counts that byte. Without it, a request whose
+// header announced descriptors and that never sent them passed the wait
+// and then hung in nvlist_recv -> fd_recv, whose select() has no
+// timeout. kMaxNvlistRequestDescriptors (3) fits one package, so a
+// request with descriptors adds exactly one byte.
 uint64_t requestStreamBytes(const NvlistHeader &h);
 
 // --- Verb routing ---

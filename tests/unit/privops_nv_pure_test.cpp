@@ -497,8 +497,14 @@ ATF_TEST_CASE_BODY(request_stream_bytes) {
   PrivOpsNvPure::NvlistHeader h;
   h.size = 0;
   ATF_REQUIRE_EQ(PrivOpsNvPure::requestStreamBytes(h), (uint64_t)PrivOpsNvPure::kNvlistHeaderSize);
-  h.size = 300; h.descriptors = 3;
+  h.size = 300; h.descriptors = 0;
   ATF_REQUIRE_EQ(PrivOpsNvPure::requestStreamBytes(h), (uint64_t)PrivOpsNvPure::kNvlistHeaderSize + 300);
+  // 1.1.95: announced descriptors arrive as one SCM_RIGHTS message with
+  // one carrier byte — the listener must wait for it too.
+  h.descriptors = 1;
+  ATF_REQUIRE_EQ(PrivOpsNvPure::requestStreamBytes(h), (uint64_t)PrivOpsNvPure::kNvlistHeaderSize + 301);
+  h.descriptors = 3;
+  ATF_REQUIRE_EQ(PrivOpsNvPure::requestStreamBytes(h), (uint64_t)PrivOpsNvPure::kNvlistHeaderSize + 301);
 }
 
 ATF_INIT_TEST_CASES(tcs) {

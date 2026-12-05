@@ -443,7 +443,12 @@ std::string parseNvlistHeader(const unsigned char *buf, size_t len, NvlistHeader
 }
 
 uint64_t requestStreamBytes(const NvlistHeader &h) {
-  return (uint64_t)kNvlistHeaderSize + h.size;
+  // One SCM_RIGHTS package (one carrier byte) holds every descriptor a
+  // request may announce; see the header. More than that is refused by
+  // checkNvlistHeaderLimits before this is used.
+  static_assert(kMaxNvlistRequestDescriptors <= 32,
+                "more than one libnv fd package: count the carrier bytes per package");
+  return (uint64_t)kNvlistHeaderSize + h.size + (h.descriptors > 0 ? 1u : 0u);
 }
 
 std::string checkNvlistHeaderLimits(const NvlistHeader &h) {
