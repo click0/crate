@@ -33,6 +33,13 @@ listener stops without relying on `shutdown()` waking `accept()`.**
   blocked `accept()`; a connection reset between `poll()` and `accept()`
   no longer blocks it either. Client sockets stay blocking (`accept4()`
   without `SOCK_NONBLOCK`).
+- **privops and control-socket accept loops:** `ECONNABORTED` — what
+  FreeBSD's `accept(2)` returns when a client resets a connection still
+  in the queue — fell through to `break` and ended the loop for good:
+  every privops verb (or that control socket) then failed until crated
+  was restarted. It is retried now, and the wake-up of `stop()`'s
+  `shutdown(2)` no longer logs "accept failed" on every stop (noise that
+  became visible once 1.1.96 sent crated's stderr to `log.file`).
 
 ---
 

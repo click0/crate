@@ -302,7 +302,15 @@ void acceptLoop(Runtime *rt) {
     // listener itself got SOCK_CLOEXEC in 1.1.26).
     int connFd = ::accept4(rt->listenFd, nullptr, nullptr, SOCK_CLOEXEC);
     if (connFd < 0) {
-      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+      // 1.1.97: stop() sets the flag before shutdown(2), whose wake-up
+      // shows here as ECONNABORTED — not an error worth a log line.
+      if (rt->stopFlag.load()) break;
+      // 1.1.97: ECONNABORTED is also what FreeBSD returns when a client
+      // resets a connection still in the queue. It used to fall through
+      // to `break`, ending the accept loop: every privops verb then
+      // failed until crated was restarted.
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ||
+          errno == ECONNABORTED)
         continue;
       std::cerr << "privops_listener: accept failed: "
                 << std::strerror(errno) << std::endl;
