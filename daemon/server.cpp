@@ -116,7 +116,15 @@ void Server::start() {
     // umask is process-wide, but this runs once at startup before any
     // worker thread exists that creates files.
     mode_t oldMask = ::umask(0077);
-    bool bound = impl_->udsSrv->bind_to_port(config_.unixSocket, 0);
+    // 1.1.96: a NON-ZERO port. cpp-httplib ignores the port for AF_UNIX,
+    // but with port 0 its bind_internal asks getsockname() for the port
+    // it was given, finds neither AF_INET nor AF_INET6, logs
+    // "UnsupportedAddressFamily" and returns -1 — after the bind(2) had
+    // already created the socket file. So the main-API unix socket
+    // existed (0700, from the umask) and nothing ever accepted on it
+    // (`listen(path, 0)` before 1.1.55 had the same check). It went
+    // unnoticed because a daemonized crated sent its stderr to /dev/null.
+    bool bound = impl_->udsSrv->bind_to_port(config_.unixSocket, 80);
     ::umask(oldMask);
     if (!bound) {
       std::cerr << "crated: cannot bind unix socket " << config_.unixSocket

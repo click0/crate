@@ -13,6 +13,13 @@ namespace MetricsPure {
 // Parse rctl -u output ("resource=value\n" lines) into a key→value map.
 std::map<std::string, std::string> parseRctlUsage(const std::string &rctlOutput);
 
+// 1.1.96: a boolean jail parameter as `jls -q` prints it. FreeBSD 14
+// prints `dying` as "false" / "true"; the collector compared it with "0",
+// so no jail ever counted as running — crate_containers_running stayed 0
+// and the per-container RCTL series were never emitted. Accepts both
+// spellings (and "no" / "yes").
+bool jlsFlagIsFalse(const std::string &value);
+
 // 1.1.91: GET /metrics used to run 2 x jls plus one rctl per jail on
 // every request, with no token, at up to the read rate limit per
 // client IP. crated now serves a cached copy for `metrics.cache_seconds`

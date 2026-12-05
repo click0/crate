@@ -97,6 +97,17 @@ ATF_TEST_CASE_BODY(parseRctl_duplicate_key_last_wins)
 	ATF_REQUIRE_EQ(m["k"], "3");
 }
 
+// 1.1.96: jls prints boolean parameters as "false"/"true" on 14.x.
+ATF_TEST_CASE_WITHOUT_HEAD(jls_flag_false);
+ATF_TEST_CASE_BODY(jls_flag_false) {
+	ATF_REQUIRE(MetricsPure::jlsFlagIsFalse("false"));
+	ATF_REQUIRE(MetricsPure::jlsFlagIsFalse("0"));
+	ATF_REQUIRE(MetricsPure::jlsFlagIsFalse("no"));
+	ATF_REQUIRE(!MetricsPure::jlsFlagIsFalse("true"));
+	ATF_REQUIRE(!MetricsPure::jlsFlagIsFalse("1"));
+	ATF_REQUIRE(!MetricsPure::jlsFlagIsFalse(""));
+}
+
 // 1.1.91: /metrics cache window.
 ATF_TEST_CASE_WITHOUT_HEAD(cache_fresh_window);
 ATF_TEST_CASE_BODY(cache_fresh_window) {
@@ -134,5 +145,6 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, parseRctl_empty_key);
 	ATF_ADD_TEST_CASE(tcs, parseRctl_duplicate_key_last_wins);
 	ATF_ADD_TEST_CASE(tcs, cache_fresh_window);
+	ATF_ADD_TEST_CASE(tcs, jls_flag_false);
 	ATF_ADD_TEST_CASE(tcs, access_decision);
 }

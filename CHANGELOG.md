@@ -8,9 +8,40 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.1.96] — 2026-12-05
 
-**Five small privops / daemon hardening fixes (TODO §2, LOW).**
+**crated's main API on the unix socket accepts connections again — it
+never did with the cpp-httplib this port builds against — and a
+daemonized crated writes its diagnostics to `log.file` instead of
+`/dev/null`, which is what had hidden that. Plus small privops / daemon
+hardening from TODO §2 (LOW) and two `jls` parsing bugs in the metrics
+exporters.**
 
 #### Fixed
+
+- **Main-API unix socket:** crated bound `listen.unix` with port 0;
+  cpp-httplib's `bind_internal` then asks `getsockname()` for the port,
+  finds neither AF_INET nor AF_INET6, logs "UnsupportedAddressFamily"
+  and returns -1 — after `bind(2)` had created the socket file. So the
+  socket existed (0700, from the umask; the configured owner/group/mode
+  were never applied) and nothing accepted on it; the same check failed
+  `listen(path, 0)` before 1.1.55. A non-zero port (ignored for
+  AF_UNIX) fixes it: on FreeBSD 14.5 the socket now gets its configured
+  mode and `GET /api/v1/host` over it answers 200.
+- **`crate_containers_running` and per-container metrics:** the
+  exporter compared `jls -q … dying` with `"0"`, but FreeBSD 14 prints
+  boolean parameters as `false` / `true` — no jail counted as running,
+  and the per-container RCTL series were never emitted
+  (`MetricsPure::jlsFlagIsFalse`). `crate-snmpd` had the same test
+  (every jail reported as state 3) and hard-coded `/usr/sbin/jls` and
+  `/usr/bin/rctl`; it uses `CRATE_PATH_JLS` / `CRATE_PATH_RCTL` now.
+
+- **crated's own log:** `log.file` (default `/var/log/crated.log`) was
+  parsed and used nowhere, and `daemonize()` pointed stdout/stderr at
+  `/dev/null` — so crated started by rc.d dropped every warning it
+  printed (an over-loose socket mode, a registry that failed to load,
+  the full text of a failed privops verb). They are appended to
+  `log.file` now (0640; `/dev/null` remains the fallback when it cannot
+  be opened). Found while checking the privops socket-mode warning
+  below on FreeBSD 14.5.
 
 - **Owner registry, stale rows:** `JidOwnerRegistry::lookupByPath`
   answered from rows of jails that were gone (byJid / byName already

@@ -4,6 +4,7 @@
 #include "mib.h"
 
 #include "gui_registry.h"
+#include "pathnames.h"   // 1.1.96: CRATE_PATH_JLS / CRATE_PATH_RCTL
 #include "util.h"
 
 #include <sstream>
@@ -24,14 +25,16 @@ void Collector::collect() {
   // 1. Get running jails from jls
   try {
     auto output = Util::execCommandGetOutput(
-      {"/usr/sbin/jls", "-q", "jid", "name", "dying"}, "jls");
+      {CRATE_PATH_JLS, "-q", "jid", "name", "dying"}, "jls");
     std::istringstream is(output);
     std::string jid, name, dying;
     while (is >> jid >> name >> dying) {
       ContainerMetrics m;
       m.name = name;
       m.jid = std::stoi(jid);
-      m.state = (dying == "0") ? 1 : 3;
+      // 1.1.96: jls prints boolean parameters as "false"/"true" on 14.x;
+      // with the "0" test every jail was reported as state 3.
+      m.state = (dying == "0" || dying == "false") ? 1 : 3;
       containers_.push_back(m);
     }
   } catch (...) {}
@@ -40,7 +43,7 @@ void Collector::collect() {
   for (auto &c : containers_) {
     try {
       auto rctlOut = Util::execCommandGetOutput(
-        {"/usr/bin/rctl", "-u", "jail:" + c.name}, "rctl");
+        {CRATE_PATH_RCTL, "-u", "jail:" + c.name}, "rctl");
       std::istringstream is(rctlOut);
       std::string line;
       while (std::getline(is, line)) {

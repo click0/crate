@@ -42,22 +42,36 @@ static void signalHandler(int sig) {
   g_running = 0;
 }
 
-static void daemonize() {
+// 1.1.96: stdout/stderr go to `log.file` (default /var/log/crated.log),
+// appended. They went to /dev/null, and log.file was parsed and used
+// nowhere: a daemonized crated — the rc.d way — dropped every warning
+// it printed (an over-loose socket mode, a registry that failed to
+// load, the full text of a privops failure) where nobody could see it.
+// /dev/null stays the fallback when the file cannot be opened.
+static void daemonize(const std::string &logFile) {
   pid_t pid = ::fork();
   if (pid < 0)
     ERR2("crated", "fork failed: " << strerror(errno))
   if (pid > 0)
     ::_exit(0); // parent exits
   ::setsid();
-  // Redirect stdin/stdout/stderr to /dev/null
-  int devnull = ::open("/dev/null", O_RDWR);
-  if (devnull >= 0) {
-    ::dup2(devnull, STDIN_FILENO);
-    ::dup2(devnull, STDOUT_FILENO);
-    ::dup2(devnull, STDERR_FILENO);
-    if (devnull > 2)
-      ::close(devnull);
+  int devnull = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+  int out = -1;
+  if (!logFile.empty())
+    out = ::open(logFile.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0640);
+  if (out < 0) {
+    if (!logFile.empty())
+      std::cerr << "crated: cannot open log.file " << logFile << ": " << strerror(errno)
+                << " — diagnostics go to /dev/null" << std::endl;
+    out = devnull;
   }
+  if (devnull >= 0) ::dup2(devnull, STDIN_FILENO);
+  if (out >= 0) {
+    ::dup2(out, STDOUT_FILENO);
+    ::dup2(out, STDERR_FILENO);
+  }
+  if (out > 2 && out != devnull) ::close(out);
+  if (devnull > 2) ::close(devnull);
 }
 
 static void writePidFile(const std::string &path) {
@@ -115,7 +129,7 @@ int main(int argc, char **argv) {
 
     // Daemonize unless -f
     if (!foreground)
-      daemonize();
+      daemonize(config.logFile);
 
     // Write PID file
     writePidFile("/var/run/crate/crated.pid");

@@ -39,7 +39,7 @@ std::string collectPrometheusMetrics() {
     std::string jid, name, dying;
     while (is >> jid >> name >> dying) {
       total++;
-      if (dying == "0") {
+      if (MetricsPure::jlsFlagIsFalse(dying)) {   // 1.1.96: "false" on 14.x
         running++;
         jails.push_back({jid, name});
       }
