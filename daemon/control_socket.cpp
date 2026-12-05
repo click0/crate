@@ -757,7 +757,11 @@ void acceptLoop(SocketRuntime *rt) {
     // reaches the `crate run` children this plane forks.
     int connFd = ::accept4(rt->listenFd, nullptr, nullptr, SOCK_CLOEXEC);
     if (connFd < 0) {
-      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+      if (rt->stopFlag.load()) break;   // 1.1.97: stop()'s shutdown wake-up
+      // 1.1.97: ECONNABORTED — a client reset a queued connection — used
+      // to end this socket's accept loop for good.
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ||
+          errno == ECONNABORTED)
         continue;
       // Real error — break out so we don't spin.
       std::cerr << "control_sockets[" << rt->spec.path

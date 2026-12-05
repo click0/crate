@@ -8,6 +8,7 @@
 // be unit-tested cheaply on Linux.
 //
 
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -75,5 +76,23 @@ std::string extractStringField(const std::string &body, const std::string &field
 std::string filterContainersByPool(const std::string &jlsJson,
                                    const std::vector<std::string> &allowedPools,
                                    char poolSeparator);
+
+// 1.1.97: the streaming routes (log follow, stats SSE) share one cap of
+// kMaxStreamingClients for the daemon. Before, any one client could hold
+// all of it — one viewer token, 8 follows, and every other viewer got 503
+// for as long as it liked. A key (the bearer token, "unix", or the peer
+// address) now holds at most `perKey` of the `total`. Not thread-safe:
+// the caller holds a mutex.
+class StreamSlots {
+public:
+  enum class Result { Ok, TotalFull, KeyFull };
+  Result tryAcquire(const std::string &key, unsigned perKey, unsigned total);
+  void release(const std::string &key);
+  unsigned total() const { return total_; }
+  unsigned count(const std::string &key) const;
+private:
+  std::map<std::string, unsigned> byKey_;
+  unsigned total_ = 0;
+};
 
 } // namespace RoutesPure

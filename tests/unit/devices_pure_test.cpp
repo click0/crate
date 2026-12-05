@@ -6,6 +6,7 @@
 #include <atf-c++.hpp>
 
 #include <algorithm>
+#include <set>
 #include <string>
 
 using namespace DevicesPure;
@@ -168,7 +169,28 @@ ATF_TEST_CASE_BODY(allowed_unhide_globs) {
   }
 }
 
+// 1.1.97: the root path takes the first EMPTY set from its pid's number.
+ATF_TEST_CASE_WITHOUT_HEAD(pick_empty_ruleset);
+ATF_TEST_CASE_BODY(pick_empty_ruleset) {
+  std::set<unsigned> busy = {10005, 10006};
+  auto empty = [&busy](unsigned n) { return busy.count(n) == 0; };
+  ATF_REQUIRE_EQ(DevicesPure::pickEmptyRuleset(10004, 32, empty), 10004u);
+  ATF_REQUIRE_EQ(DevicesPure::pickEmptyRuleset(10005, 32, empty), 10007u);
+  // wraps 59999 -> 10000
+  busy = {59999};
+  ATF_REQUIRE_EQ(DevicesPure::pickEmptyRuleset(59999, 32, empty), 10000u);
+  // nothing empty within the attempts -> 0 (crate run then fails)
+  auto none = [](unsigned) { return false; };
+  ATF_REQUIRE_EQ(DevicesPure::pickEmptyRuleset(10000, 32, none), 0u);
+  // the probe is asked at most `attempts` times
+  unsigned asked = 0;
+  auto counting = [&asked](unsigned) { asked++; return false; };
+  DevicesPure::pickEmptyRuleset(10000, 32, counting);
+  ATF_REQUIRE_EQ(asked, 32u);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, pick_empty_ruleset);
   ATF_ADD_TEST_CASE(tcs, allowed_unhide_globs);
   ATF_ADD_TEST_CASE(tcs, classes_set_describe_merge);
   ATF_ADD_TEST_CASE(tcs, patterns_per_class);

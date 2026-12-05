@@ -365,8 +365,30 @@ void handleClient(int fd, Config config, PendingSlot &slot) {
 }
 
 void acceptLoop(Config config, int listenFd) {
+  // 1.1.97: non-blocking listener — a connection that is reset between
+  // poll() and accept() must not leave accept() blocked. accept4()
+  // without SOCK_NONBLOCK still hands out a BLOCKING client socket.
+  {
+    int fl = ::fcntl(listenFd, F_GETFL);
+    if (fl >= 0) ::fcntl(listenFd, F_SETFL, fl | O_NONBLOCK);
+  }
   // Reaping disconnected clients is per-thread; just detach.
   while (WsConsole::g_running.load()) {
+    // 1.1.97: wait in poll() with a timeout rather than in accept(), so
+    // stop() is seen within a second even where shutdown(2) on a
+    // listening socket does not wake a blocked accept().
+    {
+      struct pollfd pfd{};
+      pfd.fd = listenFd;
+      pfd.events = POLLIN;
+      int pr = ::poll(&pfd, 1, 1000);
+      if (pr == 0) continue;
+      if (pr < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (pfd.revents & (POLLERR | POLLNVAL)) break;
+    }
     // Use sockaddr_storage so the same loop accepts either v4 or v6.
     sockaddr_storage addr{};
     socklen_t len = sizeof(addr);
@@ -374,7 +396,9 @@ void acceptLoop(Config config, int listenFd) {
     // other clients' console sockets.
     int cfd = ::accept4(listenFd, (sockaddr*)&addr, &len, SOCK_CLOEXEC);
     if (cfd < 0) {
-      if (errno == EINTR) continue;
+      if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK ||
+          errno == ECONNABORTED)
+        continue;   // 1.1.97: nothing (left) to accept
       break;
     }
     // 1.1.37: cap concurrent sessions, and give the HANDSHAKE a read

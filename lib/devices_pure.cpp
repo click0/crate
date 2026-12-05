@@ -117,6 +117,16 @@ unsigned nextRulesetNumber(unsigned ruleset) {
   return ruleset + 1;
 }
 
+unsigned pickEmptyRuleset(unsigned start, unsigned attempts,
+                          const std::function<bool(unsigned)> &isEmpty) {
+  unsigned rs = start;
+  for (unsigned i = 0; i < attempts; i++) {
+    if (isEmpty(rs)) return rs;
+    rs = nextRulesetNumber(rs);
+  }
+  return 0;
+}
+
 const std::vector<std::string> &allowedUnhideGlobs() {
   // Built once from the same two sources buildRules() draws from, so the
   // allow-list can never drift from what crate(1) actually sends: the
