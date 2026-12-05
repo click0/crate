@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "control_socket_pure.h"
+#include "run_pure.h"   // 1.1.94: containerNameOfJail
 
 #include <atf-c++.hpp>
 
@@ -683,6 +684,30 @@ ATF_TEST_CASE_BODY(http_response_status_codes) {
 // Test entrypoint
 // ----------------------------------------------------------------------
 
+// 1.1.94: restart picks the .crate by a container name that may come
+// from the jail directory; it must be in the socket's pools too.
+ATF_TEST_CASE_WITHOUT_HEAD(restart_target_pool_gated);
+ATF_TEST_CASE_BODY(restart_target_pool_gated) {
+  const std::vector<std::string> alice = {"alice"};
+  // The TODO scenario: kernel name in alice's pool, directory in bob's.
+  auto cn = RunPure::containerNameOfJail("alice-x",
+                                         "/var/run/crate/1001/jail-bob-db-deadbeef");
+  ATF_REQUIRE_EQ(cn, std::string("bob-db"));
+  ATF_REQUIRE(!ControlSocketPure::restartTargetVisible("alice-x", cn, alice, '-'));
+
+  // A normal rootless jail: "alice-web_pid4242" -> "alice-web".
+  cn = RunPure::containerNameOfJail("alice-web_pid4242",
+                                    "/var/run/crate/1001/jail-alice-web-0123abcd");
+  ATF_REQUIRE_EQ(cn, std::string("alice-web"));
+  ATF_REQUIRE(ControlSocketPure::restartTargetVisible("alice-web_pid4242", cn, alice, '-'));
+
+  // A root-path jail is called by its jid; only a "*" socket reaches it,
+  // and then any container name is fine.
+  cn = RunPure::containerNameOfJail("12", "/var/run/crate/0/jail-bob-db-0123abcd");
+  ATF_REQUIRE(!ControlSocketPure::restartTargetVisible("12", cn, alice, '-'));
+  ATF_REQUIRE(ControlSocketPure::restartTargetVisible("12", cn, {"*"}, '-'));
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, spec_typical_accepted);
   ATF_ADD_TEST_CASE(tcs, spec_path_must_be_under_control_dir);
@@ -703,6 +728,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, authz_viewer_cant_patch);
   ATF_ADD_TEST_CASE(tcs, authz_unknown_action_denied);
   ATF_ADD_TEST_CASE(tcs, authz_alt_separator);
+  ATF_ADD_TEST_CASE(tcs, restart_target_pool_gated);
   ATF_ADD_TEST_CASE(tcs, patch_typical);
   ATF_ADD_TEST_CASE(tcs, patch_all_keys);
   ATF_ADD_TEST_CASE(tcs, patch_unknown_key_rejected);

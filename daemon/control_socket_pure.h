@@ -233,6 +233,18 @@ bool actionIsMutating(Action a);
 bool poolVisibleOnSocket(const std::string &pool,
                          const std::vector<std::string> &socketPools);
 
+// 1.1.94: restart gates the pool by the jail's KERNEL name (authorize),
+// but picks the .crate to run by the CONTAINER name, which
+// RunPure::containerNameOfJail may take from the jail directory
+// ("<root>/jail-<name>-<8 hex>"). A privops tenant could create
+// `name=alice-x path=/var/run/crate/<uid>/jail-bob-db-deadbeef`; alice's
+// pool socket then restarted `alice-x`, and bob's .crate ran as root.
+// Both names must be in the socket's pools.
+bool restartTargetVisible(const std::string &kernelName,
+                          const std::string &containerName,
+                          const std::vector<std::string> &socketPools,
+                          char poolSeparator);
+
 // --- Minimal HTTP/1.1 wire parsing (0.7.11) ---
 //
 // 0.7.11 ditches cpp-httplib for control sockets and runs a

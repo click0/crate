@@ -6,6 +6,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.94] — 2026-12-05
+
+**Restart checks the pool of the container it actually runs (TODO §2).
+`POST …/restart` on a control socket and on the HTTP API gated the pool
+by the jail's *kernel* name, but chose the `.crate` to run by the
+*container* name, which `RunPure::containerNameOfJail` takes from the
+jail directory when the kernel name does not carry it. A privops tenant
+could create a jail `name=alice-x path=/var/run/crate/<uid>/jail-bob-db-deadbeef`;
+alice's pool socket then restarted `alice-x`, and bob's `.crate` ran as
+root, recorded for alice. Both names must now be in the caller's pools.**
+
+#### Fixed
+
+- `daemon/control_socket.cpp` `handleRestart` refuses (403) a container
+  name outside the socket's pools (`ControlSocketPure::restartTargetVisible`,
+  unit-tested with the scenario above through the real
+  `containerNameOfJail`).
+- `daemon/routes.cpp` restart checks the token against the container
+  name as well (`isAuthorizedForContainer`).
+- `docs/trust-model{,.uk}.md`.
+
+---
+
 ## [1.1.93] — 2026-12-05
 
 **A tenant can no longer exhaust the private devfs rulesets, and `crate

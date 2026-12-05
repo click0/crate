@@ -734,6 +734,13 @@ static void handleContainerRestart(const httplib::Request &req, httplib::Respons
   }
   const std::string containerName = jail ? RunPure::containerNameOfJail(jail->name, jail->path)
                                          : RunPure::containerNameOf(name);
+  // 1.1.94: the container name may come from the jail DIRECTORY, which a
+  // privops tenant chooses — the token must cover that pool too, or a jail
+  // named into its pool restarts another pool's .crate as root.
+  if (containerName != name && !isAuthorizedForContainer(req, config, "admin", containerName)) {
+    jsonError(res, 403, "unauthorized");
+    return;
+  }
   auto runArgs = runArgsForContainer(containerName);
   if (runArgs.empty()) {
     jsonError(res, 404, "no saved .crate file or warm-base run for '" + containerName + "'; "

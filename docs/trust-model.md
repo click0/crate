@@ -295,7 +295,12 @@ layers of defense:
    visible on the socket's `pools` list — `poolVisibleOnSocket`
    (`authorize()`, defined `daemon/control_socket_pure.cpp`). Mutating actions (`PATCH resources`,
    `POST start`/`stop`/`restart`) additionally require the `admin` role
-   (`authorize()` → `DenyRoleMismatch`, 0.8.13).
+   (`authorize()` → `DenyRoleMismatch`, 0.8.13). `restart` runs the
+   `.crate` of the *container* name, which for a jail whose kernel name
+   does not carry it is taken from the jail directory a privops tenant
+   chooses; since 1.1.94 that name's pool must be visible too
+   (`restartTargetVisible()`; the HTTP route checks the token against it
+   the same way).
 
 Result: alice's socket (`pools: ["alice"]`) cannot observe, patch, or
 start/stop a jail in bob's pool. This is the mechanism a multi-tenant
