@@ -130,6 +130,12 @@ differs by transport:
   fair game), and `add_devfs_unhide_rule`, which writes into whatever set
   the mount uses, is refused to per-user callers altogether
   (`DenyDevfsSharedRuleset`; crate(1) has not sent it since 1.1.62).
+  1.1.93 stops a tenant from hoarding those numbers: a claim is undone
+  when the handler fails, a mount holds one claim (re-pointing it
+  releases and deletes its earlier set), a per-user uid holds at most 256
+  live claims, and root no longer overwrites another uid's live claim
+  (`DevfsClaimsPure`). `crate run` refuses to start a jail whose private
+  set could not be applied instead of running it on an unfiltered /dev.
   1.1.15 closes the last
   narrow item: `create_jail`'s brand-new `path` argument is matched
   against the caller's per-user `pathPrefix` (composed from

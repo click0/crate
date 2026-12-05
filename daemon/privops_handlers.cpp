@@ -17,6 +17,7 @@
 #include "../lib/config.h"              // 1.1.82: network_pool for create_bridge
 #include "../lib/ip_alloc_pure.h"
 #include "../lib/privops_authz_pure.h"
+#include "../lib/devfs_claims_pure.h"   // 1.1.93
 #include "../lib/jid_owner_registry.h"
 #include "../lib/iface_owner_registry.h"   // 1.1.43
 #include "../lib/run_pure.h"           // 1.1.42: jailXnameHasPid
@@ -1165,12 +1166,14 @@ PerUserEnvPure::Config g_perUserAuthzCfg;
 // judges such a set by its contents (sets from before a daemon restart,
 // a root run without the socket, an operator's jail.conf). In memory
 // only; devfs rulesets themselves vanish on reboot.
-struct DevfsRulesetClaim {
-  uint32_t    uid = 0;
-  std::string mountPath;
-};
-std::mutex                              g_devfsClaimsMu;
-std::map<unsigned, DevfsRulesetClaim>   g_devfsClaims;
+// 1.1.93: the table's rules live in DevfsClaimsPure (see its header);
+// this file supplies the mutex, the live-mount probe and the delset.
+std::mutex                g_devfsClaimsMu;
+DevfsClaimsPure::Table    g_devfsClaims;
+// Live private rulesets one gated (per-user) uid may hold: one per jail
+// it runs, so this is also a cap on how many numbers a tenant can keep
+// from the others.
+constexpr unsigned kMaxDevfsClaimsPerUid = 256;
 
 // The claim holds while its devfs is still mounted where it was.
 bool devfsMountLive(const std::string &path) {
@@ -1212,17 +1215,36 @@ PrivOpsAuthzPure::Owner devfsRulesetOwner(unsigned ruleset) {
 }
 
 // Taken right after the gate allowed the call, under one lock, so two
-// tenants racing for the same free number cannot both get it. `force`:
-// a caller the gate does not judge (root) — recorded, never refused.
-bool claimDevfsRuleset(unsigned ruleset, uint32_t uid, const std::string &mountPath,
-                       bool force = false) {
+// tenants racing for the same free number cannot both get it.
+// 1.1.93: `unlimited` (a caller the gate does not judge — root) only
+// lifts the per-uid cap; another uid's live jail's set is refused to
+// root too (it used to be overwritten and delset).
+DevfsClaimsPure::Reserve reserveDevfsRuleset(unsigned ruleset, uint32_t uid,
+                                             const std::string &mountPath,
+                                             bool unlimited,
+                                             DevfsClaimsPure::Undo &undo) {
   std::lock_guard<std::mutex> g(g_devfsClaimsMu);
-  auto it = g_devfsClaims.find(ruleset);
-  if (!force && it != g_devfsClaims.end() && it->second.uid != uid &&
-      devfsMountLive(it->second.mountPath))
-    return false;
-  g_devfsClaims[ruleset] = DevfsRulesetClaim{uid, mountPath};
-  return true;
+  return DevfsClaimsPure::reserve(g_devfsClaims, ruleset, uid, mountPath, unlimited,
+                                  kMaxDevfsClaimsPerUid, devfsMountLive, undo);
+}
+
+// 1.1.93: after the handler. Failure: undo the reservation (a 400 no
+// longer leaves a claim behind). Success: the mount now uses `ruleset`,
+// so its earlier sets are released and deleted — under the lock, so
+// nobody can re-claim a number between its release and its delset.
+void settleDevfsRuleset(unsigned ruleset, uint32_t uid, const std::string &mountPath,
+                        const DevfsClaimsPure::Undo &undo, bool ok) {
+  std::lock_guard<std::mutex> g(g_devfsClaimsMu);
+  if (!ok) {
+    DevfsClaimsPure::rollback(g_devfsClaims, ruleset, uid, mountPath, undo);
+    return;
+  }
+  for (unsigned old : DevfsClaimsPure::commit(g_devfsClaims, ruleset, mountPath)) {
+    try {
+      Util::execCommand({CRATE_PATH_DEVFS, "rule", "-s", std::to_string(old), "delset"},
+                        "privops devfs: delete a ruleset its mount no longer uses");
+    } catch (...) {}
+  }
 }
 
 // Update the jid->owner registry after a successful create_jail /
@@ -1680,6 +1702,8 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
   // 1.1.70: apply_devfs_rules names the ruleset it deletes and refills.
   unsigned devfsRuleset = 0;
   std::string devfsMount;
+  bool devfsReserved = false;          // 1.1.93: settle after the handler
+  DevfsClaimsPure::Undo devfsUndo;
   if (v == Verb::ApplyDevfsRules) {
     auto rs = m.find("ruleset");
     auto mp = m.find("mount_path");
@@ -1791,17 +1815,37 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
     lookup.byDevfsRuleset = devfsRulesetOwner;   // 1.1.70
     PrivOpsAuthzPure::Decision dec =
         PrivOpsAuthzPure::authorize(v, req, env, lookup);
-    if (dec == PrivOpsAuthzPure::Decision::Allow && v == Verb::ApplyDevfsRules &&
-        !claimDevfsRuleset(devfsRuleset, operatorUid, devfsMount))
-      dec = PrivOpsAuthzPure::Decision::DenyForeignDevfsRuleset;   // lost a race
+    if (dec == PrivOpsAuthzPure::Decision::Allow && v == Verb::ApplyDevfsRules) {
+      auto rv = reserveDevfsRuleset(devfsRuleset, operatorUid, devfsMount,
+                                    /*unlimited=*/false, devfsUndo);
+      if (rv == DevfsClaimsPure::Reserve::Taken)
+        dec = PrivOpsAuthzPure::Decision::DenyForeignDevfsRuleset;   // lost a race
+      else if (rv == DevfsClaimsPure::Reserve::QuotaExceeded)
+        // 1.1.93: no "devfs ruleset" in the text — crate(1) steps to the
+        // next number on that phrase, which would not help here.
+        return {403, PrivOpsWirePure::formatHandlerError(
+                         "forbidden", "devfs: this user already holds " +
+                         std::to_string(kMaxDevfsClaimsPerUid) +
+                         " live private rulesets")};
+      else
+        devfsReserved = true;
+    }
     if (dec != PrivOpsAuthzPure::Decision::Allow) {
       return {403, PrivOpsWirePure::formatHandlerError(
                        "forbidden", PrivOpsAuthzPure::decisionReason(dec))};
     }
   } else if (v == Verb::ApplyDevfsRules) {
     // 1.1.70: not gated (root, or no per-user split) — still recorded, so
-    // a tenant cannot take over the set while this jail lives.
-    claimDevfsRuleset(devfsRuleset, operatorUid, devfsMount, /*force=*/true);
+    // a tenant cannot take over the set while this jail lives. 1.1.93:
+    // but a set another uid's live jail uses is refused here too — root's
+    // crate run steps to the next number instead of emptying it.
+    auto rv = reserveDevfsRuleset(devfsRuleset, operatorUid, devfsMount,
+                                  /*unlimited=*/true, devfsUndo);
+    if (rv != DevfsClaimsPure::Reserve::Ok)
+      return {403, PrivOpsWirePure::formatHandlerError(
+                       "forbidden", PrivOpsAuthzPure::decisionReason(
+                           PrivOpsAuthzPure::Decision::DenyForeignDevfsRuleset))};
+    devfsReserved = true;
   }
 
   // 1.1.36: destroy_jail forgets the registry entry by JID, resolved
@@ -2153,6 +2197,9 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
   return {404,
           std::string("{\"error\":\"unknown or missing 'verb' field\"}")};
   }();
+  if (devfsReserved)   // 1.1.93
+    settleDevfsRuleset(devfsRuleset, operatorUid, devfsMount, devfsUndo,
+                       result.status >= 200 && result.status < 300);
   maybeWritePerUserAudit(rootlessPerUser, operatorUid, v, result.status);
   maybeApplyUmbrella(v, operatorUid, result.status);
   maybeUpdateJidOwnerRegistry(v, operatorUid, m, result.status, preDestroyJid);

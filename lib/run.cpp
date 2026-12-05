@@ -1113,11 +1113,13 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         LOG("devices: " << DevicesPure::describe(eff) << " (private devfs ruleset " << rs
             << (custom >= 0 ? ", on top of terminal/devfs_ruleset " + std::to_string(custom) : "") << ")")
       } catch (const std::exception &ex) {
-        std::cerr << rang::fg::yellow
-                  << "devices: devfs rules failed: " << ex.what()
-                  << " — the jail sees the host's /dev unfiltered; `crate audit <name>` shows what, "
-                     "`devices: all` in the spec silences this warning"
-                  << rang::style::reset << std::endl;
+        // 1.1.93: fatal. This used to warn and start the jail anyway —
+        // with the devfs it had at this point (the host's whole /dev on
+        // the root path, or a set exhausted by another tenant's claims),
+        // which is exactly what the private ruleset is there to prevent.
+        ERR("devices: devfs rules failed: " << ex.what()
+            << " — refusing to start the jail with an unfiltered /dev; "
+               "`devices: all` in the spec runs it without a private ruleset")
       }
     }
     if (spec.terminalOptions && !spec.terminalOptions->allowRawTty)

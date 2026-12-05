@@ -6,6 +6,39 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.93] — 2026-12-05
+
+**A tenant can no longer exhaust the private devfs rulesets, and `crate
+run` no longer starts a jail on an unfiltered `/dev` (TODO §2). A claim
+on a ruleset number was recorded before the request was validated and
+held while the claimed *mount* lived — not while that mount still used
+the set — so one live jail could claim 10000..59999 (an empty `rules`
+was answered 400 but claimed). Every other tenant's `crate run` then got
+32 × 403, and `crate run` only warned and went on: its jail kept the
+devfs it had, the host's whole `/dev` on the root path. A root call also
+overwrote a live tenant claim and deleted that tenant's set.**
+
+#### Fixed
+
+- The claim table moves to the pure `DevfsClaimsPure`
+  (`lib/devfs_claims_pure.{h,cpp}`, unit-tested). crated reserves the
+  number under the lock right after the authz gate (two tenants racing
+  for one number still cannot both get it), **rolls it back when the
+  handler fails**, and on success keeps **one claim per mount** — the
+  mount's earlier sets are released and deleted (`devfs rule -s N
+  delset`) under the same lock, so a dropped set does not linger as
+  root's.
+- A per-user uid holds at most 256 live claims (one per running jail).
+- Root (not judged by the per-user gate) is no longer allowed to
+  overwrite another uid's live claim: it gets 403 and `crate run` steps
+  to the next number, as a tenant does.
+- `crate run` treats a failure to apply the jail's private ruleset as
+  fatal (`lib/run.cpp`) instead of warning and starting the jail with an
+  unfiltered `/dev`; `devices: all` still runs without a private set.
+- `docs/trust-model{,.uk}.md`, `docs/on-hardware-validation.md`.
+
+---
+
 ## [1.1.92] — 2026-12-04
 
 **The ws-console handshake has a total deadline and a per-address cap
