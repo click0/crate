@@ -30,20 +30,21 @@ namespace {
 std::string g_path = "/var/run/crate/spec-registry.txt";
 bool g_pathOverridden = false;
 
+std::string computeEffectivePath() {
+  if (g_pathOverridden) return g_path;
+  if (!PrivOpsClient::detectSocketPath().empty() && ::getuid() != 0)   // 1.1.72: root keeps the legacy file
+    return RuntimePathsPure::perUserRoot((uint32_t)::getuid()) + "/spec-registry.txt";
+  return g_path;
+}
+
+// 1.1.96: the cache was a std::string plus a `computed` flag, both plain
+// statics — crated's first concurrent start / restart handlers could
+// race on them (one reading `cached` while another assigned it). A
+// function-local static with an initializer is initialized exactly
+// once and thread-safely (C++11 "magic statics"). Still resolved on
+// first use, so setPathForTesting() must come before it, as before.
 const std::string &effectivePath() {
-  static std::string cached;
-  static bool computed = false;
-  if (!computed) {
-    if (g_pathOverridden) {
-      cached = g_path;
-    } else if (!PrivOpsClient::detectSocketPath().empty() && ::getuid() != 0) {   // 1.1.72: root keeps the legacy file
-      cached = RuntimePathsPure::perUserRoot((uint32_t)::getuid())
-             + "/spec-registry.txt";
-    } else {
-      cached = g_path;
-    }
-    computed = true;
-  }
+  static const std::string cached = computeEffectivePath();
   return cached;
 }
 

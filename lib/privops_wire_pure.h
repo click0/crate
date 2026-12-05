@@ -54,6 +54,7 @@
 #include "privops_pure.h"
 
 #include <string>
+#include <vector>   // 1.1.96: redactForeignPaths
 
 namespace PrivOpsWirePure {
 
@@ -273,6 +274,18 @@ DispatchResult parseValidateAndDispatch(PrivOpsPure::Verb v,
 // Real handlers (landing 0.9.2..0.9.7) build their response bodies
 // through these. Keeping the JSON shape pure means the wire format
 // is locked down by tests, not by accident in handler code.
+
+// 1.1.96: a handler's 5xx text is a failed command's argv and stderr
+// (Util::execCommand's e.what()), which can name host paths — mount
+// points, files a probe found or did not find. For a per-user tenant
+// crated replaces every absolute path that is not under one of
+// `keepPrefixes` (the caller's own slice and home) or a system command
+// directory (/sbin, /bin, /usr/sbin, /usr/bin, /usr/local/{s,}bin) with
+// "<path>", and logs the full text itself. A path starts with '/' at the
+// start or after a space, quote, '(', '=', ',' or '['; it ends at
+// whitespace or one of ' " ) , ; : ]'.
+std::string redactForeignPaths(const std::string &text,
+                               const std::vector<std::string> &keepPrefixes);
 
 // Generic 500 / 404 wrapper. Used by handlers when an upstream call
 // fails (rctl(8) returns non-zero, jail-not-found, etc.). The

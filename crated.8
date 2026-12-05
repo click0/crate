@@ -226,6 +226,19 @@ Tokens are stored as
 hashes in
 .Pa crated.conf ;
 the daemon never sees the plaintext after first run.
+.Pp
+With
+.Ar tls.ca
+set, the TCP listener demands a client certificate signed by that CA
+on every connection.
+The certificate is a transport gate only: it carries no role, and the
+bearer token still decides what the request may do.
+.Ar tls.require_client_cert : true
+without
+.Ar tls.ca
+is refused at start-up
+.Pq 1.1.96 ;
+before, it was accepted and no client certificate was asked for.
 .Sh CONFIGURATION
 The default config path is
 .Pa /usr/local/etc/crated.conf
@@ -241,7 +254,8 @@ listen:
 tls:
     cert: /usr/local/etc/crated.crt
     key:  /usr/local/etc/crated.key
-    require_client_cert: false
+    # ca: /usr/local/etc/crated-ca.pem  # set: every TCP client needs a cert it signed
+    # require_client_cert: true         # needs ca (start-up error without it)
 
 auth:
     tokens:

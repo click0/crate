@@ -139,10 +139,15 @@ PrivOpsAuthzPure::Owner JidOwnerRegistry::lookupByName(const std::string &name) 
   std::lock_guard<std::mutex> g(m_);
   PrivOpsAuthzPure::Owner o;
   unsigned jid; JidOwnerRegistryPure::Entry e;
-  if (JidOwnerRegistryPure::lookupByName(entries_, name, jid, e)) {
-    auto &self = const_cast<JidOwnerRegistry &>(*this);
+  auto &self = const_cast<JidOwnerRegistry &>(*this);
+  // 1.1.96: a stale FIRST row of this name used to end the search — it
+  // was dropped and "unknown" returned although a live jail of the same
+  // name had a row further on. Drop stale matches and look again; each
+  // pass erases one row, so this ends.
+  while (JidOwnerRegistryPure::lookupByName(self.entries_, name, jid, e)) {
     auto it = self.entries_.find(jid);
-    if (it != self.entries_.end() && !dropIfStaleLocked_(it)) {
+    if (it == self.entries_.end()) break;   // defensive
+    if (!dropIfStaleLocked_(it)) {
       o.known = true;
       o.uid   = e.uid;
       return o;
@@ -159,9 +164,20 @@ PrivOpsAuthzPure::Owner JidOwnerRegistry::lookupByPath(const std::string &path) 
   std::lock_guard<std::mutex> g(m_);
   PrivOpsAuthzPure::Owner o;
   unsigned jid; JidOwnerRegistryPure::Entry e;
-  if (JidOwnerRegistryPure::findOwnerByPath(entries_, path, jid, e)) {
-    o.known = true;
-    o.uid   = e.uid;
+  auto &self = const_cast<JidOwnerRegistry &>(*this);
+  // 1.1.96: byJid / byName drop rows of jails that are gone; byPath
+  // answered from them (contrary to daemon/main.cpp and trust-model.md).
+  // Drop a stale best match and look again — the next-longest live
+  // prefix, or none. With none, checkOwnedPath falls back to the
+  // caller's own slice, so an owner's teardown inside it still passes.
+  while (JidOwnerRegistryPure::findOwnerByPath(self.entries_, path, jid, e)) {
+    auto it = self.entries_.find(jid);
+    if (it == self.entries_.end()) break;   // defensive
+    if (!dropIfStaleLocked_(it)) {
+      o.known = true;
+      o.uid   = e.uid;
+      break;
+    }
   }
   return o;
 }

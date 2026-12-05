@@ -1704,6 +1704,9 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
   std::string devfsMount;
   bool devfsReserved = false;          // 1.1.93: settle after the handler
   DevfsClaimsPure::Undo devfsUndo;
+  // 1.1.96: a per-user caller's 5xx text is redacted to its own paths.
+  bool redactErrors = false;
+  std::vector<std::string> redactKeep;
   if (v == Verb::ApplyDevfsRules) {
     auto rs = m.find("ruleset");
     auto mp = m.find("mount_path");
@@ -1744,6 +1747,9 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
     if (struct passwd *pw = ::getpwuid((uid_t)operatorUid)) {
       if (pw->pw_dir && pw->pw_dir[0] == '/') env.homePrefix = pw->pw_dir;
     }
+    redactErrors = true;   // 1.1.96
+    redactKeep = {env.pathPrefix, env.homePrefix};
+    for (const auto &p : env.shareSourcePrefixes) redactKeep.push_back(p);
     auto field = [&m](const char *key) -> std::string {
       auto it = m.find(key);
       return it == m.end() ? std::string() : it->second;
@@ -2200,6 +2206,14 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
   if (devfsReserved)   // 1.1.93
     settleDevfsRuleset(devfsRuleset, operatorUid, devfsMount, devfsUndo,
                        result.status >= 200 && result.status < 300);
+  // 1.1.96: a failed command's text can name host paths outside the
+  // tenant's slice; the tenant gets it with those replaced, crated's
+  // log keeps the whole of it.
+  if (redactErrors && result.status >= 500) {
+    std::cerr << "privops: uid " << operatorUid << " " << PrivOpsPure::verbName(v)
+              << " -> " << result.status << ": " << result.body << std::endl;
+    result.body = PrivOpsWirePure::redactForeignPaths(result.body, redactKeep);
+  }
   maybeWritePerUserAudit(rootlessPerUser, operatorUid, v, result.status);
   maybeApplyUmbrella(v, operatorUid, result.status);
   maybeUpdateJidOwnerRegistry(v, operatorUid, m, result.status, preDestroyJid);

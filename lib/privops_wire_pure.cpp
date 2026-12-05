@@ -662,6 +662,48 @@ DispatchResult runVerb(const std::string &body,
 
 // --- Per-verb success/error builders ---
 
+std::string redactForeignPaths(const std::string &text,
+                               const std::vector<std::string> &keepPrefixes) {
+  static const char *const kSystemDirs[] = {
+    "/sbin", "/bin", "/usr/sbin", "/usr/bin", "/usr/local/sbin", "/usr/local/bin",
+  };
+  auto under = [](const std::string &p, const std::string &prefix) {
+    if (prefix.empty() || prefix[0] != '/') return false;
+    std::string pre = prefix;
+    while (pre.size() > 1 && pre.back() == '/') pre.pop_back();
+    if (pre == "/") return true;
+    return p == pre || (p.size() > pre.size() && p.compare(0, pre.size(), pre) == 0
+                        && p[pre.size()] == '/');
+  };
+  auto startsPath = [](char prev) {
+    return prev == ' ' || prev == '\t' || prev == '\'' || prev == '"' || prev == '('
+        || prev == '=' || prev == ',' || prev == '[';
+  };
+  auto endsPath = [](char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\'' || c == '"'
+        || c == ')' || c == ',' || c == ';' || c == ':' || c == ']' || c == '\\';
+  };
+  std::string out;
+  out.reserve(text.size());
+  size_t i = 0;
+  while (i < text.size()) {
+    if (text[i] == '/' && (i == 0 || startsPath(text[i - 1]))) {
+      size_t j = i;
+      while (j < text.size() && !endsPath(text[j])) j++;
+      std::string p = text.substr(i, j - i);
+      bool keep = false;
+      for (const auto &k : keepPrefixes) if (under(p, k)) { keep = true; break; }
+      if (!keep)
+        for (const char *d : kSystemDirs) if (under(p, d)) { keep = true; break; }
+      out += keep ? p : std::string("<path>");
+      i = j;
+      continue;
+    }
+    out += text[i++];
+  }
+  return out;
+}
+
 std::string formatHandlerError(const std::string &kind,
                                const std::string &reason) {
   std::ostringstream o;

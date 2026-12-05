@@ -5,6 +5,7 @@
 #include <atf-c++.hpp>
 
 #include <string>
+#include <vector>
 
 using namespace PrivOpsWirePure;
 using PrivOpsPure::Verb;
@@ -879,7 +880,52 @@ ATF_TEST_CASE_BODY(escape_round_trips_control_bytes) {
   ATF_REQUIRE(out.find('u') != std::string::npos);
 }
 
+// 1.1.96: a tenant's 5xx text keeps its own paths and command paths;
+// every other absolute path becomes <path>.
+ATF_TEST_CASE_WITHOUT_HEAD(redact_foreign_paths);
+ATF_TEST_CASE_BODY(redact_foreign_paths) {
+  using PrivOpsWirePure::redactForeignPaths;
+  const std::vector<std::string> keep = {"/var/run/crate/1002", "/home/alice"};
+
+  // Own slice and home stay; a foreign path goes.
+  ATF_REQUIRE_EQ(redactForeignPaths(
+      "nmount /var/run/crate/1002/jail-a/dev: No such file", keep),
+      std::string("nmount /var/run/crate/1002/jail-a/dev: No such file"));
+  ATF_REQUIRE_EQ(redactForeignPaths(
+      "nmount /var/run/crate/1003/jail-b/dev: Device busy", keep),
+      std::string("nmount <path>: Device busy"));
+  ATF_REQUIRE_EQ(redactForeignPaths("source '/etc/master.passwd' denied", keep),
+      std::string("source '<path>' denied"));
+  ATF_REQUIRE_EQ(redactForeignPaths("cp /home/alice/x /root/.ssh/id", keep),
+      std::string("cp /home/alice/x <path>"));
+
+  // Slash-anchored: a sibling with the same leading characters is foreign.
+  ATF_REQUIRE_EQ(redactForeignPaths("at /home/alice2/f", keep),
+      std::string("at <path>"));
+
+  // Command paths are not secrets.
+  ATF_REQUIRE_EQ(redactForeignPaths(
+      "'/sbin/ifconfig' 'epair0a' 'up' failed: exit 1", keep),
+      std::string("'/sbin/ifconfig' 'epair0a' 'up' failed: exit 1"));
+  ATF_REQUIRE_EQ(redactForeignPaths("/usr/local/bin/socat: not found", keep),
+      std::string("/usr/local/bin/socat: not found"));
+
+  // Not a path: a slash inside a word, a ratio, a CIDR.
+  ATF_REQUIRE_EQ(redactForeignPaths("10.66.0.2/24 and 3/4 and a/b", keep),
+      std::string("10.66.0.2/24 and 3/4 and a/b"));
+
+  // Inside the JSON error body the handlers build.
+  ATF_REQUIRE_EQ(redactForeignPaths(
+      "{\"error\":\"exec_failed: mount /mnt/secret: busy\"}", keep),
+      std::string("{\"error\":\"exec_failed: mount <path>: busy\"}"));
+
+  // Nothing to keep: every non-command path goes.
+  ATF_REQUIRE_EQ(redactForeignPaths("/var/run/crate/1002/x", {}),
+      std::string("<path>"));
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, redact_foreign_paths);
   ATF_ADD_TEST_CASE(tcs, extract_string_present_absent_wrong_type);
   ATF_ADD_TEST_CASE(tcs, extract_string_decodes_escapes);
   ATF_ADD_TEST_CASE(tcs, extract_string_unterminated);

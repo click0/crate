@@ -320,8 +320,30 @@ ATF_TEST_CASE_BODY(checkBearerFull_ws_console_requires_admin)
 		"Basic c2VjcmV0", toks, "admin", consolePath, 0, fakeSha));
 }
 
+// 1.1.96: tls.require_client_cert is no longer a silent no-op.
+ATF_TEST_CASE_WITHOUT_HEAD(tls_client_cert_config);
+ATF_TEST_CASE_BODY(tls_client_cert_config) {
+  using AuthPure::checkTlsClientCert;
+  // required, but no CA: no client would be verified -> refuse
+  ATF_REQUIRE(!checkTlsClientCert(true, "s.pem", "s.key", "").error.empty());
+  // required, but no TLS at all
+  ATF_REQUIRE(!checkTlsClientCert(true, "", "", "ca.pem").error.empty());
+  // required with a CA: fine, nothing to say
+  auto ok = checkTlsClientCert(true, "s.pem", "s.key", "ca.pem");
+  ATF_REQUIRE(ok.error.empty());
+  ATF_REQUIRE(ok.note.empty());
+  // a CA without the flag: allowed, but the operator is told it is mandatory
+  auto implied = checkTlsClientCert(false, "s.pem", "s.key", "ca.pem");
+  ATF_REQUIRE(implied.error.empty());
+  ATF_REQUIRE(!implied.note.empty());
+  // plain TLS, or plain HTTP: nothing
+  ATF_REQUIRE(checkTlsClientCert(false, "s.pem", "s.key", "").error.empty());
+  ATF_REQUIRE(checkTlsClientCert(false, "", "", "").note.empty());
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+	ATF_ADD_TEST_CASE(tcs, tls_client_cert_config);
 	ATF_ADD_TEST_CASE(tcs, checkBearerFull_ws_console_requires_admin);
 	ATF_ADD_TEST_CASE(tcs, parseBearer_basic);
 	ATF_ADD_TEST_CASE(tcs, parseBearer_empty);

@@ -63,6 +63,13 @@ Config Config::load(const std::string &path) {
     if (tls["require_client_cert"])
       cfg.requireClientCert = tls["require_client_cert"].as<bool>();
   }
+  // 1.1.96: require_client_cert used to be parsed and ignored.
+  {
+    auto chk = AuthPure::checkTlsClientCert(cfg.requireClientCert, cfg.tlsCert,
+                                            cfg.tlsKey, cfg.tlsCa);
+    if (!chk.error.empty()) throw std::runtime_error(chk.error);
+    if (!chk.note.empty()) std::cerr << "crated: " << chk.note << std::endl;
+  }
 
   if (auto auth = root["auth"]) {
     if (auth["pool_separator"]) {
@@ -234,27 +241,23 @@ Config Config::load(const std::string &path) {
     cfg.privopsSocketPath = root["privops_socket"].as<std::string>();
   if (root["privops_socket_group"])
     cfg.privopsSocketGroup = root["privops_socket_group"].as<std::string>();
-  if (root["privops_socket_mode"]) {
-    try {
-      auto raw = root["privops_socket_mode"].as<std::string>();
-      cfg.privopsSocketMode = std::stoul(raw, nullptr, 8);
-    } catch (...) {
-      cfg.privopsSocketMode = root["privops_socket_mode"].as<unsigned>();
-    }
-  }
+  // 1.1.96: parsed like listen.unix_mode ("660" / "0660" / "0o660",
+  // 0..07777). std::stoul took trailing junk and any size, silently.
+  auto parsePrivopsMode = [](const YAML::Node &n, const char *key) -> unsigned {
+    unsigned m = 0;
+    if (auto e = SocketPermsPure::parseUnixModeStr(n.as<std::string>(), &m); !e.empty())
+      throw std::runtime_error(std::string(key) + ": " + e);
+    return m;
+  };
+  if (root["privops_socket_mode"])
+    cfg.privopsSocketMode = parsePrivopsMode(root["privops_socket_mode"], "privops_socket_mode");
   if (auto pn = root["privops"]) {
     if (pn["socket"])
       cfg.privopsSocketPath = pn["socket"].as<std::string>();
     if (pn["group"])
       cfg.privopsSocketGroup = pn["group"].as<std::string>();
-    if (pn["mode"]) {
-      try {
-        auto raw = pn["mode"].as<std::string>();
-        cfg.privopsSocketMode = std::stoul(raw, nullptr, 8);
-      } catch (...) {
-        cfg.privopsSocketMode = pn["mode"].as<unsigned>();
-      }
-    }
+    if (pn["mode"])
+      cfg.privopsSocketMode = parsePrivopsMode(pn["mode"], "privops.mode");
   }
 
   // 0.9.29: rctl_umbrella block. Map of RCTL key -> value (string).

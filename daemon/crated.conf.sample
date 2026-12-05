@@ -32,8 +32,8 @@ listen:
 # tls:
 #     cert: /usr/local/etc/crate/tls/server.pem
 #     key: /usr/local/etc/crate/tls/server.key
-#     ca: /usr/local/etc/crate/tls/ca.pem
-#     require_client_cert: true
+#     ca: /usr/local/etc/crate/tls/ca.pem   # every TCP client then needs a cert it signed
+#     require_client_cert: true             # 1.1.96: needs ca, else crated refuses to start
 
 ## API token authentication
 ## Generate hash: echo -n "your-token" | sha256

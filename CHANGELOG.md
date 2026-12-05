@@ -6,6 +6,43 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.96] — 2026-12-05
+
+**Five small privops / daemon hardening fixes (TODO §2, LOW).**
+
+#### Fixed
+
+- **Owner registry, stale rows:** `JidOwnerRegistry::lookupByPath`
+  answered from rows of jails that were gone (byJid / byName already
+  dropped those), and `lookupByName` gave up at a stale first row —
+  "unknown" instead of the live jail of the same name further on. Both
+  now drop stale matches and look again. An owner's own teardown inside
+  its slice still passes: an unknown path falls back to the caller's
+  prefix in `checkOwnedPath`.
+- **Host paths in privops errors:** a handler's 5xx text is the failed
+  command's argv and stderr, and can name host paths. For a per-user
+  tenant crated now replaces every absolute path outside the caller's
+  slice, home and the system command directories with `<path>`
+  (`PrivOpsWirePure::redactForeignPaths`) and logs the full text itself.
+- **privops socket mode:** `privops_socket_mode` / `privops.mode` are
+  parsed like `listen.unix_mode` (`"660"`, `"0660"`, `"0o660"`, at most
+  07777 — `std::stoul` took trailing junk and any size), and crated warns
+  at start-up when the mode is looser than 0660, as it does for the main
+  socket.
+- **SpecRegistry path cache:** `effectivePath()` cached the path in a
+  plain static string plus a flag, which crated's first concurrent
+  start / restart handlers could race on; it is a function-local static
+  with an initializer now (initialized once, thread-safely).
+- **`tls.require_client_cert`** was parsed and used nowhere, while
+  cpp-httplib requires a client certificate whenever `tls.ca` is set.
+  `require_client_cert: true` without `tls.ca` (read as mTLS, but no
+  client was verified) is now a start-up error, and a `tls.ca` without
+  the flag gets a note that certificates are mandatory. `auth.h` no
+  longer claims an mTLS CN check — the certificate is a transport gate
+  only (`crated.8`, `crated.conf.sample`).
+
+---
+
 ## [1.1.95] — 2026-12-05
 
 **A privops request that announces descriptors and never sends them no
