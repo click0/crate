@@ -204,14 +204,6 @@ The bhyve/VM track is in TODO2.
   name the delete verbs). Since 1.1.57 the fw lease gives a per-jail
   slot — gating rule / NAT numbers by the caller's leased slot would
   make all four tenant-scoped.
-* (MED, left open by 1.1.74) the privops request deadline covers the
-  header and the data, not the descriptor part: a request whose header
-  announces descriptors and that never sends the SCM_RIGHTS message
-  still waits in nvlist_recv (libnv's fd receive select()s without a
-  timeout). The per-uid cap (16, privops_listener.cpp) keeps one uid to a
-  quarter of the 64 slots; four uids of one tenant, or colluding
-  tenants, still take them all. Fix: receive the descriptors ourselves
-  with a deadline, or a libnv receive with a timeout.
 * (LOW, left open by 1.1.74) the HTTP stream cap (8 log-follow + SSE,
   routes.cpp) is per daemon, not per token: one viewer token can hold
   all 8 and other viewers' streams get 503 (the rest of the API keeps

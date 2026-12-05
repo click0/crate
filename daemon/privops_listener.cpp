@@ -198,7 +198,9 @@ void handleConnection(int connFd, bool rootlessPerUser) {
     // libnv waits in select() without a timeout, so SO_RCVTIMEO did not
     // bound it: a client that sent a valid header and then nothing held
     // its slot (and thread) forever. Wait for header + data with a
-    // deadline instead, by the bytes queued on the socket.
+    // deadline instead, by the bytes queued on the socket. 1.1.95: and
+    // for the descriptor message's carrier byte when the header announces
+    // descriptors — fd_recv waited for that one without a deadline too.
     const size_t want = PrivOpsNvPure::requestStreamBytes(h);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kConnIoTimeoutSec);
     for (;;) {

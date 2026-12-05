@@ -6,6 +6,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.95] — 2026-12-05
+
+**A privops request that announces descriptors and never sends them no
+longer holds a listener slot forever (TODO §2). Since 1.1.74 crated
+waits, with a 30 s deadline, until the request's header and data are
+queued before handing the socket to `nvlist_recv`, which itself waits
+without one. libnv sends the descriptors after the data as an
+`SCM_RIGHTS` message that carries one dummy data byte, and that byte was
+not counted: a request whose header announced a descriptor passed the
+wait and then hung in `nvlist_recv` → `fd_recv` (`select()` with no
+timeout). The per-uid cap kept one uid to 16 of the 64 slots; a few uids
+of one tenant could take them all. The wait now includes the carrier
+byte, so such a request gets 408 at the deadline.**
+
+#### Fixed
+
+- `PrivOpsNvPure::requestStreamBytes` counts the descriptor message's
+  carrier byte when the header announces descriptors (one libnv fd
+  package holds far more than the 3 a request may carry; a
+  `static_assert` guards that).
+- A plain byte sent in place of the `SCM_RIGHTS` message reaches
+  `nvlist_recv`, which rejects it at once (400) rather than waiting.
+
+---
+
 ## [1.1.94] — 2026-12-05
 
 **Restart checks the pool of the container it actually runs (TODO §2).
