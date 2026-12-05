@@ -290,7 +290,11 @@ Enforce-нута ворожостійка ізоляція живе на Пло�
    видимим у списку `pools` сокета — `poolVisibleOnSocket` (`authorize()`,
    визначено `daemon/control_socket_pure.cpp`). Мутуючі дії (`PATCH resources`,
    `POST start`/`stop`/`restart`) додатково вимагають роль `admin`
-   (`authorize()` → `DenyRoleMismatch`, 0.8.13).
+   (`authorize()` → `DenyRoleMismatch`, 0.8.13). `restart` запускає
+   `.crate` за іменем *контейнера*, яке для jail, чиє ім'я ядра його не
+   містить, береться з каталогу jail, а його обирає privops-тенант; з
+   1.1.94 пул цього імені теж має бути видимим (`restartTargetVisible()`;
+   HTTP-маршрут так само звіряє з ним токен).
 
 Результат: сокет alice (`pools: ["alice"]`) не може спостерігати,
 патчити чи стартувати/спиняти jail у пулі bob. Це механізм, на який

@@ -216,15 +216,12 @@ The bhyve/VM track is in TODO2.
   routes.cpp) is per daemon, not per token: one viewer token can hold
   all 8 and other viewers' streams get 503 (the rest of the API keeps
   its workers). A per-token share of the cap would close it.
-* (MED, bug hunt 1.1.71) cross-pool restart through the container name
-  taken from the jail PATH: control_socket.cpp:375,408 and
-  routes.cpp:679 gate the pool by kernel name but pick the .crate by
-  RunPure::containerNameOfJail, which falls back to the jail directory
-  name. A privops tenant creates `name=alice-x
-  path=/var/run/crate/<uid>/jail-bob-db-deadbeef`; alice's pool socket
-  restarts `alice-x`, and bob's .crate runs as root, recorded for alice.
-  Needs a root registry, i.e. the §1 ensure_user_root fix. Fix:
-  pool-gate the container name too.
+* (LOW, left open by 1.1.94) restart now gates the pool of the container
+  name too, so a jail named into one pool no longer restarts another
+  pool's .crate. The .crate registry is still keyed by container name,
+  not by owner: tenants that share a pool reach each other's saved
+  .crate, and crated runs it as root. Needs the registry to record the
+  owner uid (and the spawned run to drop to it — §1).
 * (LOW, left open by 1.1.91) /metrics is cached and can require a
   non-pool-scoped token (`metrics.require_token`), but the default stays
   open for existing scrape configs: out of the box it still lists every

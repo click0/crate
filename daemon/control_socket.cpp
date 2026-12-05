@@ -376,12 +376,23 @@ void handleStop(std::string &resBody, int &status, const std::string &name) {
 // signal handlers / getpid()-keyed firewall slots applied to crated.
 // Replies 202 like `start`; poll GET /v1/control/containers/<name>.
 void handleRestart(std::string &resBody, int &status, const std::string &name,
-                   long peerUid) {
+                   long peerUid, const std::vector<std::string> &socketPools,
+                   char poolSeparator) {
   auto j = findNamed(name, resBody, status);
   if (!j) return;
   // 1.1.70: the registry is keyed by the container name; the kernel name
   // carries the pid ("web_pid4242"), and looking THAT up always 404'd.
   const std::string containerName = RunPure::containerNameOfJail(j->name, j->path);
+  // 1.1.94: the container name may come from the jail DIRECTORY, which a
+  // privops tenant chooses — it must be in this socket's pools too, or a
+  // jail named into our pool restarts another pool's .crate as root.
+  if (!ControlSocketPure::restartTargetVisible(j->name, containerName, socketPools,
+                                               poolSeparator)) {
+    status  = 403;
+    resBody = ControlSocketPure::renderErrorJson(
+      "container '" + containerName + "' is outside the pools served by this socket");
+    return;
+  }
   // Resolve the spec path BEFORE stopping, so a missing registry entry
   // leaves the container running instead of stopped-and-unrestartable.
   std::vector<std::string> runArgs;
@@ -657,7 +668,7 @@ void handleConnection(int connFd,
     handleStop(resBody, status, route.container);
     break;
   case ControlSocketPure::Action::PostRestart:
-    handleRestart(resBody, status, route.container, peerUid);
+    handleRestart(resBody, status, route.container, peerUid, spec.pools, poolSeparator);
     break;
   case ControlSocketPure::Action::PostStart:
     // 0.8.21: spec-registry-backed start (replaces the 0.8.13 501 stub).

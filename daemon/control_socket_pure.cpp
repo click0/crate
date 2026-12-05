@@ -290,6 +290,14 @@ Decision authorize(const AuthorizeInput &in) {
 
 // --- PATCH body ---
 
+bool restartTargetVisible(const std::string &kernelName,
+                          const std::string &containerName,
+                          const std::vector<std::string> &socketPools,
+                          char poolSeparator) {
+  return poolVisibleOnSocket(PoolPure::inferPool(kernelName, poolSeparator), socketPools)
+      && poolVisibleOnSocket(PoolPure::inferPool(containerName, poolSeparator), socketPools);
+}
+
 std::string parseResourcesPatch(const std::string &body, ResourcesPatch &out) {
   out = ResourcesPatch{};
   std::vector<std::pair<std::string, std::string>> kv;
