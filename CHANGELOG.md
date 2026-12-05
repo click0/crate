@@ -6,6 +6,36 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.97] — 2026-12-05
+
+**Three small fixes from TODO §2 (LOW): the root path no longer empties
+another live root run's devfs ruleset and deletes its own at teardown;
+one client can no longer hold every HTTP stream slot; the ws-console
+listener stops without relying on `shutdown()` waking `accept()`.**
+
+#### Fixed
+
+- **Root-path devfs ruleset:** a `crate run` as root without crated took
+  `10000 + pid % 50000` unchecked and `delset` it before filling — two
+  live root runs whose pids differ by 50000 shared a set, and the second
+  emptied the first's (kern.pid_max is 99999). It now takes the first
+  *empty* set from that number (`DevicesPure::pickEmptyRuleset`, at most
+  32; a probe that fails counts as in use) and deletes it at teardown,
+  after the jail is gone — before, nobody deleted it, so sets piled up
+  until reboot.
+- **HTTP streams:** the cap of 8 log-follow + stats-SSE streams was per
+  daemon, so one viewer token could hold all of them. A client — its
+  bearer token, the unix socket, or its address — now holds at most 4
+  (`RoutesPure::StreamSlots`); the daemon cap stays 8.
+- **ws-console stop:** the listener thread waits in `poll()` with a 1 s
+  timeout instead of in `accept()`, on a non-blocking socket, so
+  `WsConsole::stop` is seen even where `shutdown(2)` does not wake a
+  blocked `accept()`; a connection reset between `poll()` and `accept()`
+  no longer blocks it either. Client sockets stay blocking (`accept4()`
+  without `SOCK_NONBLOCK`).
+
+---
+
 ## [1.1.96] — 2026-12-05
 
 **crated's main API on the unix socket accepts connections again — it

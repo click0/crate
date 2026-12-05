@@ -32,6 +32,7 @@
 // apply_devfs_rules privops verb otherwise).
 //
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,16 @@ unsigned rulesetNumberFor(long pid);
 // 10000 — what `crate run` tries when crated refuses a number another
 // live jail holds (PrivOpsAuthzPure::kPrivateDevfsRuleset{Min,Max}).
 unsigned nextRulesetNumber(unsigned ruleset);
+
+// 1.1.97: the root path without crated took rulesetNumberFor(pid)
+// unchecked and delset it first: two live root runs whose pids differ by
+// 50000 shared a set, and the second emptied the first's (kern.pid_max is
+// 99999). The first number from `start` (stepping with
+// nextRulesetNumber, at most `attempts` numbers) whose set `isEmpty`
+// says holds no rules; 0 when none does. A set that is not empty belongs
+// to a live jail or is a leftover — either way not ours to empty.
+unsigned pickEmptyRuleset(unsigned start, unsigned attempts,
+                          const std::function<bool(unsigned)> &isEmpty);
 
 // `crate validate` notes for classes that are a real privilege grant.
 std::vector<std::string> warnings(const Devices &d);

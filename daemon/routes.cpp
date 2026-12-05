@@ -44,6 +44,7 @@
 #include <ctime>
 #include <fstream>
 #include <map>
+#include <functional>   // 1.1.97: std::hash (streamKey)
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -69,7 +70,11 @@ namespace Crated {
 // thread pool. The real fix — single bg thread + kqueue
 // multiplex — is tracked as a follow-up; this counter is the
 // operational guard until then.
-static std::atomic<int> g_streamingClients{0};
+// 1.1.97: per-key shares of the cap (RoutesPure::StreamSlots), under a
+// mutex; was a bare atomic counter any one client could fill.
+static std::mutex              g_streamMu;
+static RoutesPure::StreamSlots g_streams;
+static constexpr unsigned      kMaxStreamsPerKey = 4;
 // 1.1.74: 8, not 32 — 32 was the whole default worker pool
 // (listen.http_workers), so 32 `logs?follow=true` from a viewer token
 // left /healthz and every other route without a thread. The cap now
@@ -88,18 +93,39 @@ static bool streamClientGone(httplib::DataSink &sink) {
   return sink.is_writable && !sink.is_writable();
 }
 
-static bool acquireStreamSlot(httplib::Response &res, const char *what) {
-  int cur = g_streamingClients.load();
-  do {
-    if (cur >= kMaxStreamingClients) {
-      res.status = 503;
-      res.set_header("Retry-After", "5");
-      jsonError(res, 503, std::string(what) + " concurrency limit reached ("
-                + std::to_string(kMaxStreamingClients) + " streams); retry shortly");
-      return false;
-    }
-  } while (!g_streamingClients.compare_exchange_weak(cur, cur + 1));
-  return true;
+// 1.1.97: whose share a stream counts against — the bearer token (kept
+// as a hash, not the token itself), else "unix" for a socket peer, else
+// the TCP peer address.
+static std::string streamKey(const httplib::Request &req) {
+  if (req.get_header_value("X-Crated-Listener") == "unix") return "unix";
+  auto auth = req.get_header_value("Authorization");
+  if (!auth.empty()) return "tok:" + std::to_string(std::hash<std::string>{}(auth));
+  return "ip:" + req.remote_addr;
+}
+
+static bool acquireStreamSlot(const httplib::Request &req, httplib::Response &res,
+                              const char *what, std::string &keyOut) {
+  keyOut = streamKey(req);
+  RoutesPure::StreamSlots::Result r;
+  {
+    std::lock_guard<std::mutex> g(g_streamMu);
+    r = g_streams.tryAcquire(keyOut, kMaxStreamsPerKey, kMaxStreamingClients);
+  }
+  if (r == RoutesPure::StreamSlots::Result::Ok) return true;
+  res.status = 503;
+  res.set_header("Retry-After", "5");
+  if (r == RoutesPure::StreamSlots::Result::KeyFull)
+    jsonError(res, 503, std::string(what) + ": this client already holds "
+              + std::to_string(kMaxStreamsPerKey) + " streams; close one first");
+  else
+    jsonError(res, 503, std::string(what) + " concurrency limit reached ("
+              + std::to_string(kMaxStreamingClients) + " streams); retry shortly");
+  return false;
+}
+
+static void releaseStreamSlot(const std::string &key) {
+  std::lock_guard<std::mutex> g(g_streamMu);
+  g_streams.release(key);
 }
 
 static bool checkRateLimit(const std::string &clientId, const std::string &endpoint,
@@ -564,7 +590,8 @@ static void handleContainerLogs(const httplib::Request &req, httplib::Response &
   // queueing on the daemon's thread pool. Underlying kqueue/epoll
   // multiplex refactor remains tracked as future work.
 
-  if (!acquireStreamSlot(res, "log-stream")) return;   // 1.1.74: atomic check-and-take
+  std::string streamSlotKey;   // 1.1.97: per-client share
+  if (!acquireStreamSlot(req, res, "log-stream", streamSlotKey)) return;   // 1.1.74: atomic check-and-take
 
   res.set_header("X-Content-Type-Options", "nosniff");
   res.set_header("Cache-Control", "no-cache");
@@ -696,12 +723,12 @@ static void handleContainerLogs(const httplib::Request &req, httplib::Response &
       }
       // Unreachable; streaming ends when client disconnects.
     },
-    [](bool /*success*/) {
+    [streamSlotKey](bool /*success*/) {
       // 0.8.4: release the streaming-clients counter slot whether
       // the stream finished cleanly (client disconnected) or
       // erroed out. Any path that aborts this provider eventually
       // gets here.
-      g_streamingClients.fetch_sub(1);
+      releaseStreamSlot(streamSlotKey);
     }
   );
 }
@@ -928,7 +955,8 @@ static void handleStatsStream(const httplib::Request &req, httplib::Response &re
   std::string jailName = jail->name;
   std::string jailIp = jail->ip4;
 
-  if (!acquireStreamSlot(res, "stats-stream")) return;   // 1.1.74: SSE had no cap
+  std::string streamSlotKey;   // 1.1.97: per-client share
+  if (!acquireStreamSlot(req, res, "stats-stream", streamSlotKey)) return;   // 1.1.74: SSE had no cap
 
   res.set_chunked_content_provider(
     "text/event-stream",
@@ -967,7 +995,7 @@ static void handleStatsStream(const httplib::Request &req, httplib::Response &re
         ::sleep(1);
       }
     },
-    [](bool /*success*/) { g_streamingClients.fetch_sub(1); }   // 1.1.74
+    [streamSlotKey](bool /*success*/) { releaseStreamSlot(streamSlotKey); }   // 1.1.74
   );
 }
 

@@ -209,7 +209,31 @@ ATF_TEST_CASE_BODY(filter_containers_empty_array_and_non_jls) {
   ATF_REQUIRE(out.find("\"jail\":[]") != std::string::npos);
 }
 
+// 1.1.97: one client cannot hold the whole streaming cap.
+ATF_TEST_CASE_WITHOUT_HEAD(stream_slots_per_key_share);
+ATF_TEST_CASE_BODY(stream_slots_per_key_share) {
+  using R = RoutesPure::StreamSlots::Result;
+  RoutesPure::StreamSlots s;
+  for (int i = 0; i < 4; i++) ATF_REQUIRE(s.tryAcquire("tok:a", 4, 8) == R::Ok);
+  ATF_REQUIRE(s.tryAcquire("tok:a", 4, 8) == R::KeyFull);   // a's share is used up
+  for (int i = 0; i < 4; i++) ATF_REQUIRE(s.tryAcquire("tok:b", 4, 8) == R::Ok);
+  ATF_REQUIRE_EQ(s.total(), 8u);
+  ATF_REQUIRE(s.tryAcquire("tok:c", 4, 8) == R::TotalFull);  // the daemon cap still holds
+  s.release("tok:a");
+  ATF_REQUIRE(s.tryAcquire("tok:c", 4, 8) == R::Ok);         // a freed slot is anyone's
+  ATF_REQUIRE_EQ(s.count("tok:a"), 3u);
+  // releasing a key that holds nothing never underflows the total
+  s.release("tok:zzz");
+  ATF_REQUIRE_EQ(s.total(), 8u);
+  for (int i = 0; i < 3; i++) s.release("tok:a");
+  for (int i = 0; i < 4; i++) s.release("tok:b");
+  s.release("tok:c");
+  ATF_REQUIRE_EQ(s.total(), 0u);
+  ATF_REQUIRE_EQ(s.count("tok:a"), 0u);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, stream_slots_per_key_share);
   ATF_ADD_TEST_CASE(tcs, filter_containers_unrestricted_is_unchanged);
   ATF_ADD_TEST_CASE(tcs, filter_containers_keeps_only_own_pool);
   ATF_ADD_TEST_CASE(tcs, filter_containers_empty_array_and_non_jls);

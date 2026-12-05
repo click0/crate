@@ -221,4 +221,28 @@ std::string filterContainersByPool(const std::string &jlsJson,
   return out;
 }
 
+StreamSlots::Result StreamSlots::tryAcquire(const std::string &key, unsigned perKey,
+                                            unsigned total) {
+  if (total_ >= total) return Result::TotalFull;
+  auto it = byKey_.find(key);
+  unsigned have = it == byKey_.end() ? 0u : it->second;
+  if (have >= perKey) return Result::KeyFull;
+  byKey_[key] = have + 1;
+  total_++;
+  return Result::Ok;
+}
+
+void StreamSlots::release(const std::string &key) {
+  auto it = byKey_.find(key);
+  if (it == byKey_.end()) return;   // not ours: never let total_ underflow
+  if (it->second <= 1) byKey_.erase(it);
+  else it->second--;
+  if (total_ > 0) total_--;
+}
+
+unsigned StreamSlots::count(const std::string &key) const {
+  auto it = byKey_.find(key);
+  return it == byKey_.end() ? 0u : it->second;
+}
+
 } // namespace RoutesPure

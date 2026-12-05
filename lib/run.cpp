@@ -1025,6 +1025,12 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // mount devfs (MNT_IGNORE hides it from df/mount output)
   mount(new Mount("devfs", J("/dev"), "", MNT_IGNORE));
 
+  // 1.1.97: the root path's private devfs set is deleted at teardown —
+  // after the jail is gone (declared before its RunAtEnds, so it runs
+  // after them) and before the devfs mounts go. Nobody deleted it before,
+  // so sets piled up until reboot and pushed later runs off their number.
+  RunAtEnd deleteRootDevfsSet;
+
   // 1.1.62: the jail's devfs view. The devfs mounted a moment ago came
   // from the host with NO ruleset — every host device visible (the
   // pre-1.1.62 state of every jail without terminal/devfs_ruleset).
@@ -1096,11 +1102,25 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           if (resp.status >= 400)
             ERR("privops apply_devfs_rules failed (status " << resp.status << "): " << resp.body)
         } else {
+          // 1.1.97: an EMPTY set only. Another live root run (pid 50000
+          // apart) or a leftover holds a non-empty one: step on instead of
+          // emptying it. A probe that fails counts as "in use". (Two root
+          // runs probing the same free number at the same instant can
+          // still both take it — the window is the fill below.)
+          rs = DevicesPure::pickEmptyRuleset(rs, 32, [](unsigned n) {
+            try {
+              auto out = Util::execCommandGetOutput(
+                  {CRATE_PATH_DEVFS, "rule", "-s", std::to_string(n), "show"},
+                  "devices: probe a devfs ruleset");
+              return out.find_first_not_of(" \t\r\n") == std::string::npos;
+            } catch (...) {
+              return false;
+            }
+          });
+          if (rs == 0)
+            ERR("no empty private devfs ruleset among 32 numbers from "
+                << DevicesPure::rulesetNumberFor((long)::getpid()))
           std::string rsStr = std::to_string(rs);
-          // a stale set with this number (an old crate(1) with the same pid)
-          try {
-            Util::execCommand({CRATE_PATH_DEVFS, "rule", "-s", rsStr, "delset"}, "devices: delete a stale devfs ruleset");
-          } catch (...) {}
           for (const auto &rule : rules) {
             std::vector<std::string> argv = {CRATE_PATH_DEVFS, "rule", "-s", rsStr, "add"};
             for (const auto &tok : Util::splitString(rule, " "))
@@ -1109,6 +1129,12 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           }
           Util::execCommand({CRATE_PATH_DEVFS, "-m", devMount, "ruleset", rsStr}, "devices: associate the devfs ruleset");
           Util::execCommand({CRATE_PATH_DEVFS, "-m", devMount, "rule", "applyset"}, "devices: apply the devfs ruleset");
+          deleteRootDevfsSet.reset([rsStr]() {   // 1.1.97
+            try {
+              Util::execCommand({CRATE_PATH_DEVFS, "rule", "-s", rsStr, "delset"},
+                                "devices: delete the jail's devfs ruleset");
+            } catch (...) {}
+          });
         }
         LOG("devices: " << DevicesPure::describe(eff) << " (private devfs ruleset " << rs
             << (custom >= 0 ? ", on top of terminal/devfs_ruleset " + std::to_string(custom) : "") << ")")
