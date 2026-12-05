@@ -216,17 +216,6 @@ The bhyve/VM track is in TODO2.
   routes.cpp) is per daemon, not per token: one viewer token can hold
   all 8 and other viewers' streams get 503 (the rest of the API keeps
   its workers). A per-token share of the cap would close it.
-* (MED, bug hunt 1.1.71) devfs ruleset claims can be exhausted: the
-  claim is recorded before the request is validated
-  (privops_handlers.cpp:1134-1144, 1689-1696) and released only when the
-  claimed mount is gone. A tenant with one live jail claims 10000..59999
-  (an empty `rules` is answered 400 but claimed); another tenant's
-  `crate run` then gets 32 x 403, and run.cpp:1041-1076 only warns and
-  goes on — its jail gets devfs with NO ruleset, the host's whole /dev.
-  A root call with force=true (:1697-1701) overwrites a live tenant
-  claim and delsets that set. Fix: claim after the handler succeeded,
-  one claim per mount, no force over another uid's live claim,
-  exhaustion fatal in crate run.
 * (MED, bug hunt 1.1.71) cross-pool restart through the container name
   taken from the jail PATH: control_socket.cpp:375,408 and
   routes.cpp:679 gate the pool by kernel name but pick the .crate by

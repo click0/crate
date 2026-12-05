@@ -565,7 +565,8 @@ crate validate -s x.yml                 # devices: {keyboard: true} -> "unknown 
                                         # devices: [input] -> warning about keystrokes
 ```
 
-Pass criteria: no "devices: devfs rules failed" warning on any run; a
+Pass criteria: no "devices: devfs rules failed" error on any run (a
+warning before 1.1.93, now fatal); a
 jail without classes shows only the basic nodes in `crate audit`; the
 classes show exactly their devices; sound and GPU work in the firefox
 example; a second run with the same pid-derived number (restart until
