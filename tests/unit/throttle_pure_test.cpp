@@ -260,7 +260,27 @@ ATF_TEST_CASE_BODY(jid_bounds_for_ids) {
   }
 }
 
+// 1.1.105: a vnet jail (every networked crate jail) is shaped on the host
+// half of its epair — its jls ip4 is empty.
+ATF_TEST_CASE_WITHOUT_HEAD(vnet_jail_binds_on_host_epair);
+ATF_TEST_CASE_BODY(vnet_jail_binds_on_host_epair) {
+  using V = std::vector<std::string>;
+  ATF_REQUIRE(ThrottlePure::hostEpairsFromJailIfaces("lo0 epair3b\n") == (V{"epair3a"}));
+  ATF_REQUIRE(ThrottlePure::hostEpairsFromJailIfaces("lo0 epair3b epair12b epair3b") == (V{"epair3a", "epair12a"}));
+  // not epairs, a host half, a renamed one, junk
+  ATF_REQUIRE(ThrottlePure::hostEpairsFromJailIfaces("lo0 epair3a vlan0 epairb epairxb wg0 ngeth0").empty());
+  ATF_REQUIRE(ThrottlePure::hostEpairsFromJailIfaces("").empty());
+  // egress arrives on the host half, ingress leaves through it
+  ATF_REQUIRE(ThrottlePure::buildBindIfaceArgv(20007, 10007, "epair3a", true)
+              == (V{"/sbin/ipfw", "add", "20007", "pipe", "10007", "ip", "from", "any", "to", "any",
+                    "in", "recv", "epair3a"}));
+  ATF_REQUIRE(ThrottlePure::buildBindIfaceArgv(20006, 10006, "epair3a", false)
+              == (V{"/sbin/ipfw", "add", "20006", "pipe", "10006", "ip", "from", "any", "to", "any",
+                    "out", "xmit", "epair3a"}));
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, vnet_jail_binds_on_host_epair);
   ATF_ADD_TEST_CASE(tcs, rate_typical_units);
   ATF_ADD_TEST_CASE(tcs, rate_invalid_rejected);
   ATF_ADD_TEST_CASE(tcs, burst_typical_or_empty);

@@ -128,7 +128,7 @@ static std::string gwIface6;
 static std::string hostIP6;
 static unsigned    hostIP6Prefix = 0;
 
-// Signal handling: catch SIGINT/SIGTERM so RunAtEnd destructors fire for clean shutdown
+// Signal handling: catch SIGINT/SIGTERM (1.1.105: and SIGHUP) so RunAtEnd destructors fire for clean shutdown
 static volatile sig_atomic_t g_signalReceived = 0;
 // 1.1.41: under rootless the in-jail command is crated's child (pdfork
 // behind exec_in_jail), not ours, so a terminal SIGINT never reaches it
@@ -376,16 +376,24 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   LOG("'run' command is invoked, " << argc << " arguments are provided")
 
   // Install signal handlers so SIGINT/SIGTERM don't kill the process immediately.
+  // 1.1.105: SIGHUP too — a dropped ssh session killed `crate run` outright,
+  // with no RunAtEnd: the jail (persist), its mounts, epair, rules, leases
+  // and clones stayed. Unless it came in ignored: `nohup crate run` asks
+  // to outlive the terminal, and keeps doing so.
   g_signalReceived = 0;
   struct sigaction sa = {};
   sa.sa_handler = signalHandler;
   sigemptyset(&sa.sa_mask);
-  struct sigaction oldSigint, oldSigterm;
+  struct sigaction oldSigint, oldSigterm, oldSighup;
   ::sigaction(SIGINT, &sa, &oldSigint);
   ::sigaction(SIGTERM, &sa, &oldSigterm);
-  RunAtEnd restoreSignals([&oldSigint, &oldSigterm]() {
+  ::sigaction(SIGHUP, nullptr, &oldSighup);
+  if (oldSighup.sa_handler != SIG_IGN)
+    ::sigaction(SIGHUP, &sa, nullptr);
+  RunAtEnd restoreSignals([&oldSigint, &oldSigterm, &oldSighup]() {
     ::sigaction(SIGINT, &oldSigint, nullptr);
     ::sigaction(SIGTERM, &oldSigterm, nullptr);
+    ::sigaction(SIGHUP, &oldSighup, nullptr);
   });
 
   // validate user identity from passwd database (not from env)

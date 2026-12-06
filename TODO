@@ -593,21 +593,22 @@ The bhyve/VM track is in TODO2.
   unused; with unbound present the mkdir at :59 hits EEXIST (plausible).
   Fix: unbound into pkg and services in preprocess, allow as local-zone
   transparent.
-* (MED, bug hunt 1.1.71) signals: there is no SIGHUP handler
-  (run.cpp:377-386), so a dropped ssh session kills `crate run` without
-  any RunAtEnd — jail (persist), shares, epair, rules, leases and clones
-  stay. On the root path SIGTERM is not forwarded to the child and
-  waitpid is retried on EINTR (jail_query.cpp:488-490), so `kill <pid>`
-  waits for the command; the comment at run.cpp:397 says otherwise.
 * (MED, bug hunt 1.1.71) the healthcheck runs as two users: the start-up
   waitForHealthy as the operator (run.cpp:2386; root for a root
   operator), the background monitor as runUser (run.cpp:2518; `crate`).
   A check that needs root passes at start and fails in the monitor;
   retries are counted differently (retries+1 attempts vs >= retries);
   crate.5:1083 says "as root", impossible under rootless.
-* (MED, bug hunt 1.1.71) `crate throttle` cannot apply anything: it
-  needs jail->ip4 (throttle.cpp:143), and crate's networked jails are
-  always vnet (run_jail.cpp:159), where ip4.addr is empty.
+* (LOW, left open by 1.1.105) `crate throttle` shapes a vnet jail on the
+  host half of its epair, found from the jail's own `ifconfig -l`
+  ("epair<N>b" there, "epair<N>a" on the host, both checked on the
+  host): root inside the jail can rename its interface to another
+  jail's and point the operator's throttle there. A host-side record of
+  each jail's epairs (crated's iface registry has owners, not jids)
+  would close it. And the pipe / rule ids are jid*2 above 10000 / 20000
+  (ThrottlePure::validateJidForIds): a jail past jid 4999 — jids grow
+  until a reboot — cannot be throttled; `crate clean` derives the jid
+  back from the rule number, so a new scheme needs both ends.
 * (MED, bug hunt 1.1.71) `crate logs` shows no console log:
   /var/log/crate/<name>/{console,stdout}.log are written by nothing (no
   writer in lib/ or daemon/; GET /logs looks for them too), so it always
@@ -623,9 +624,6 @@ The bhyve/VM track is in TODO2.
   backup-prune exits 0 when an unlink failed (backup_prune.cpp:131-139).
   The `snapshot list` fallback uses -r (zfs_ops.cpp:321-326); 1.1.69's
   -d 1 did not reach it.
-  `crate console web ls /tmp` joins the words into one argv element
-  (args.cpp:1241-1247 -> console.cpp:89, execvp("ls /tmp")), and the
-  command's own options (-l) are taken for crate's.
 * (MED, left open by 1.1.72) a plain `crate run` jail has no ZFS dataset
   of its own — crate.yml's zfs_enable is not used by run.cpp, the jail
   directory is a directory — so since 1.1.72 `crate backup`, `crate

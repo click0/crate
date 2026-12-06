@@ -6,6 +6,49 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.105] — 2026-12-06
+
+**`crate throttle` works on crate's jails, and `crate run` cleans up
+after a hang-up or a `kill` (TODO §7). Throttle bound its dummynet pipes
+to the jail's IPv4 address from jls, which is empty for a vnet jail —
+every networked crate jail — so it refused them all ("has no usable
+IPv4 address"). It now binds on the host half of the jail's epair.
+`crate run` had no SIGHUP handler: a dropped ssh session killed it
+outright, with no teardown, and the jail, its epair, rules and leases
+stayed. And on the root path a SIGTERM to `crate run` was not passed to
+the command in the jail: `kill <pid>` waited until the command ended by
+itself.**
+
+#### Fixed
+
+- `crate throttle` on a vnet jail: the host halves of its epairs
+  (`ThrottlePure::hostEpairsFromJailIfaces` from `ifconfig -l` in the
+  jail, each checked on the host: `epair<N>a` present, `epair<N>b` not)
+  get `in recv` (egress) / `out xmit` (ingress) bind rules
+  (`buildBindIfaceArgv`); a jail with an address in jls keeps the
+  address rules. A bridge-mode jail's epair is a bridge member, which
+  ipfw sees with `net.link.bridge.ipfw=1`.
+- `crate run` handles SIGHUP like SIGINT / SIGTERM — the teardown runs —
+  unless SIGHUP came in ignored (`nohup crate run` still outlives the
+  terminal).
+- The root path's in-jail command gets the SIGTERM `crate run` received
+  (a terminal's SIGINT / SIGHUP reach it as part of the process group),
+  and the wait after a signal is bounded as on the rootless path: a
+  command that ignores it is reported as killed after 5 s and the
+  teardown removes the jail with it.
+- TODO: what throttle leaves (the interface names come from inside the
+  jail; pipe / rule ids end at jid 4999) as LOW; a LOW line about
+  `crate console` joining its words, fixed in 1.1.101, is gone.
+- Checked on FreeBSD 14.5 (NAT jail): 1.1.104 refused `crate throttle`;
+  1.1.105 binds `out xmit epair0a` / `in recv epair0a`, 30 pings go
+  through both pipes, 2 MiB sent from the jail take 9 s at `--egress
+  2Mbit/s` and under 1 s without, `--show` and `--clear` work. A SIGTERM
+  or SIGHUP to a root `crate run` left it waiting / the jail and its
+  epair behind; now the jail and the epair are gone within the 15 s
+  checked, and SIGHUP under nohup is still ignored.
+
+---
+
 ## [1.1.104] — 2026-12-06
 
 **`crate stack` pool addresses are leases (TODO §4). The stack picked

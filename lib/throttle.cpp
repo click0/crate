@@ -18,12 +18,14 @@
 #include "jail_query.h"
 #include "throttle_pure.h"
 #include "util.h"
+#include "pathnames.h"   // 1.1.105: CRATE_PATH_IFCONFIG
 #include "err.h"
 
 #include <rang.hpp>
 
 #include <iostream>
 #include <string>
+#include <vector>
 
 #define ERR(msg...) ERR2("throttle", msg)
 
@@ -55,7 +57,15 @@ void clearJailThrottle(int jid) {
   }
 }
 
-void applyDirection(int jid, const std::string &jailIp,
+// 1.1.105: what a bind rule matches — the jail's address (a jail with
+// ip4) or the host halves of its epairs (a vnet jail, every networked
+// crate jail).
+struct BindTarget {
+  std::string ip;
+  std::vector<std::string> hostIfaces;
+};
+
+void applyDirection(int jid, const BindTarget &target,
                     const std::string &rate, const std::string &burst,
                     const std::string &queue, bool egress) {
   // 1.1.38: refuse ids that would leave the throttle ranges.
@@ -78,9 +88,39 @@ void applyDirection(int jid, const std::string &jailIp,
   Util::execCommand(
     ThrottlePure::buildPipeConfigArgv(pipeId, rate, burst, queue),
     "ipfw pipe config");
-  Util::execCommand(
-    ThrottlePure::buildBindArgv(ruleId, pipeId, jailIp, egress),
-    "ipfw add (bind)");
+  if (!target.ip.empty()) {
+    Util::execCommand(
+      ThrottlePure::buildBindArgv(ruleId, pipeId, target.ip, egress),
+      "ipfw add (bind)");
+    return;
+  }
+  for (auto &iface : target.hostIfaces)
+    Util::execCommand(
+      ThrottlePure::buildBindIfaceArgv(ruleId, pipeId, iface, egress),
+      "ipfw add (bind)");
+}
+
+// 1.1.105: a vnet jail's epairs — "epair<N>b" in the jail, "epair<N>a" on
+// the host. The names come from inside the jail, so each is checked here:
+// the host half must be on the host and the jail half must not (it is in
+// a vnet). Root in the jail can still rename its interface to another
+// jail's; this is an operator's tool, not a boundary (TODO §7).
+std::vector<std::string> jailHostEpairs(int jid) {
+  std::string out;
+  try {
+    out = JailExec::execInJailGetOutput(jid, {CRATE_PATH_IFCONFIG, "-l"}, "root",
+                                        "list the jail's interfaces");
+  } catch (const std::exception &e) {
+    ERR("cannot list the interfaces of jail " << jid << ": " << e.what())
+  }
+  std::vector<std::string> ifaces;
+  for (auto &a : ThrottlePure::hostEpairsFromJailIfaces(out)) {
+    std::string b = a;
+    b.back() = 'b';
+    if (Util::interfaceExists(a) && !Util::interfaceExists(b))
+      ifaces.push_back(a);
+  }
+  return ifaces;
 }
 
 } // anon
@@ -139,17 +179,29 @@ bool throttleCommand(const Args &args) {
   if (!ThrottlePure::hasAnyThrottle(spec))
     ERR("at least one of --ingress, --egress, --clear, or --show is required")
 
-  // Validate jail IP (we use it in `from`/`to` clauses).
-  if (auto e = ThrottlePure::validateIp(jail->ip4); !e.empty())
-    ERR("jail '" << jail->name << "' has no usable IPv4 address: " << e)
+  // What the bind rules match: the jail's IPv4 address when jls has one,
+  // else (1.1.105, a vnet jail) the host halves of its epairs.
+  BindTarget target;
+  if (ThrottlePure::validateIp(jail->ip4).empty()) {
+    target.ip = jail->ip4;
+  } else {
+    target.hostIfaces = jailHostEpairs(jail->jid);
+    if (target.hostIfaces.empty())
+      ERR("jail '" << jail->name << "' has no IPv4 address and no epair interface to shape "
+          "(a jail without networking, or one in netgraph / passthrough mode)")
+    std::cerr << rang::fg::cyan << "throttle: shaping on the host side of the jail's epair: ";
+    for (size_t i = 0; i < target.hostIfaces.size(); i++)
+      std::cerr << (i ? ", " : "") << target.hostIfaces[i];
+    std::cerr << rang::style::reset << std::endl;
+  }
 
   // Apply per direction.
   if (!spec.ingressRate.empty())
-    applyDirection(jail->jid, jail->ip4,
+    applyDirection(jail->jid, target,
                    spec.ingressRate, spec.ingressBurst, spec.queue,
                    /*egress*/false);
   if (!spec.egressRate.empty())
-    applyDirection(jail->jid, jail->ip4,
+    applyDirection(jail->jid, target,
                    spec.egressRate, spec.egressBurst, spec.queue,
                    /*egress*/true);
 
