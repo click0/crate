@@ -88,6 +88,10 @@ struct Config {
   // authenticated via `Authorization: Bearer <admin-token>`.
   unsigned consoleWsPort = 0;
   std::string consoleWsBind = "127.0.0.1";
+  // 1.1.99: TLS on the console listener with tls.cert / tls.key (and a
+  // client certificate when tls.ca is set). Off by default: existing
+  // ws:// clients keep working.
+  bool consoleWsTls = false;
 
   // Control sockets (opt-in, 0.7.10): per-group Unix sockets for
   // bearer-token-less GUI/tray access. Each socket has its own

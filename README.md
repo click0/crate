@@ -1000,16 +1000,20 @@ frames (text or binary) are written to the shell's stdin. PING/PONG
 round-trip; CLOSE terminates the shell with SIGTERM.
 
 The bind address goes through `getaddrinfo(3)` so it accepts
-`127.0.0.1`, `::1`, `::` (dual-stack), or a hostname. The console has
-no TLS: the admin token in its handshake opens a root shell in any
-container the token's pools allow, so keep it on loopback and reach it
-through a tunnel (`ssh -L 9802:127.0.0.1:9802 host`). Since 1.1.92
-`crated` warns at start-up when the bind address is not loopback.
+`127.0.0.1`, `::1`, `::` (dual-stack), or a hostname. The admin token
+in the handshake opens a root shell in any container the token's pools
+allow, so either serve the console over TLS (`console_ws.tls: true`,
+1.1.99 — `wss://`, using the HTTP listener's `tls.cert` / `tls.key`,
+TLS 1.2+, and a client certificate signed by `tls.ca` when that is set)
+or keep it on loopback and reach it through a tunnel
+(`ssh -L 9802:127.0.0.1:9802 host`). `crated` warns at start-up when a
+cleartext console is bound to a non-loopback address.
 
 ```yaml
 console_ws:
     port: 9802
-    bind: 127.0.0.1   # the default; "::" exposes a cleartext root-shell login
+    bind: 127.0.0.1   # the default; "::" without tls exposes a cleartext root-shell login
+    # tls: true       # wss:// — needs tls.cert and tls.key
 ```
 
 The handshake must arrive within 15 s **in total** (1.1.92; before, the

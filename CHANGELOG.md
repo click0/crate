@@ -6,6 +6,38 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.99] — 2026-12-06
+
+**The WebSocket console can serve TLS (TODO §2). Its handshake carries
+an admin token that opens a root shell in a container, and it had only
+cleartext — the docs since 1.1.92 said to keep it on loopback and tunnel
+in. `console_ws.tls: true` now serves `wss://` with the HTTP listener's
+`tls.cert` / `tls.key` (TLS 1.2 or later), and with `tls.ca` requires a
+client certificate signed by it, as the HTTP listener does. It is off by
+default, so existing `ws://` clients keep working; a cleartext console
+on a non-loopback address still gets the start-up warning.**
+
+#### Added
+
+- `console_ws.tls` (`daemon/config.{h,cpp}`; `console_ws.tls: true`
+  without `tls.cert` / `tls.key` is a start-up error —
+  `WsPure::checkConsoleTls`). A certificate or key that does not load
+  keeps the console from starting, with the OpenSSL reason in the log.
+- `daemon/ws_console.cpp`: a connection is a `Conn` (the socket, or the
+  socket in TLS). Until the client has authenticated the socket is
+  non-blocking and every wait — the TLS handshake (`tlsAccept`) and the
+  header — is a `poll()` bounded by the same 15 s deadline, so a TLS
+  record trickled in byte by byte cannot hold `SSL_read()` / the
+  handshake past it; the session then runs on a blocking socket as
+  before, reading bytes TLS has already decrypted (`SSL_pending`) that
+  `select()` cannot see. Refusals before the handshake (too many
+  sessions / pending handshakes) close the connection instead of writing
+  cleartext to a TLS client.
+- `crated.8`, the README pair, `docs/trust-model{,.uk}.md`,
+  `crated.conf.sample` (which had no `console_ws` block).
+
+---
+
 ## [1.1.98] — 2026-12-06
 
 **A tenant's private devfs ruleset is deleted once its jail has ended,

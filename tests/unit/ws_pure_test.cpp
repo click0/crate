@@ -370,6 +370,16 @@ ATF_TEST_CASE_BODY(loopback_bind) {
   ATF_REQUIRE(!WsPure::isLoopbackBind(""));
 }
 
+// 1.1.99: console_ws.tls needs the HTTP listener's certificate and key.
+ATF_TEST_CASE_WITHOUT_HEAD(console_tls_config);
+ATF_TEST_CASE_BODY(console_tls_config) {
+  ATF_REQUIRE(WsPure::checkConsoleTls(false, "", "").empty());          // off: nothing needed
+  ATF_REQUIRE(WsPure::checkConsoleTls(true, "s.pem", "s.key").empty());
+  ATF_REQUIRE(!WsPure::checkConsoleTls(true, "", "s.key").empty());
+  ATF_REQUIRE(!WsPure::checkConsoleTls(true, "s.pem", "").empty());
+  ATF_REQUIRE(!WsPure::checkConsoleTls(true, "", "").empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, frame_rejects_payload_over_cap);
   ATF_ADD_TEST_CASE(tcs, sha1_known_vectors);
@@ -397,4 +407,5 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, handshake_deadline_is_total);
   ATF_ADD_TEST_CASE(tcs, peer_slots_cap_per_address);
   ATF_ADD_TEST_CASE(tcs, loopback_bind);
+  ATF_ADD_TEST_CASE(tcs, console_tls_config);
 }

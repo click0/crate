@@ -10,6 +10,8 @@
 #include "util.h"
 
 #include <openssl/evp.h>
+#include <openssl/ssl.h>    // 1.1.99: console_ws.tls
+#include <openssl/err.h>
 
 #include <cerrno>
 #include <arpa/inet.h>
@@ -95,28 +97,135 @@ std::string sha256hex(const std::string &input) {
   return "sha256:" + ss.str();
 }
 
-// Read until "\r\n\r\n" or until `cap` bytes are buffered. Returns the
-// header block (incl. the terminator) or "" if the client disconnected,
-// the cap was exceeded, or (1.1.92) the whole header did not arrive
-// within kHandshakeTimeoutSec — a deadline for the block, not per byte.
-// Still byte-at-a-time so nothing past the terminator is consumed.
-std::string readHttpHeaders(int fd, size_t cap = 8192) {
-  std::string buf;
-  buf.reserve(512);
-  char ch;
-  const long startMs = monotonicMs();
-  while (buf.size() < cap) {
+// 1.1.99: the server-side TLS context (console_ws.tls), or nullptr for
+// the cleartext console. Built once in WsConsole::start; session threads
+// are detached, so it is never freed.
+SSL_CTX *g_tlsCtx = nullptr;
+
+void setNonBlocking(int fd, bool on) {
+  int fl = ::fcntl(fd, F_GETFL);
+  if (fl < 0) return;
+  ::fcntl(fd, F_SETFL, on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
+}
+
+// 1.1.99: one console connection — the socket, wrapped in TLS when
+// console_ws.tls is on. Before authentication the socket is NON-blocking
+// and every wait is a poll() bounded by the handshake deadline (a TLS
+// record trickled in byte by byte would otherwise keep SSL_read() — and
+// SSL_accept() — in recv() for as long as it liked); the session runs on
+// a blocking socket, as before.
+struct Conn {
+  int  fd  = -1;
+  SSL *ssl = nullptr;
+
+  // Bytes TLS has already decrypted that select()/poll() cannot see.
+  bool pending() const { return ssl && SSL_pending(ssl) > 0; }
+
+  // >0: bytes read; 0: closed or failed; -1: nothing yet (non-blocking
+  // socket, or a TLS record that carried no application data).
+  ssize_t read(void *buf, size_t n) {
+    if (!ssl) {
+      ssize_t r = ::recv(fd, buf, n, 0);
+      if (r > 0) return r;
+      if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return -1;
+      return 0;
+    }
+    int r = SSL_read(ssl, buf, (int)n);
+    if (r > 0) return r;
+    int e = SSL_get_error(ssl, r);
+    return (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) ? -1 : 0;
+  }
+
+  // All of `data`, or give up (a peer that stops reading for 5 s at a
+  // stretch, a reset, a TLS error).
+  void writeAll(const std::string &data) {
+    size_t off = 0;
+    while (off < data.size()) {
+      short wait = 0;
+      if (ssl) {
+        int r = SSL_write(ssl, data.data() + off, (int)(data.size() - off));
+        if (r > 0) { off += (size_t)r; continue; }
+        int e = SSL_get_error(ssl, r);
+        if (e == SSL_ERROR_WANT_WRITE) wait = POLLOUT;
+        else if (e == SSL_ERROR_WANT_READ) wait = POLLIN;
+        else return;
+      } else {
+        ssize_t n = ::send(fd, data.data() + off, data.size() - off, MSG_NOSIGNAL);
+        if (n > 0) { off += (size_t)n; continue; }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) wait = POLLOUT;
+        else return;
+      }
+      struct pollfd p{};
+      p.fd = fd;
+      p.events = wait;
+      if (::poll(&p, 1, 5000) <= 0) return;
+    }
+  }
+
+  void close() {
+    if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); ssl = nullptr; }
+    if (fd >= 0) { ::close(fd); fd = -1; }
+  }
+};
+
+// Wait until `c` can be read, within the handshake deadline.
+bool waitReadable(Conn &c, long startMs) {
+  if (c.pending()) return true;
+  for (;;) {
     long left = WsPure::handshakeRemainingMs(startMs, monotonicMs(),
                                              kHandshakeTimeoutSec * 1000L);
-    if (left <= 0) return "";
+    if (left <= 0) return false;
     struct pollfd pfd{};
-    pfd.fd = fd;
+    pfd.fd = c.fd;
     pfd.events = POLLIN;
     int pr = ::poll(&pfd, 1, (int)left);
     if (pr < 0 && errno == EINTR) continue;
-    if (pr <= 0) return "";
-    ssize_t n = ::recv(fd, &ch, 1, 0);
-    if (n <= 0) return "";
+    return pr > 0;
+  }
+}
+
+// 1.1.99: the TLS handshake, on the non-blocking socket, within the same
+// deadline as the HTTP header.
+bool tlsAccept(Conn &c, long startMs) {
+  c.ssl = SSL_new(g_tlsCtx);
+  if (!c.ssl) return false;
+  SSL_set_fd(c.ssl, c.fd);
+  for (;;) {
+    int r = SSL_accept(c.ssl);
+    if (r == 1) return true;
+    int e = SSL_get_error(c.ssl, r);
+    short ev;
+    if (e == SSL_ERROR_WANT_READ) ev = POLLIN;
+    else if (e == SSL_ERROR_WANT_WRITE) ev = POLLOUT;
+    else return false;
+    long left = WsPure::handshakeRemainingMs(startMs, monotonicMs(),
+                                             kHandshakeTimeoutSec * 1000L);
+    if (left <= 0) return false;
+    struct pollfd p{};
+    p.fd = c.fd;
+    p.events = ev;
+    int pr = ::poll(&p, 1, (int)left);
+    if (pr < 0 && errno == EINTR) continue;
+    if (pr <= 0) return false;
+  }
+}
+
+// Read until "\r\n\r\n" or until `cap` bytes are buffered. Returns the
+// header block (incl. the terminator) or "" if the client disconnected,
+// the cap was exceeded, or (1.1.92) the whole header did not arrive
+// within kHandshakeTimeoutSec — a deadline for the block, not per byte;
+// 1.1.99: counted from `startMs`, the connection's accept, so a TLS
+// handshake and the header share it. Still byte-at-a-time so nothing
+// past the terminator is consumed.
+std::string readHttpHeaders(Conn &c, long startMs, size_t cap = 8192) {
+  std::string buf;
+  buf.reserve(512);
+  char ch;
+  while (buf.size() < cap) {
+    if (!waitReadable(c, startMs)) return "";
+    ssize_t n = c.read(&ch, 1);
+    if (n < 0) continue;        // nothing yet
+    if (n == 0) return "";
     buf += ch;
     if (buf.size() >= 4 && buf.compare(buf.size() - 4, 4, "\r\n\r\n") == 0)
       return buf;
@@ -124,13 +233,11 @@ std::string readHttpHeaders(int fd, size_t cap = 8192) {
   return "";
 }
 
+// Plain-socket write for the accept loop's early refusals.
 void writeAll(int fd, const std::string &data) {
-  size_t off = 0;
-  while (off < data.size()) {
-    ssize_t n = ::send(fd, data.data() + off, data.size() - off, MSG_NOSIGNAL);
-    if (n <= 0) return;
-    off += (size_t)n;
-  }
+  Conn c;
+  c.fd = fd;
+  c.writeAll(data);
 }
 
 // Extract `Authorization: Bearer <token>` from raw HTTP header bytes.
@@ -157,23 +264,24 @@ std::string extractJailName(const std::string &path) {
 // Run an interactive shell inside the jail and proxy bytes between
 // the WebSocket and the child PTY. Per-connection thread, blocks
 // until either side EOFs.
-void runJailSession(int wsFd, int jid) {
+void runJailSession(Conn &ws, int jid) {
+  const int wsFd = ws.fd;
   // Open a PTY pair; the child becomes session leader of the slave
   // and joins the jail before exec'ing /bin/sh -i.
   int master = ::posix_openpt(O_RDWR | O_NOCTTY);
   if (master < 0) {
-    writeAll(wsFd, WsPure::encodeCloseFrame(1011, "openpt failed"));
+    ws.writeAll(WsPure::encodeCloseFrame(1011, "openpt failed"));
     return;
   }
   if (::grantpt(master) != 0 || ::unlockpt(master) != 0) {
     ::close(master);
-    writeAll(wsFd, WsPure::encodeCloseFrame(1011, "grantpt/unlockpt failed"));
+    ws.writeAll(WsPure::encodeCloseFrame(1011, "grantpt/unlockpt failed"));
     return;
   }
   const char *slaveName = ::ptsname(master);
   if (!slaveName) {
     ::close(master);
-    writeAll(wsFd, WsPure::encodeCloseFrame(1011, "ptsname failed"));
+    ws.writeAll(WsPure::encodeCloseFrame(1011, "ptsname failed"));
     return;
   }
   std::string slaveNameCopy(slaveName);
@@ -185,7 +293,7 @@ void runJailSession(int wsFd, int jid) {
   pid_t pid = ::fork();
   if (pid < 0) {
     ::close(master);
-    writeAll(wsFd, WsPure::encodeCloseFrame(1011, "fork failed"));
+    ws.writeAll(WsPure::encodeCloseFrame(1011, "fork failed"));
     return;
   }
   if (pid == 0) {
@@ -215,20 +323,24 @@ void runJailSession(int wsFd, int jid) {
   std::string fromShell(4096, '\0');
   bool closed = false;
   while (!closed) {
+    // 1.1.99: bytes TLS already decrypted are invisible to select() —
+    // with some pending, only poll the PTY and read the WebSocket anyway.
+    const bool wsPending = ws.pending();
     fd_set rfds;
     FD_ZERO(&rfds);
     FD_SET(wsFd, &rfds);
     FD_SET(master, &rfds);
     int maxFd = wsFd > master ? wsFd : master;
-    timeval tv{1, 0};
+    timeval tv{wsPending ? 0 : 1, 0};
     int sel = ::select(maxFd + 1, &rfds, nullptr, nullptr, &tv);
     if (sel < 0) { if (errno == EINTR) continue; break; }
 
     // 1) WS -> PTY: read frames from the socket, decode, forward
     //    payload bytes to the master fd.
-    if (FD_ISSET(wsFd, &rfds)) {
+    if (wsPending || FD_ISSET(wsFd, &rfds)) {
       char rb[2048];
-      ssize_t n = ::recv(wsFd, rb, sizeof(rb), 0);
+      ssize_t n = ws.read(rb, sizeof(rb));
+      if (n < 0) continue;                  // a TLS record with no data
       if (n <= 0) { closed = true; break; }
       wsBuf.append(rb, (size_t)n);
       while (!wsBuf.empty()) {
@@ -242,7 +354,7 @@ void runJailSession(int wsFd, int jid) {
             closed = true;
             break;
           case WsPure::Opcode::Ping:
-            writeAll(wsFd, WsPure::encodeFrame(WsPure::Opcode::Pong, f.payload));
+            ws.writeAll(WsPure::encodeFrame(WsPure::Opcode::Pong, f.payload));
             break;
           case WsPure::Opcode::Pong:
             // ignore
@@ -261,7 +373,7 @@ void runJailSession(int wsFd, int jid) {
     if (FD_ISSET(master, &rfds)) {
       ssize_t n = ::read(master, &fromShell[0], fromShell.size());
       if (n <= 0) { closed = true; break; }
-      writeAll(wsFd, WsPure::encodeFrame(WsPure::Opcode::Binary,
+      ws.writeAll(WsPure::encodeFrame(WsPure::Opcode::Binary,
                                          fromShell.substr(0, (size_t)n)));
     }
   }
@@ -292,12 +404,19 @@ void runJailSession(int wsFd, int jid) {
 // peer's pre-auth handshake slot (1.1.92), given back before the
 // session starts.
 void handleClient(int fd, Config config, PendingSlot &slot) {
-  auto raw = readHttpHeaders(fd);
-  if (raw.empty()) { ::close(fd); return; }
+  // 1.1.99: one deadline from here for TLS + header; non-blocking until
+  // the client has authenticated.
+  const long startMs = monotonicMs();
+  Conn c;
+  c.fd = fd;
+  setNonBlocking(fd, true);
+  if (g_tlsCtx && !tlsAccept(c, startMs)) { c.close(); return; }
+  auto raw = readHttpHeaders(c, startMs);
+  if (raw.empty()) { c.close(); return; }
   auto hs = WsPure::parseHandshakeRequest(raw);
   if (!hs.ok) {
-    writeAll(fd, WsPure::buildHandshakeRejection(hs.failureReason));
-    ::close(fd);
+    c.writeAll(WsPure::buildHandshakeRejection(hs.failureReason));
+    c.close();
     return;
   }
 
@@ -309,15 +428,15 @@ void handleClient(int fd, Config config, PendingSlot &slot) {
   auto authHeader = extractAuthHeader(raw);
   if (!AuthPure::checkBearerAuthFull(authHeader, config.tokens, "admin",
                                      hs.path, (long)::time(nullptr), sha256hex)) {
-    writeAll(fd, WsPure::buildHandshakeRejection("authentication required"));
-    ::close(fd);
+    c.writeAll(WsPure::buildHandshakeRejection("authentication required"));
+    c.close();
     return;
   }
 
   auto jailName = extractJailName(hs.path);
   if (jailName.empty()) {
-    writeAll(fd, WsPure::buildHandshakeRejection("expected /api/v1/containers/<name>/console"));
-    ::close(fd);
+    c.writeAll(WsPure::buildHandshakeRejection("expected /api/v1/containers/<name>/console"));
+    c.close();
     return;
   }
 
@@ -336,16 +455,16 @@ void handleClient(int fd, Config config, PendingSlot &slot) {
       break;
     }
     if (!poolOk) {
-      writeAll(fd, WsPure::buildHandshakeRejection("token not allowed for this container's pool"));
-      ::close(fd);
+      c.writeAll(WsPure::buildHandshakeRejection("token not allowed for this container's pool"));
+      c.close();
       return;
     }
   }
 
   auto jail = JailQuery::getJailByName(jailName);
   if (!jail) {
-    writeAll(fd, WsPure::buildHandshakeRejection("container not found"));
-    ::close(fd);
+    c.writeAll(WsPure::buildHandshakeRejection("container not found"));
+    c.close();
     return;
   }
 
@@ -359,9 +478,10 @@ void handleClient(int fd, Config config, PendingSlot &slot) {
     ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, sizeof(none));  // 1.1.92
   }
   slot.release();   // 1.1.92: authenticated — no longer a pending handshake
-  writeAll(fd, WsPure::buildHandshakeResponse(WsPure::computeAcceptKey(hs.clientKey)));
-  runJailSession(fd, jail->jid);
-  ::close(fd);
+  setNonBlocking(fd, false);   // 1.1.99: the session runs blocking, as before
+  c.writeAll(WsPure::buildHandshakeResponse(WsPure::computeAcceptKey(hs.clientKey)));
+  runJailSession(c, jail->jid);
+  c.close();
 }
 
 void acceptLoop(Config config, int listenFd) {
@@ -406,7 +526,8 @@ void acceptLoop(Config config, int listenFd) {
     // The timeout is cleared after the handshake — a console session
     // is legitimately idle for hours.
     if (g_activeSessions.load() >= kMaxActiveSessions) {
-      writeAll(cfd, WsPure::buildHandshakeRejection("too many console sessions"));
+      if (!g_tlsCtx)   // 1.1.99: a TLS client cannot read a cleartext answer
+        writeAll(cfd, WsPure::buildHandshakeRejection("too many console sessions"));
       ::close(cfd);
       continue;
     }
@@ -419,7 +540,8 @@ void acceptLoop(Config config, int listenFd) {
     {
       std::lock_guard<std::mutex> lk(g_peerMu);
       if (!g_peerSlots.tryAcquire(peer, kMaxPendingPerPeer)) {
-        writeAll(cfd, WsPure::buildHandshakeRejection("too many pending console handshakes from this address"));
+        if (!g_tlsCtx)   // 1.1.99
+          writeAll(cfd, WsPure::buildHandshakeRejection("too many pending console handshakes from this address"));
         ::close(cfd);
         continue;
       }
@@ -491,15 +613,43 @@ int openListenSocket(const std::string &host, unsigned port) {
 
 bool WsConsole::start(const Config &config) {
   if (config.consoleWsPort == 0) return false;
+  // 1.1.99: console_ws.tls — the same certificate and key as the HTTP
+  // listener (tls.cert / tls.key), TLS 1.2 or later; with tls.ca a client
+  // certificate signed by it is required, as on the HTTP listener.
+  if (config.consoleWsTls && !g_tlsCtx) {
+    SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+    bool ok = ctx != nullptr
+           && SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) == 1
+           && SSL_CTX_use_certificate_chain_file(ctx, config.tlsCert.c_str()) == 1
+           && SSL_CTX_use_PrivateKey_file(ctx, config.tlsKey.c_str(), SSL_FILETYPE_PEM) == 1
+           && SSL_CTX_check_private_key(ctx) == 1;
+    if (ok && !config.tlsCa.empty()) {
+      ok = SSL_CTX_load_verify_locations(ctx, config.tlsCa.c_str(), nullptr) == 1;
+      SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
+    }
+    if (!ok) {
+      char err[256] = "";
+      ERR_error_string_n(ERR_get_error(), err, sizeof(err));
+      std::cerr << "crated: console_ws.tls: cannot load tls.cert / tls.key"
+                << (config.tlsCa.empty() ? "" : " / tls.ca") << ": " << err
+                << " — the console is not started" << std::endl;
+      if (ctx) SSL_CTX_free(ctx);
+      return false;
+    }
+    SSL_CTX_set_mode(ctx, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+    g_tlsCtx = ctx;
+  }
+
   int fd = openListenSocket(config.consoleWsBind, config.consoleWsPort);
   if (fd < 0) return false;
 
   // 1.1.92: the console speaks cleartext and its handshake carries an
   // admin bearer token that opens a root shell in any container.
-  if (!WsPure::isLoopbackBind(config.consoleWsBind))
+  // 1.1.99: unless console_ws.tls is on.
+  if (!g_tlsCtx && !WsPure::isLoopbackBind(config.consoleWsBind))
     std::cerr << "crated: warning: console_ws listens on '" << config.consoleWsBind
               << "' without TLS — the admin token crosses the network in clear; "
-                 "bind 127.0.0.1 and tunnel (ssh -L) instead" << std::endl;
+                 "set console_ws.tls, or bind 127.0.0.1 and tunnel (ssh -L)" << std::endl;
 
   // 1.1.26: do NOT set SIGCHLD to SIG_IGN here. It is process-wide: on
   // FreeBSD it flags PS_NOCLDWAIT, children are auto-reaped by the

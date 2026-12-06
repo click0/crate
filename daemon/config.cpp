@@ -2,6 +2,7 @@
 
 #include "config.h"
 #include "socket_perms_pure.h"
+#include "ws_pure.h"           // 1.1.99: checkConsoleTls
 #include "../lib/auth_pure.h"
 #include "../lib/retune_pure.h"
 
@@ -141,7 +142,11 @@ Config Config::load(const std::string &path) {
       cfg.consoleWsPort = cons["port"].as<unsigned>();
     if (cons["bind"])
       cfg.consoleWsBind = cons["bind"].as<std::string>();
+    if (cons["tls"])   // 1.1.99
+      cfg.consoleWsTls = cons["tls"].as<bool>();
   }
+  if (auto e = WsPure::checkConsoleTls(cfg.consoleWsTls, cfg.tlsCert, cfg.tlsKey); !e.empty())
+    throw std::runtime_error(e);   // 1.1.99
 
   if (auto socks = root["control_sockets"]) {
     if (!socks.IsSequence())

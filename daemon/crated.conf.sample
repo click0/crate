@@ -92,6 +92,15 @@ listen:
 #     cache_seconds: 5
 #     require_token: false
 
+## WebSocket console (interactive shell in a container; admin token).
+## Off unless port is set. Cleartext unless tls: true (1.1.99), which
+## serves wss:// with the tls.cert / tls.key above (and requires a client
+## certificate when tls.ca is set). Keep a cleartext console on loopback.
+# console_ws:
+#     port: 9802
+#     bind: 127.0.0.1
+#     tls: false
+
 log:
     file: /var/log/crated.log
     level: info

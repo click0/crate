@@ -336,10 +336,14 @@ jail, so its gate is load-bearing. It requires an `admin` bearer token
 the token (`PoolPure::inferPool` / `tokenAllowsContainer`,
 `handleClient()`, `daemon/ws_console.cpp`).
 
-The listener has **no TLS**: that admin token crosses the network in
-clear unless the console is bound to loopback (the default,
-`console_ws.bind: 127.0.0.1`) and reached through a tunnel; since 1.1.92
-`crated` warns at start-up on a non-loopback bind. Pre-auth, the
+Without `console_ws.tls` (1.1.99; off by default) the listener speaks
+cleartext and that admin token crosses the network in clear unless the
+console is bound to loopback (the default, `console_ws.bind: 127.0.0.1`)
+and reached through a tunnel; `crated` warns at start-up on a cleartext
+non-loopback bind. With it, the console serves `wss://` with the HTTP
+listener's `tls.cert` / `tls.key` (TLS 1.2+), and with `tls.ca` requires
+a client certificate signed by it; the TLS handshake counts against the
+same pre-auth deadline as the header (`tlsAccept()`, `Conn`). Pre-auth, the
 handshake has a 15 s total deadline and one peer address may hold at
 most 4 handshakes in progress (`readHttpHeaders()`, `acceptLoop()`,
 `WsPure::PeerSlots`), so a slow or idle client cannot pin the 64
