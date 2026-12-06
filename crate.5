@@ -107,6 +107,10 @@ Clean up orphaned resources: jail and
 directories without a jail
 .Pq one a running Cm crate run or Cm crate create still holds is skipped ,
 interface records, firewall rules, leases, registry entries, pf anchors.
+The ZFS clone of a
+.Cm run Fl -warm-base
+that was killed before its teardown, still mounted on its jail
+directory, is destroyed the way the run would have done it (1.1.106).
 Use
 .Fl n
 for dry-run.
@@ -227,6 +231,22 @@ inside the clone are the source jail's files, which its root could
 have rewritten to grant the template shares, scripts,
 .Va allow.*
 or host directories.
+.Pp
+A
+.Cm run Fl -warm-base
+destroys its clone when it ends, with the snapshots
+.Cm backup ,
+.Cm replicate ,
+.Cm snapshot create
+or
+.Cm template warm
+took of it; before 1.1.106 a snapshot made the clone stay, mounted.
+A template warmed from such a run without
+.Fl -promote
+is promoted then, so that it outlives the run's clone: the snapshots
+it was cloned from become its own, and the template's
+.Li @warmrun- Ns *
+snapshot stays as its origin.
 .It Cm template trust Ar dataset Fl -spec Ar file.crate
 Record the spec a warm template made before 1.1.75
 .Pq or by hand
@@ -1482,8 +1502,14 @@ command is reported and the teardown goes on.
 Either a command string
 .Pq the short form
 or a map.
-The command runs inside the jail as root; exit status 0 means
-healthy.
+The command runs inside the jail as the run user
+.Pq Sy run/user ;
+exit status 0 means healthy.
+Before 1.1.106 the check at start-up ran as the operator
+.Pq root for a root operator
+and the background one as the run user.
+A check that needs root inside the jail needs
+.Sy run/user : Li root .
 Service-only containers are monitored in the background and the
 state is shown by
 .Cm crate list
@@ -1496,9 +1522,14 @@ Required in the map form.
 Seconds between checks; default 30, must be at least 1.
 .It Sy healthcheck/timeout
 Seconds before a check counts as failed; default 5.
+The check gets SIGTERM then, and SIGKILL 10 seconds later.
 .It Sy healthcheck/retries
 Consecutive failures before the container is marked unhealthy;
-default 3.
+default 3, 0 counts as 1.
+The same count holds for the wait at start-up and for the background
+monitor (before 1.1.106 the start-up made
+.Sy retries
++ 1 attempts).
 .It Sy healthcheck/start_period
 Grace period in seconds before the first check; default 0.
 .El

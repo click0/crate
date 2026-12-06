@@ -5,6 +5,7 @@
 #include <atf-c++.hpp>
 
 #include <string>
+#include <vector>
 
 using WarmPure::buildCloneArgv;
 using WarmPure::buildPromoteArgv;
@@ -205,7 +206,66 @@ ATF_TEST_CASE_BODY(trusted_store_paths)
   ATF_REQUIRE(v == want);
 }
 
+// 1.1.106: the run clone's teardown — which dataset to promote, which
+// snapshots go with `zfs destroy -r`, and what `crate clean` may destroy.
+ATF_TEST_CASE_WITHOUT_HEAD(run_clone_teardown);
+ATF_TEST_CASE_BODY(run_clone_teardown)
+{
+  const std::string c = "zroot/var/run/crate/0/jail-web-1a2b3c4d";
+  {
+    auto v = WarmPure::buildRunCloneSnapshotsArgv(c);
+    std::vector<std::string> want = {"/sbin/zfs", "list", "-H", "-o", "name,clones", "-t", "snapshot",
+                                     "-s", "createtxg", "-d", "1", c};
+    ATF_REQUIRE(v == want);
+    auto d = WarmPure::buildDestroyRunCloneArgv(c);
+    std::vector<std::string> wantD = {"/sbin/zfs", "destroy", "-r", c};
+    ATF_REQUIRE(d == wantD);
+    auto o = WarmPure::buildOriginArgv(c);
+    std::vector<std::string> wantO = {"/sbin/zfs", "get", "-H", "-o", "value", "origin", c};
+    ATF_REQUIRE(o == wantO);
+  }
+  // no snapshots, or snapshots nobody cloned: nothing to promote
+  ATF_REQUIRE_EQ(WarmPure::runCloneHeir("", c), std::string(""));
+  const std::string plain = c + "@backup-2026-12-06T10:00:00Z\t-\n" + c + "@mine\t\n";
+  ATF_REQUIRE_EQ(WarmPure::runCloneHeir(plain, c), std::string(""));
+  auto snaps = WarmPure::runCloneSnapshots(plain, c);
+  ATF_REQUIRE_EQ(snaps.size(), (size_t)2);
+  ATF_REQUIRE_EQ(snaps[0], c + "@backup-2026-12-06T10:00:00Z");
+  ATF_REQUIRE_EQ(snaps[1], c + "@mine");
+  // a template warmed from the running jail: promote it
+  const std::string one = plain + c + "@warm-2026-12-06T11:00:00Z\tzroot/tpl/web2\n";
+  ATF_REQUIRE_EQ(WarmPure::runCloneHeir(one, c), std::string("zroot/tpl/web2"));
+  // the newest snapshot with clones wins (promoting it takes the older
+  // ones along); its first plain clone is the one
+  const std::string two = c + "@warm-a\tzroot/tpl/old\n" + c + "@x\t-\n"
+                        + c + "@warm-b\tzroot/tpl/new1,zroot/tpl/new2\n" + c + "@y\t-\r\n";
+  ATF_REQUIRE_EQ(WarmPure::runCloneHeir(two, c), std::string("zroot/tpl/new1"));
+  ATF_REQUIRE_EQ(WarmPure::runCloneSnapshots(two, c).size(), (size_t)4);
+  // lines of another dataset (a child, a sibling with the same prefix)
+  // and names that are not dataset names do not count
+  const std::string other = c + "/data@s\tzroot/tpl/child\n" + c + "x@s\tzroot/tpl/sib\n"
+                          + c + "@s\t-rf,zroot/a@b,zroot//c\n" + c + "\tzroot/tpl/no\n";
+  ATF_REQUIRE_EQ(WarmPure::runCloneHeir(other, c), std::string(""));
+  ATF_REQUIRE_EQ(WarmPure::runCloneSnapshots(other, c).size(), (size_t)1);
+  // a bad name is skipped, the next clone of the same snapshot is taken
+  ATF_REQUIRE_EQ(WarmPure::runCloneHeir(c + "@s\t-x,zroot/tpl/ok\n", c), std::string("zroot/tpl/ok"));
+
+  // crate clean: only "<parent>/<dirName>" cloned from a @warmrun-* snapshot
+  const std::string origin = "zroot/tpl/web@warmrun-2026-12-06T09:00:00Z";
+  ATF_REQUIRE(WarmPure::isRunClone(c, "jail-web-1a2b3c4d", origin));
+  ATF_REQUIRE(!WarmPure::isRunClone(c, "jail-web-1a2b3c4d", "-"));              // not a clone
+  ATF_REQUIRE(!WarmPure::isRunClone(c, "jail-web-1a2b3c4d", ""));
+  ATF_REQUIRE(!WarmPure::isRunClone(c, "jail-web-1a2b3c4d", "zroot/tpl/web@warm-2026"));   // a template
+  ATF_REQUIRE(!WarmPure::isRunClone(c, "jail-web-1a2b3c4d", "zroot/tpl/web@warmrun-"));
+  ATF_REQUIRE(!WarmPure::isRunClone(c, "jail-web-ffff0000", origin));           // another directory
+  ATF_REQUIRE(!WarmPure::isRunClone("zroot/home", "jail-web-1a2b3c4d", origin));
+  ATF_REQUIRE(!WarmPure::isRunClone("jail-web-1a2b3c4d", "jail-web-1a2b3c4d", origin));   // no parent
+  ATF_REQUIRE(!WarmPure::isRunClone("zroot/x/data-jail-web-1a2b3c4d", "jail-web-1a2b3c4d", origin));
+  ATF_REQUIRE(!WarmPure::isRunClone("zroot/x/web", "web", "zroot/t@warmrun-x"));   // not jail-*
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, run_clone_teardown);
   ATF_ADD_TEST_CASE(tcs, trusted_store_paths);
   ATF_ADD_TEST_CASE(tcs, template_dataset_typical);
   ATF_ADD_TEST_CASE(tcs, template_dataset_invalid);

@@ -586,8 +586,25 @@ ATF_TEST_CASE_BODY(jail_is_container)
 	ATF_REQUIRE(!jailIsContainer(byName, "", 0));
 }
 
+// 1.1.106: one healthcheck probe and the verdict rule shared by the
+// start-up wait and the background monitor.
+ATF_TEST_CASE_WITHOUT_HEAD(healthcheck_probe_and_verdict);
+ATF_TEST_CASE_BODY(healthcheck_probe_and_verdict)
+{
+  using V = std::vector<std::string>;
+  ATF_REQUIRE(RunPure::healthcheckArgv("pgrep -q nginx", 0) == (V{"/bin/sh", "-c", "pgrep -q nginx"}));
+  // with -k: a probe that ignores TERM is killed 10 s later
+  ATF_REQUIRE(RunPure::healthcheckArgv("fetch -qo /dev/null http://127.0.0.1/", 5)
+              == (V{"/usr/bin/timeout", "-k", "10", "5", "/bin/sh", "-c", "fetch -qo /dev/null http://127.0.0.1/"}));
+  // `retries` failures in a row are the verdict; 0 means the first failure
+  ATF_REQUIRE_EQ(RunPure::healthcheckFailureLimit(3), 3u);
+  ATF_REQUIRE_EQ(RunPure::healthcheckFailureLimit(1), 1u);
+  ATF_REQUIRE_EQ(RunPure::healthcheckFailureLimit(0), 1u);
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+  ATF_ADD_TEST_CASE(tcs, healthcheck_probe_and_verdict);
 	ATF_ADD_TEST_CASE(tcs, jail_is_container);
 	ATF_ADD_TEST_CASE(tcs, console_argv);
 	ATF_ADD_TEST_CASE(tcs, jail_limits);

@@ -131,6 +131,84 @@ std::string warmRunCloneName(const std::string &parentDataset,
   return parentDataset + "/jail-" + jailName + "-" + hex;
 }
 
+// --- 1.1.106: the run clone's teardown ---
+
+namespace {
+
+// A dataset name as zfs(8) prints it: no '@' / '#', no empty segment, and
+// no leading '-' (it goes into an argv). The alphabet is the template one.
+bool plainDatasetName(const std::string &ds) {
+  return !ds.empty() && ds.front() != '-' && validateTemplateDataset(ds).empty();
+}
+
+// One "<clone>@<snap>\t<clones>" line of the listing; false for others.
+bool splitSnapshotLine(std::string line, const std::string &clone,
+                       std::string &snap, std::string &clones) {
+  while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+    line.pop_back();
+  auto tab = line.find('\t');
+  snap = line.substr(0, tab);
+  clones = tab == std::string::npos ? std::string() : line.substr(tab + 1);
+  if (clones == "-") clones.clear();
+  const std::string prefix = clone + "@";
+  return snap.size() > prefix.size() && snap.compare(0, prefix.size(), prefix) == 0
+      && snap.find_first_of(" \t", prefix.size()) == std::string::npos;
+}
+
+}
+
+std::vector<std::string> buildRunCloneSnapshotsArgv(const std::string &clone) {
+  return {CRATE_PATH_ZFS, "list", "-H", "-o", "name,clones", "-t", "snapshot",
+          "-s", "createtxg", "-d", "1", clone};
+}
+
+std::string runCloneHeir(const std::string &listing, const std::string &clone) {
+  std::string heir;
+  std::istringstream in(listing);
+  std::string line, snap, clones;
+  while (std::getline(in, line)) {
+    if (!splitSnapshotLine(line, clone, snap, clones) || clones.empty()) continue;
+    // the first plain name of this snapshot's clones; a later (newer)
+    // snapshot with clones replaces it
+    std::istringstream cs(clones);
+    std::string c;
+    while (std::getline(cs, c, ','))
+      if (plainDatasetName(c) && c != clone) { heir = c; break; }
+  }
+  return heir;
+}
+
+std::vector<std::string> runCloneSnapshots(const std::string &listing, const std::string &clone) {
+  std::vector<std::string> out;
+  std::istringstream in(listing);
+  std::string line, snap, clones;
+  while (std::getline(in, line))
+    if (splitSnapshotLine(line, clone, snap, clones))
+      out.push_back(snap);
+  return out;
+}
+
+std::vector<std::string> buildDestroyRunCloneArgv(const std::string &clone) {
+  return {CRATE_PATH_ZFS, "destroy", "-r", clone};
+}
+
+std::vector<std::string> buildOriginArgv(const std::string &dataset) {
+  return {CRATE_PATH_ZFS, "get", "-H", "-o", "value", "origin", dataset};
+}
+
+bool isRunClone(const std::string &dataset, const std::string &dirName,
+                const std::string &origin) {
+  if (dirName.compare(0, 5, "jail-") != 0 || dirName.size() <= 5) return false;
+  if (!plainDatasetName(dataset)) return false;
+  const std::string tail = "/" + dirName;
+  if (dataset.size() <= tail.size()
+      || dataset.compare(dataset.size() - tail.size(), tail.size(), tail) != 0)
+    return false;
+  auto at = origin.find('@');
+  if (at == std::string::npos || at == 0) return false;
+  return origin.compare(at + 1, 8, "warmrun-") == 0 && origin.size() > at + 9;
+}
+
 // --- 1.1.75: trusted spec store ---
 
 std::string trustedStoreDir() { return "/var/db/crate/warm"; }

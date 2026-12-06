@@ -17,6 +17,8 @@
 #include "run_pure.h"   // 1.1.72: jailXnamePid
 #include "runtime_paths_pure.h"   // 1.1.73: rootJailsRoot
 #include "util.h"
+#include "warm_pure.h"   // 1.1.106: a killed warm-base run's clone
+#include "warm_run.h"
 #include "err.h"
 
 #include <rang.hpp>
@@ -95,6 +97,38 @@ bool cleanCrates(const Args &args) {
         if (DirLock::isLocked(fullPath)) {
           std::cout << "  in use (a crate run/create holds it): " << fullPath << " — skipped" << std::endl;
           continue;
+        }
+        // 1.1.106: a `crate run --warm-base` killed before its teardown
+        // left its ZFS clone mounted here. rmdirHier refuses a mount point
+        // (1.1.72), so it was reported on every clean and never went:
+        // destroy it the way the run's own teardown does.
+        if (auto ds = Util::Fs::getZfsDatasetMountedAt(fullPath); !ds.empty()) {
+          std::string origin;
+          try {
+            origin = Util::stripTrailingSpace(
+              Util::execCommandGetOutput(WarmPure::buildOriginArgv(ds), "zfs get origin"));
+          } catch (...) {}
+          if (WarmPure::isRunClone(ds, name, origin)) {
+            // what the killed run mounted inside (devfs, shares) stays the
+            // operator's to unmount, as for rmdirHier
+            std::vector<std::string> inner;
+            for (const auto &m : Util::Fs::mountsUnder(fullPath))
+              if (m != fullPath) inner.push_back(m);
+            if (!inner.empty()) {
+              std::cerr << rang::fg::yellow << "  warning: the warm-base clone " << ds << " on " << fullPath
+                        << " still has file systems mounted under it (" << inner[0] << (inner.size() > 1 ? ", …" : "")
+                        << ") — not destroyed; unmount them and run again" << rang::style::reset << std::endl;
+              continue;
+            }
+            if (dryRun) {
+              std::cout << "  [dry-run] would destroy the warm-base clone " << ds << " (on " << fullPath
+                        << ")" << std::endl;
+            } else {
+              std::cout << "  destroying the warm-base clone " << ds << " (on " << fullPath << ")" << std::endl;
+              if (WarmRun::destroyClone(ds, origin, true)) cleaned++;
+            }
+            continue;
+          }
         }
         // Orphaned directory
         if (dryRun) {

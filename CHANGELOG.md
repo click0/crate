@@ -6,6 +6,53 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.106] — 2026-12-06
+
+**A `--warm-base` run no longer leaves its ZFS clone behind, and the
+healthcheck runs as one user with one retry count (TODO §7). The run's
+clone went with a plain `zfs destroy`, which ZFS refuses while the
+clone has snapshots — and a `crate backup`, `replicate`, `snapshot
+create` or `template warm` of the running jail makes one: the clone
+stayed mounted on the jail directory, the template's @warmrun-*
+snapshot stayed pinned, and `crate clean` could only report the mount
+point. The healthcheck at start-up ran as the operator (root for a
+root operator), the background monitor as the run user (`crate`), so a
+check that needed root passed at start and failed afterwards; the
+start-up also made `retries` + 1 attempts where the monitor gave up
+after `retries`.**
+
+#### Fixed
+
+- The run's teardown (`WarmRun::destroyClone`, shared with `crate
+  clean`) promotes a dataset cloned from one of the clone's snapshots —
+  a template warmed from the running jail without `--promote` — so that
+  it outlives the run (`WarmPure::runCloneHeir`: a clone of the newest
+  snapshot that has one; promoting it moves the older snapshots too),
+  then destroys the clone with `zfs destroy -r`, listing the snapshots
+  that go with it. The template's @warmrun-* snapshot is destroyed as
+  before, or kept when a promoted dataset is now cloned from it.
+- `crate clean` destroys the clone of a `--warm-base` run that was
+  killed before its teardown: a dataset mounted on an orphaned
+  `jail-<name>-<hex>` directory, named `<parent>/jail-<name>-<hex>` and
+  cloned from a `@warmrun-*` snapshot (`WarmPure::isRunClone`). Any
+  other dataset mounted there is still only reported.
+- The healthcheck at start-up runs as the run user, like the background
+  monitor; `run/user: root` is the way to a check that needs root.
+  Both mark the container unhealthy after `retries` consecutive
+  failures (`RunPure::healthcheckFailureLimit`, 0 counts as 1). The
+  monitor continues from the start-up verdict instead of waiting
+  `start_period` a second time and repeating the verdict on the status
+  channel.
+- A healthcheck probe runs behind `timeout -k 10` (`RunPure::
+  healthcheckArgv`, the `run/timeout` prefix): without -k a probe that
+  ignored SIGTERM held the check — and the start-up — forever.
+- crate.5: `clean`, `template warm` (what happens to a run's clone and
+  a template warmed from it), `healthcheck` ("runs as root" was not
+  true under rootless nor for the monitor), `healthcheck/timeout`,
+  `healthcheck/retries`.
+- TODO: the run snapshot's name, which has one-second resolution (two
+  runs of one template in the same second collide), as LOW.
+
 ## [1.1.105] — 2026-12-06
 
 **`crate throttle` works on crate's jails, and `crate run` cleans up

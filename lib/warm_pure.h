@@ -121,6 +121,45 @@ std::string warmRunCloneName(const std::string &parentDataset,
                              const std::string &jailName,
                              const std::string &hex);
 
+// --- 1.1.106: the run clone's teardown ---
+//
+// The clone used to go with a plain `zfs destroy <clone>`, which ZFS
+// refuses while the clone has snapshots — and a `crate backup`,
+// `replicate`, `snapshot create` or `template warm` of the running jail
+// leaves one. The clone then stayed mounted on the jail directory with
+// its @warmrun-* snapshot pinned, and `crate clean` could only report
+// the mount point. Now a dataset cloned from one of the clone's
+// snapshots (a `template warm` without --promote) is promoted first, so
+// it outlives the run, and the clone goes with `zfs destroy -r`.
+
+// `zfs list -H -o name,clones -t snapshot -s createtxg -d 1 <clone>`
+std::vector<std::string> buildRunCloneSnapshotsArgv(const std::string &clone);
+
+// The dataset to promote so that nothing depends on `clone` any more: the
+// first clone of the newest snapshot that has one. Promoting it moves that
+// snapshot and every older one to it, so the clones of older snapshots
+// follow. "" when no snapshot of `clone` has a clone. `listing` is the
+// output of buildRunCloneSnapshotsArgv; lines of other datasets and names
+// that are not plain dataset names are skipped.
+std::string runCloneHeir(const std::string &listing, const std::string &clone);
+
+// The snapshots of `clone` in `listing` ("<clone>@<name>"), oldest first.
+std::vector<std::string> runCloneSnapshots(const std::string &listing, const std::string &clone);
+
+// `zfs destroy -r <clone>` — the clone and the snapshots it still has.
+std::vector<std::string> buildDestroyRunCloneArgv(const std::string &clone);
+
+// `zfs get -H -o value origin <dataset>`
+std::vector<std::string> buildOriginArgv(const std::string &dataset);
+
+// For `crate clean`: whether `dataset`, mounted on the jail directory
+// named `dirName`, is a run clone a killed `crate run --warm-base` left:
+// its name is "<parent>/<dirName>" with dirName "jail-<name>-<hex>"
+// (warmRunCloneName), and its origin is a "<template>@warmrun-…"
+// snapshot (warmRunSnapshotSuffix).
+bool isRunClone(const std::string &dataset, const std::string &dirName,
+                const std::string &origin);
+
 // --- 1.1.75: the trusted spec of a warm template ---
 //
 // `crate run --warm-base` read +CRATE.SPEC and +CRATE.THIN from the
