@@ -192,12 +192,10 @@ The bhyve/VM track is in TODO2.
   jail name and the VNC / WS ports to anyone who reaches the TCP
   listener. Flip the default (with a release note) once scrapers have
   had a release to add a token.
-* (MED, left open by 1.1.92) the ws-console has no TLS. 1.1.92 made the
-  docs and crated.8 bind it to loopback and warns at start-up on a
-  non-loopback bind, but an operator who binds "::" still sends the admin
-  token that opens a root shell in clear. Fix: TLS on the console
-  listener (reuse tls.cert / tls.key), or refuse a non-loopback bind
-  without it.
+* (LOW, left open by 1.1.99) console_ws.tls is off by default, so a
+  console bound to a non-loopback address without it still takes the
+  admin token in clear (crated warns at start-up). Once clients have had
+  a release to move to wss://, refuse a cleartext non-loopback bind.
 * (LOW, plausible, left open by 1.1.92) the HTTP listener on :9800
   (cpp-httplib) bounds reads per recv(2) like the console did before
   1.1.92; a client trickling header bytes may hold one of the

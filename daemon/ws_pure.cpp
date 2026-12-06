@@ -374,4 +374,13 @@ bool isLoopbackBind(const std::string &host) {
   return dots == 3;
 }
 
+std::string checkConsoleTls(bool consoleTls, const std::string &cert,
+                            const std::string &key) {
+  if (!consoleTls) return "";
+  if (cert.empty() || key.empty())
+    return "console_ws.tls: true needs tls.cert and tls.key (the console uses the "
+           "HTTP listener's certificate)";
+  return "";
+}
+
 } // namespace WsPure

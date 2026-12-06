@@ -145,4 +145,10 @@ private:
 // warns at start-up when this is false.
 bool isLoopbackBind(const std::string &host);
 
+// 1.1.99: console_ws.tls takes its certificate and key from tls.cert /
+// tls.key; "" when the pair is usable as configured, else the start-up
+// error.
+std::string checkConsoleTls(bool consoleTls, const std::string &cert,
+                            const std::string &key);
+
 } // namespace WsPure

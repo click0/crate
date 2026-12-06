@@ -265,7 +265,8 @@ auth:
 
 console_ws:
     port: 9802
-    bind: 127.0.0.1       # no TLS: keep on loopback, tunnel in
+    bind: 127.0.0.1       # loopback, or tls: true (tls.cert / tls.key)
+    # tls: true           # 1.1.99: wss:// with the HTTP listener's certificate
 
 metrics:
     cache_seconds: 5      # serve the last /metrics collection; 0..300, 0 = off
@@ -335,12 +336,23 @@ skipped the mode fixup entirely when none of the three keys was set.
 .It
 The WebSocket console listener is disabled by default
 .Pq Ar console_ws.port = 0 .
-It has no TLS, and its handshake carries an admin token that opens a
-root shell in a container; bind it to loopback
+Its handshake carries an admin token that opens a root shell in a
+container.
+Either turn on
+.Ar console_ws.tls
+.Pq 1.1.99 ;
+the console then uses the HTTP listener's
+.Ar tls.cert
+and
+.Ar tls.key ,
+TLS 1.2 or later, and with
+.Ar tls.ca
+it requires a client certificate signed by it, or keep it on loopback
 .Pq the default, Ar console_ws.bind = 127.0.0.1
 and reach it through a tunnel.
 .Nm
-warns at start-up when the bind address is not loopback
+warns at start-up when a cleartext console is bound to a non-loopback
+address
 .Pq 1.1.92 .
 The handshake has a 15 second total deadline, and one peer address may
 have at most four handshakes in progress
