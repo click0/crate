@@ -17,6 +17,8 @@
 #include "run_pure.h"   // 1.1.72: jailXnamePid
 #include "runtime_paths_pure.h"   // 1.1.73: rootJailsRoot
 #include "util.h"
+#include "warm_pure.h"   // 1.1.106: a killed warm-base run's clone
+#include "warm_run.h"
 #include "err.h"
 
 #include <rang.hpp>
@@ -29,6 +31,7 @@
 
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -72,6 +75,26 @@ bool cleanCrates(const Args &args) {
     ::closedir(top);
   }
   for (const auto &jailDir : jailDirs) {
+    // 1.1.106: the datasets directly under the one holding this directory,
+    // with their origins — where a --warm-base run's clone lives (one quiet
+    // `zfs list` per directory, asked only when an orphan needs it)
+    std::string parentDs;
+    std::map<std::string, std::string> childOrigins;
+    bool childOriginsRead = false;
+    auto originOf = [&](const std::string &ds) -> std::string {
+      if (!childOriginsRead) {
+        childOriginsRead = true;
+        if (!parentDs.empty())
+          try {
+            childOrigins = WarmPure::parseNameOrigin(Util::execCommandGetOutput(
+              WarmPure::buildChildOriginsArgv(parentDs), "list the datasets of the jails directory"));
+          } catch (...) {}
+      }
+      auto it = childOrigins.find(ds);
+      return it == childOrigins.end() ? std::string() : it->second;
+    };
+    if (Util::Fs::isOnZfs(jailDir))
+      parentDs = Util::Fs::getZfsDataset(jailDir);
     DIR *dir = ::opendir(jailDir.c_str());
     if (dir) {
       struct dirent *ent;
@@ -95,6 +118,42 @@ bool cleanCrates(const Args &args) {
         if (DirLock::isLocked(fullPath)) {
           std::cout << "  in use (a crate run/create holds it): " << fullPath << " — skipped" << std::endl;
           continue;
+        }
+        // 1.1.106: a `crate run --warm-base` killed before its teardown
+        // left its ZFS clone mounted here. rmdirHier refuses a mount point
+        // (1.1.72), so it was reported on every clean and never went:
+        // destroy it the way the run's own teardown does. A clone that is
+        // no longer mounted there (unmounted by hand) is found by its name,
+        // <dataset of the jails directory>/<directory name>.
+        std::string ds = Util::Fs::getZfsDatasetMountedAt(fullPath);
+        if (ds.empty() && !parentDs.empty() && name.compare(0, 5, "jail-") == 0)
+          ds = parentDs + "/" + name;
+        if (!ds.empty()) {
+          const std::string origin = originOf(ds);
+          if (WarmPure::isRunClone(ds, name, origin)) {
+            // what the killed run mounted inside (devfs, shares) stays the
+            // operator's to unmount, as for rmdirHier
+            std::vector<std::string> inner;
+            for (const auto &m : Util::Fs::mountsUnder(fullPath))
+              if (m != fullPath) inner.push_back(m);
+            if (!inner.empty()) {
+              std::cerr << rang::fg::yellow << "  warning: the warm-base clone " << ds << " on " << fullPath
+                        << " still has file systems mounted under it (" << inner[0] << (inner.size() > 1 ? ", …" : "")
+                        << ") — not destroyed; unmount them and run again" << rang::style::reset << std::endl;
+              continue;
+            }
+            if (dryRun) {
+              std::cout << "  [dry-run] would destroy the warm-base clone " << ds << " (on " << fullPath
+                        << ")" << std::endl;
+            } else {
+              std::cout << "  destroying the warm-base clone " << ds << " (on " << fullPath << ")" << std::endl;
+              if (WarmRun::destroyClone(ds, origin, true)) {
+                cleaned++;
+                ::rmdir(fullPath.c_str());   // the mount point, empty now (a non-empty one stays)
+              }
+            }
+            continue;
+          }
         }
         // Orphaned directory
         if (dryRun) {

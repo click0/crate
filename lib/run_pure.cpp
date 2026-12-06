@@ -418,6 +418,16 @@ bool runTimedOut(unsigned seconds, int exitCode) {
   return seconds > 0 && exitCode == kRunTimeoutExitCode;
 }
 
+std::vector<std::string> healthcheckArgv(const std::string &test, unsigned timeoutSec) {
+  auto argv = runTimeoutPrefix(timeoutSec);
+  argv.insert(argv.end(), {"/bin/sh", "-c", test});
+  return argv;
+}
+
+unsigned healthcheckFailureLimit(unsigned retries) {
+  return retries > 0 ? retries : 1;
+}
+
 int effectiveJailLimit(int specValue, int configValue) {
   if (specValue >= 0) return specValue;
   return configValue >= 0 ? configValue : -1;

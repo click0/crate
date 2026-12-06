@@ -576,11 +576,12 @@ The bhyve/VM track is in TODO2.
   `crate clean` could drop entries whose guid no dataset has. `crate
   info` / `list` of a running warm-base jail still show the clone's own
   +CRATE.SPEC, not the trusted one it runs with.
-* (MED, bug hunt 1.1.71) warm-base teardown leaks the clone when it has
-  snapshots (run.cpp:503-510, zfs_ops.cpp:102-117: destroy without -r) —
-  after any backup, replicate, snapshot create or template warm of it.
-  The clone stays mounted, @warmrun pinned, and a later clean empties
-  it.
+* (LOW, seen while fixing the warm-base teardown in 1.1.106) the run
+  snapshot is named to the second (WarmPure::warmRunSnapshotSuffix,
+  "warmrun-%Y-%m-%dT%H:%M:%SZ"): two `crate run --warm-base` of one
+  template started in the same second — an autostart of several, a
+  script — collide on `zfs snapshot`, and the second run fails. Add the
+  run's hex (it is in the clone name already).
 * (MED, bug hunt 1.1.71) `cow:` and `base_container:` do nothing
   (run.cpp:717-768, 787-813): the ZFS clone is made but the jail does
   not use it, `persistent` leaves a clone and a snapshot of the parent
@@ -593,12 +594,6 @@ The bhyve/VM track is in TODO2.
   unused; with unbound present the mkdir at :59 hits EEXIST (plausible).
   Fix: unbound into pkg and services in preprocess, allow as local-zone
   transparent.
-* (MED, bug hunt 1.1.71) the healthcheck runs as two users: the start-up
-  waitForHealthy as the operator (run.cpp:2386; root for a root
-  operator), the background monitor as runUser (run.cpp:2518; `crate`).
-  A check that needs root passes at start and fails in the monitor;
-  retries are counted differently (retries+1 attempts vs >= retries);
-  crate.5:1083 says "as root", impossible under rootless.
 * (LOW, left open by 1.1.105) `crate throttle` shapes a vnet jail on the
   host half of its epair, found from the jail's own `ifconfig -l`
   ("epair<N>b" there, "epair<N>a" on the host, both checked on the

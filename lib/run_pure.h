@@ -254,6 +254,17 @@ std::vector<std::string> runTimeoutPrefix(unsigned seconds);
 // program's own code).
 bool runTimedOut(unsigned seconds, int exitCode);
 
+// 1.1.106: the healthcheck. One probe is `/bin/sh -c <test>` behind
+// runTimeoutPrefix(timeoutSec) — the bare `timeout N` before it had no
+// -k, so a probe that ignored TERM held the check forever.
+std::vector<std::string> healthcheckArgv(const std::string &test, unsigned timeoutSec);
+// Consecutive failures that make the container unhealthy, at start-up and
+// in the background monitor alike: `retries` (crate.5), at least 1. The
+// start-up wait made retries+1 attempts and the monitor gave up after
+// `retries`, so the same spec could be healthy at start and unhealthy in
+// the monitor on the same probe results.
+unsigned healthcheckFailureLimit(unsigned retries);
+
 // 1.1.100: securelevel / children.max of a new jail. The spec's value
 // wins; -1 there (auto) takes crate.yml's `securelevel` /
 // `children_max` (1.1.46); -1 in both leaves the kernel's default.

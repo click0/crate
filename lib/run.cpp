@@ -26,6 +26,7 @@
 #include "scripts.h"
 #include "scripts_pure.h"     // 1.1.75: where a hook runs
 #include "warm_trust.h"       // 1.1.75: a warm template's trusted spec
+#include "warm_run.h"         // 1.1.106: the run clone's teardown
 #include "ctx.h"
 #include "jail_query.h"
 #include "zfs_ops.h"
@@ -237,12 +238,10 @@ static bool runHealthcheckOnce(const std::string &jidStr, const std::string &use
     // raw jexec argv, and the shell line was passed as ONE argv token).
     // The deadline is enforced by timeout(1) INSIDE the jail (base
     // ships /usr/bin/timeout).
-    std::vector<std::string> argv;
-    if (timeoutSec > 0)
-      argv = {"/usr/bin/timeout", std::to_string(timeoutSec), "/bin/sh", "-c", hc.test};
-    else
-      argv = {"/bin/sh", "-c", hc.test};
-    int status = JailExec::execInJail(std::stoi(jidStr), argv, user, "healthcheck");
+    // 1.1.106: with -k (RunPure::healthcheckArgv) — a probe that ignored
+    // TERM held the check, and the start-up, forever.
+    int status = JailExec::execInJail(std::stoi(jidStr), RunPure::healthcheckArgv(hc.test, timeoutSec),
+                                      user, "healthcheck");
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
   } catch (...) {
     return false;
@@ -250,6 +249,11 @@ static bool runHealthcheckOnce(const std::string &jidStr, const std::string &use
 }
 
 // Wait until healthcheck passes or retries exhausted. Returns true if healthy.
+// 1.1.106: `user` is the run user, as in the background monitor (it was
+// the operator — root for a root operator — so a probe that needed root
+// passed here and failed in the monitor), and `retries` failures in a row
+// are the verdict, as there (RunPure::healthcheckFailureLimit; this made
+// retries+1 attempts).
 static bool waitForHealthy(const std::string &jidStr, const std::string &user,
                            const Spec::Healthcheck &hc, bool logProgress) {
   if (hc.startPeriodSec > 0) {
@@ -260,8 +264,7 @@ static bool waitForHealthy(const std::string &jidStr, const std::string &user,
   }
 
   unsigned failures = 0;
-  // First check + up to hc.retries retries = retries+1 total attempts
-  unsigned maxAttempts = hc.retries + 1;
+  const unsigned maxAttempts = RunPure::healthcheckFailureLimit(hc.retries);
   for (unsigned attempt = 0; attempt < maxAttempts; attempt++) {
     if (attempt > 0)
       ::sleep(hc.intervalSec);
@@ -287,20 +290,22 @@ static bool waitForHealthy(const std::string &jidStr, const std::string &user,
 // Background healthcheck monitor thread: periodically runs healthcheck and logs failures
 // 1.1.65: `status` gets healthy/unhealthy on every transition (and the
 // first verdict).
+// 1.1.106: it starts after the start-up wait (waitForHealthy), whose
+// verdict `startVerdict` it continues (1 healthy, 0 unhealthy): it no
+// longer sleeps start_period a second time nor repeats that verdict on
+// the status channel.
 static void healthcheckMonitorLoop(const std::string jidStr, const std::string user,
                                    Spec::Healthcheck hc, bool logProgress,
-                                   std::atomic<bool> &stopFlag, StatusFd::Writer *status) {
-  int lastVerdict = -1;   // -1 none yet, 0 unhealthy, 1 healthy
+                                   std::atomic<bool> &stopFlag, StatusFd::Writer *status,
+                                   int startVerdict) {
+  int lastVerdict = startVerdict;   // -1 none yet, 0 unhealthy, 1 healthy
   auto report = [&](bool healthy) {
     int v = healthy ? 1 : 0;
     if (v == lastVerdict || !status) return;
     lastVerdict = v;
     status->emit(healthy ? StatusPure::kHealthy : StatusPure::kUnhealthy);
   };
-  if (hc.startPeriodSec > 0) {
-    for (unsigned i = 0; i < hc.startPeriodSec && !stopFlag.load(); i++)
-      ::sleep(1);
-  }
+  const unsigned failureLimit = RunPure::healthcheckFailureLimit(hc.retries);
 
   unsigned consecutiveFailures = 0;
   while (!stopFlag.load()) {
@@ -319,9 +324,9 @@ static void healthcheckMonitorLoop(const std::string jidStr, const std::string u
       consecutiveFailures++;
       if (logProgress)
         std::cerr << rang::fg::yellow << "healthcheck: failed ("
-                  << consecutiveFailures << "/" << hc.retries << ")"
+                  << consecutiveFailures << "/" << failureLimit << ")"
                   << rang::style::reset << std::endl;
-      if (consecutiveFailures >= hc.retries) {
+      if (consecutiveFailures >= failureLimit) {
         std::cerr << rang::fg::red << "healthcheck: UNHEALTHY — "
                   << consecutiveFailures << " consecutive failures"
                   << rang::style::reset << std::endl;
@@ -524,14 +529,14 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     // EBUSY and every warm-base run since 1.1.69 left its clone (and
     // the @warm-run snapshot, which a clone pins) behind. A failure is
     // now reported instead of swallowed.
+    //
+    // 1.1.106: through WarmRun::destroyClone — a plain `zfs destroy` of
+    // the clone failed once it had a snapshot (backup, replicate,
+    // snapshot create, template warm of the running jail): it now goes
+    // with -r, and a template cloned from it is promoted first.
     destroyWarmClone.reset([warmCloneName, warmSnapName, &jailDirLock, &args]() {
       jailDirLock.release();
-      LOG("warm-base: destroy clone " << warmCloneName)
-      try { ZfsOps::destroy(warmCloneName); }
-      catch (const std::exception &e) { WARN("warm-base: could not destroy the clone " << warmCloneName << ": " << e.what()) }
-      LOG("warm-base: destroy snapshot " << warmSnapName)
-      try { ZfsOps::destroy(warmSnapName); }
-      catch (const std::exception &e) { WARN("warm-base: could not destroy the snapshot " << warmSnapName << ": " << e.what()) }
+      WarmRun::destroyClone(warmCloneName, warmSnapName, args.logProgress);
     });
   }
 
@@ -2621,14 +2626,18 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   status.emit(StatusPure::kServicesStarted);
 
   // Healthcheck: wait for container to become healthy after services start (§20)
+  // 1.1.106: as the run user, like the monitor below (was `user`, the operator).
+  int hcStartVerdict = -1;
   if (spec.healthcheck) {
-    LOG("waiting for healthcheck to pass")
-    if (!waitForHealthy(jidStr, user, *spec.healthcheck, args.logProgress)) {
+    LOG("waiting for healthcheck to pass (as '" << runUser.name << "')")
+    if (!waitForHealthy(jidStr, runUser.name, *spec.healthcheck, args.logProgress)) {
       std::cerr << rang::fg::red << "container failed healthcheck — proceeding anyway"
                 << rang::style::reset << std::endl;
       status.emit(StatusPure::kUnhealthy);
+      hcStartVerdict = 0;
     } else {
       status.emit(StatusPure::kHealthy);
+      hcStartVerdict = 1;
     }
   }
 
@@ -2759,7 +2768,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     if (spec.healthcheck) {
       LOG("starting background healthcheck monitor")
       hcThread = std::thread(healthcheckMonitorLoop, jidStr, runUser.name, *spec.healthcheck, args.logProgress,
-                             std::ref(hcStopFlag), &status);
+                             std::ref(hcStopFlag), &status, hcStartVerdict);
     }
     {
       std::vector<std::string> cmd = timeoutPrefix;

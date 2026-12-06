@@ -252,6 +252,32 @@ char elfLinkageOfFile(const std::string &path) {
   return elfLinkage(head);
 }
 
+std::string linkTargetInTree(const std::string &linkPath, const std::string &target) {
+  std::string joined;
+  if (!target.empty() && target[0] == '/') {
+    joined = target;
+  } else {
+    auto slash = linkPath.rfind('/');
+    joined = (slash == std::string::npos ? std::string() : linkPath.substr(0, slash)) + "/" + target;
+  }
+  std::vector<std::string> parts;
+  size_t i = 0;
+  while (i <= joined.size()) {
+    auto j = joined.find('/', i);
+    if (j == std::string::npos) j = joined.size();
+    auto seg = joined.substr(i, j - i);
+    if (seg == "..") {
+      if (!parts.empty()) parts.pop_back();
+    } else if (!seg.empty() && seg != ".") {
+      parts.push_back(seg);
+    }
+    i = j + 1;
+  }
+  std::string out;
+  for (const auto &p : parts) out += "/" + p;
+  return out.empty() ? "/" : out;
+}
+
 bool hasExtension(const char *file, const char *extension) {
   auto ext = ::strrchr(file, '.');
   return ext != nullptr && ::strcmp(ext, extension) == 0;

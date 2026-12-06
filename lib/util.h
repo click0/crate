@@ -219,6 +219,13 @@ char isElfFileOrDir(const std::string &file); // returns 'E'LF, 'D'ir, or 'N'o
 // pkg-static (kept since 1.1.69) or any static program failed the build.
 char elfLinkage(const std::string &head);
 char elfLinkageOfFile(const std::string &path);   // reads the first 64 KiB
+// 1.1.106: where a symbolic link at `linkPath` (an absolute path inside a
+// jail tree) points, as an absolute path inside the same tree: an
+// absolute target is taken from the tree's root, a relative one from the
+// link's directory; "." and ".." are folded and ".." stops at "/". `crate
+// create` keeps the target of a kept link — on 14.x /usr/bin/timeout is a
+// link to ../../bin/timeout, and keeping the link alone left it dangling.
+std::string linkTargetInTree(const std::string &linkPath, const std::string &target);
 std::set<std::string> findElfFiles(const std::string &dir);
 bool hasExtension(const char *file, const char *extension);
 void copyFile(const std::string &srcFile, const std::string &dstFile);

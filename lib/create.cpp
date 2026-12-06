@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <sys/mount.h>
 #include <unistd.h>
+#include <limits.h>   // 1.1.106: PATH_MAX
 #include <errno.h>
 #include <string.h>   // 1.1.71: strerror (etc/keep)
 #include <assert.h>
@@ -264,10 +265,25 @@ static void removeRedundantJailParts(const std::string &jailPath, const Spec &sp
 
   // form the 'except' set: it should only contain files in basem and they should begin with jailPath
   std::set<std::string> except;
+  // 1.1.106: a kept symbolic link keeps what it points to (in the tree,
+  // up to 8 hops) — on 14.x /usr/bin/timeout is a link to
+  // ../../bin/timeout, and the link alone was left dangling.
   auto keepFile = [&except,&jailPath,J,toJailPath](auto &file) { // any file, not just ELF
-    except.insert(J(file));
-    if (Fs::isElfFileOrDir(J(file)) == 'E')
-      toJailPath(getElfDependencies(file, jailPath), except);
+    std::string f = file;
+    for (int hop = 0; hop < 8; hop++) {
+      except.insert(J(f));
+      struct stat st;
+      if (::lstat(J(f).c_str(), &st) != 0 || !S_ISLNK(st.st_mode))
+        break;
+      char target[PATH_MAX];
+      auto n = ::readlink(J(f).c_str(), target, sizeof(target) - 1);
+      if (n <= 0)
+        break;
+      target[n] = '\0';
+      f = Fs::linkTargetInTree(f, target);
+    }
+    if (Fs::isElfFileOrDir(J(f)) == 'E')
+      toJailPath(getElfDependencies(f, jailPath), except);
   };
   if (!spec.runCmdExecutable.empty()) {
     if (isBasePath(spec.runCmdExecutable))
@@ -314,6 +330,11 @@ static void removeRedundantJailParts(const std::string &jailPath, const Spec &sp
   //keepFile("/bin/rm");              // needed for /etc/rc
   //keepFile("/bin/rmdir");           // needed for /etc/rc
   keepFile("/sbin/sysctl");         // needed for /etc/rc.shutdown
+  // 1.1.106: timeout(1) — the healthcheck probe runs behind it (its
+  // healthcheck/timeout defaults to 5 s), and so does a run/timeout
+  // command; it was never kept, so every such check failed.
+  if ((spec.healthcheck && spec.healthcheck->timeoutSec > 0) || spec.runTimeoutSec > 0)
+    keepFile("/usr/bin/timeout");
   if (spec.optionExists("net")) {
     keepFile("/sbin/ifconfig");       // needed to set up interfaces
     keepFile("/sbin/route");          // needed to set the default route

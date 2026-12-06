@@ -15,6 +15,8 @@
 #include "util.h"
 #include "warm_pure.h"
 #include "warm_trust.h"      // 1.1.75
+#include "warm_run.h"        // 1.1.106
+#include "zfs_ops.h"
 #include "cmd.h"
 #include "crypto_pure.h"
 #include "import_pure.h"
@@ -155,6 +157,75 @@ void storePathsFor(const std::string &dataset, std::string &specPath, std::strin
 }
 
 } // namespace WarmTrust
+
+// --- 1.1.106: the run clone's teardown (warm_run.h) ---
+
+namespace WarmRun {
+
+bool destroyClone(const std::string &clone, const std::string &originSnap, bool logProgress) {
+  auto log = [logProgress](const std::string &m) {
+    if (logProgress)
+      std::cerr << rang::fg::gray << Util::tmSecMs() << ": warm-base: " << m << rang::style::reset << std::endl;
+  };
+  // A dataset cloned from a snapshot of the clone (`template warm` without
+  // --promote) would go with -R and stops -r: promote it, so the
+  // snapshots it needs become its own. One promotion normally frees the
+  // clone (WarmPure::runCloneHeir); the loop re-checks a few times.
+  std::string promoted;
+  std::vector<std::string> snapshots;
+  for (int round = 0; round < 4; round++) {
+    std::string listing;
+    try {
+      listing = Util::execCommandGetOutput(WarmPure::buildRunCloneSnapshotsArgv(clone),
+                                           "list the snapshots of the run's clone");
+    } catch (const std::exception &e) {
+      WARN("warm-base: " << e.what())
+      break;
+    }
+    snapshots = WarmPure::runCloneSnapshots(listing, clone);
+    auto heir = WarmPure::runCloneHeir(listing, clone);
+    if (heir.empty()) break;
+    std::cerr << rang::fg::cyan << "warm-base: " << heir << " was cloned from this run's " << clone
+              << "; promoting it so that it outlives the run" << rang::style::reset << std::endl;
+    try {
+      Util::execCommand(WarmPure::buildPromoteArgv(heir), "zfs promote");
+      promoted = heir;
+    } catch (const std::exception &e) {
+      WARN("warm-base: " << e.what() << " — " << clone << " stays (" << heir << " depends on it)")
+      return false;
+    }
+  }
+  if (!snapshots.empty()) {
+    std::string list;
+    for (size_t i = 0; i < snapshots.size() && i < 6; i++)
+      list += (i ? ", " : "") + snapshots[i].substr(clone.size());
+    if (snapshots.size() > 6) list += ", …";
+    log("destroying " + clone + " with its snapshots (" + list + ")");
+  } else {
+    log("destroying " + clone);
+  }
+  try {
+    Util::execCommand(WarmPure::buildDestroyRunCloneArgv(clone), "zfs destroy -r");
+  } catch (const std::exception &e) {
+    WARN("warm-base: could not destroy the clone " << clone << ": " << e.what())
+    return false;
+  }
+  if (originSnap.empty()) return true;
+  if (!promoted.empty()) {
+    // the promoted dataset took the clone's origin over: it is cloned
+    // from originSnap now
+    log("keeping " + originSnap + " — " + promoted + " is cloned from it");
+    return true;
+  }
+  log("destroying " + originSnap);
+  try { ZfsOps::destroy(originSnap); }
+  catch (const std::exception &e) {
+    WARN("warm-base: could not destroy the snapshot " << originSnap << ": " << e.what())
+  }
+  return true;
+}
+
+} // namespace WarmRun
 
 // 1.1.75: `crate template trust <dataset> --spec <file.crate>` — record
 // the spec a template made before 1.1.75 (or by hand) runs with.
