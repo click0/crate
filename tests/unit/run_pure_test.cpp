@@ -522,8 +522,31 @@ ATF_TEST_CASE_BODY(net_mode_names)
 	ATF_REQUIRE(sc.find("exit 1") != std::string::npos);
 }
 
+// 1.1.100: crate.yml's securelevel / children_max reach the jail on the
+// privops path too — one resolution, one parameter list for both paths.
+ATF_TEST_CASE_WITHOUT_HEAD(jail_limits);
+ATF_TEST_CASE_BODY(jail_limits)
+{
+	// the spec wins, also over a stricter crate.yml
+	ATF_REQUIRE_EQ(RunPure::effectiveJailLimit(1, 3), 1);
+	ATF_REQUIRE_EQ(RunPure::effectiveJailLimit(0, 2), 0);
+	// spec auto (-1): crate.yml's value
+	ATF_REQUIRE_EQ(RunPure::effectiveJailLimit(-1, 2), 2);
+	ATF_REQUIRE_EQ(RunPure::effectiveJailLimit(-1, 0), 0);
+	// both unset: the kernel's default
+	ATF_REQUIRE_EQ(RunPure::effectiveJailLimit(-1, -1), -1);
+	ATF_REQUIRE_EQ(RunPure::effectiveJailLimit(-1, -7), -1);
+
+	using V = std::vector<std::string>;
+	ATF_REQUIRE(RunPure::jailLimitParams(-1, -1).empty());
+	ATF_REQUIRE(RunPure::jailLimitParams(2, 0) == (V{"securelevel=2", "children.max=0"}));
+	ATF_REQUIRE(RunPure::jailLimitParams(3, -1) == (V{"securelevel=3"}));
+	ATF_REQUIRE(RunPure::jailLimitParams(-1, 5) == (V{"children.max=5"}));
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+	ATF_ADD_TEST_CASE(tcs, jail_limits);
 	ATF_ADD_TEST_CASE(tcs, argsToString_empty);
 	ATF_ADD_TEST_CASE(tcs, argsToString_basic);
 	ATF_ADD_TEST_CASE(tcs, argsToString_quotes_special);

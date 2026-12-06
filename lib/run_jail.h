@@ -34,9 +34,19 @@ struct JailIdentity {
   std::string hostname;
   std::string hostuuid;
 };
+// 1.1.100: securelevel / children.max as run.cpp resolved them
+// (RunPure::effectiveJailLimit: the spec, else crate.yml); -1 = not set.
+// The privops create_jail used spec.* alone, so crate.yml's defaults
+// were lost whenever the privops socket exists (rootless, and root runs
+// on a host with crated).
+struct JailLimits {
+  int securelevel = -1;
+  int childrenMax = -1;
+};
 JailInfo createJail(const Spec &spec, const std::string &jailPath,
                     const std::string &jailName, bool logProgress,
-                    const JailIdentity &identity = JailIdentity());
+                    const JailIdentity &identity = JailIdentity(),
+                    const JailLimits &limits = JailLimits());
 
 // Remove a jail (race-free via descriptor if available)
 void removeJail(const JailInfo &info);

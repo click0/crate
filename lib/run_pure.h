@@ -247,4 +247,14 @@ std::vector<std::string> runTimeoutPrefix(unsigned seconds);
 // program's own code).
 bool runTimedOut(unsigned seconds, int exitCode);
 
+// 1.1.100: securelevel / children.max of a new jail. The spec's value
+// wins; -1 there (auto) takes crate.yml's `securelevel` /
+// `children_max` (1.1.46); -1 in both leaves the kernel's default.
+int effectiveJailLimit(int specValue, int configValue);
+// The jail(8) parameters for those two values: "securelevel=N" and
+// "children.max=N" for each one >= 0, in that order. Used by both the
+// privops create_jail `parameters` and the direct path's `jail -m`,
+// which used to see the crate.yml defaults on the direct path only.
+std::vector<std::string> jailLimitParams(int securelevel, int childrenMax);
+
 }

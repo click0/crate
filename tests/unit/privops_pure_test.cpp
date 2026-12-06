@@ -890,8 +890,12 @@ ATF_TEST_CASE_BODY(query_jail_rctl_minimal) {
   r.jid = 1;
   ATF_REQUIRE_EQ(validateQueryJailRctl(r), std::string());
 
-  // jid=65535 (highest valid)
+  // 1.1.100: jids go to JAIL_MAX (999999), not to 65535
   r.jid = 65535;
+  ATF_REQUIRE_EQ(validateQueryJailRctl(r), std::string());
+  r.jid = 70000;
+  ATF_REQUIRE_EQ(validateQueryJailRctl(r), std::string());
+  r.jid = 999999;   // highest valid
   ATF_REQUIRE_EQ(validateQueryJailRctl(r), std::string());
 
   // jid=0 — invalid (jail(8) starts at jid=1)
@@ -899,7 +903,7 @@ ATF_TEST_CASE_BODY(query_jail_rctl_minimal) {
   ATF_REQUIRE(!validateQueryJailRctl(r).empty());
 
   // jid out of range
-  r.jid = 70000;
+  r.jid = 1000000;
   ATF_REQUIRE(!validateQueryJailRctl(r).empty());
 }
 
@@ -928,6 +932,12 @@ ATF_TEST_CASE_BODY(signal_jail_minimal) {
   r.jid = 0;
   r.signal = "TERM";
   ATF_REQUIRE(!validateSignalJail(r).empty());
+  // 1.1.100: up to JAIL_MAX
+  r.jid = 999999;  ATF_REQUIRE_EQ(validateSignalJail(r), std::string());
+  r.jid = 1000000; ATF_REQUIRE(!validateSignalJail(r).empty());
+  ATF_REQUIRE_EQ(PrivOpsPure::validateJid(1), std::string());
+  ATF_REQUIRE_EQ(PrivOpsPure::validateJid(PrivOpsPure::kMaxJid), std::string());
+  ATF_REQUIRE_EQ(PrivOpsPure::validateJid(0), "jid: out of range (1..999999)");
 
   // Non-whitelisted signal (STOP could wedge a jail).
   r.jid = 42;
@@ -1035,9 +1045,12 @@ ATF_TEST_CASE_BODY(set_jail_cpuset_minimal) {
   r.jid = 0;
   ATF_REQUIRE(!validateSetJailCpuset(r).empty());
 
-  // jid out of range.
-  r.jid = 70000;
+  // jid out of range (1.1.100: past JAIL_MAX).
+  r.jid = 1000000;
   ATF_REQUIRE(!validateSetJailCpuset(r).empty());
+  r.jid = 70000;
+  r.cpuset = "0-3";
+  ATF_REQUIRE_EQ(validateSetJailCpuset(r), std::string());
 
   // Empty cpuset.
   r.jid = 42;
@@ -1102,7 +1115,8 @@ ATF_TEST_CASE_BODY(exec_in_jail_validation) {
 
   // jid range.
   r.jid = 0;     ATF_REQUIRE(!validateExecInJail(r).empty());
-  r.jid = 70000; ATF_REQUIRE(!validateExecInJail(r).empty());
+  r.jid = 1000000; ATF_REQUIRE(!validateExecInJail(r).empty());   // 1.1.100: past JAIL_MAX
+  r.jid = 70000;   ATF_REQUIRE_EQ(validateExecInJail(r), std::string());
   r.jid = 42;
 
   // argv must be non-empty and argv[0] absolute — the daemon execve()s
@@ -1281,11 +1295,14 @@ ATF_TEST_CASE_BODY(fw_lease_and_inet6_validation) {
   a.bridgePfil = true;                   ATF_REQUIRE_EQ(validateAcquireFwLease(a), std::string());   // 1.1.85: asked alone
   a.bridgePfil = false;
   a.slot = true; a.jid = 0;              ATF_REQUIRE(!validateAcquireFwLease(a).empty());
-  a.jid = 65536;                         ATF_REQUIRE(!validateAcquireFwLease(a).empty());
+  a.jid = 65536;                         ATF_REQUIRE_EQ(validateAcquireFwLease(a), std::string());   // 1.1.100
+  a.jid = 1000000;                       ATF_REQUIRE(!validateAcquireFwLease(a).empty());
 
   ReleaseFwLeaseReq r;
   r.jid = 1;      ATF_REQUIRE_EQ(validateReleaseFwLease(r), std::string());
   r.jid = 65535;  ATF_REQUIRE_EQ(validateReleaseFwLease(r), std::string());
+  r.jid = 999999; ATF_REQUIRE_EQ(validateReleaseFwLease(r), std::string());   // 1.1.100
+  r.jid = 1000000; ATF_REQUIRE(!validateReleaseFwLease(r).empty());
   r.jid = 0;      ATF_REQUIRE(!validateReleaseFwLease(r).empty());
 
   SetIfaceInetAddrReq i;

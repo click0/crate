@@ -797,13 +797,19 @@ std::string validateReclaimIfaceFromVnet(const ReclaimIfaceFromVnetReq &r) {
   return "";
 }
 
+std::string validateJid(unsigned jid) {
+  if (jid == 0 || jid > kMaxJid)
+    return "jid: out of range (1.." + std::to_string(kMaxJid) + ")";
+  return "";
+}
+
 std::string validateFlushPfAnchor(const FlushPfAnchorReq &r) {
   if (auto e = validateAnchorName(r.anchor); !e.empty()) return "anchor: " + e;
   return "";
 }
 
 std::string validateQueryJailRctl(const QueryJailRctlReq &r) {
-  if (r.jid == 0 || r.jid > 65535) return "jid: out of range (1..65535)";
+  if (auto e = validateJid(r.jid); !e.empty()) return e;   // 1.1.100: to JAIL_MAX
   return "";
 }
 
@@ -823,7 +829,7 @@ std::string validateApplyDevfsRuleset(const ApplyDevfsRulesetReq &r) {
 }
 
 std::string validateSignalJail(const SignalJailReq &r) {
-  if (r.jid == 0 || r.jid > 65535) return "jid: out of range (1..65535)";
+  if (auto e = validateJid(r.jid); !e.empty()) return e;   // 1.1.100: to JAIL_MAX
   // Whitelist the signals crate's lifecycle path uses. A broader
   // set isn't needed and an open-ended signal field invites
   // mistakes (e.g. STOP wedging a jail).
@@ -923,7 +929,7 @@ std::string validateApplyDevfsRules(const ApplyDevfsRulesReq &r) {
 }
 
 std::string validateSetJailCpuset(const SetJailCpusetReq &r) {
-  if (r.jid == 0 || r.jid > 65535) return "jid: out of range (1..65535)";
+  if (auto e = validateJid(r.jid); !e.empty()) return e;   // 1.1.100: to JAIL_MAX
   if (r.cpuset.empty()) return "cpuset is empty";
   if (r.cpuset.size() > 256) return "cpuset longer than 256 chars";
   // cpuset(1) list syntax: digits, comma, hyphen only. Reject any
@@ -972,7 +978,7 @@ std::string validateTermName(const std::string &term) {
 }
 
 std::string validateExecInJail(const ExecInJailReq &r) {
-  if (r.jid == 0 || r.jid > 65535) return "jid: out of range (1..65535)";
+  if (auto e = validateJid(r.jid); !e.empty()) return e;   // 1.1.100: to JAIL_MAX
   if (auto e = validateJailUserName(r.user); !e.empty()) return "user: " + e;
   if (auto e = validateTermName(r.term); !e.empty()) return "term: " + e;
   // 1.1.78
@@ -1035,14 +1041,14 @@ std::string validateCreateBridge(const CreateBridgeReq &r) {
 // --- 1.1.57 ---
 
 std::string validateAcquireFwLease(const AcquireFwLeaseReq &r) {
-  if (r.jid == 0 || r.jid > 65535) return "jid: out of range (1..65535)";
+  if (auto e = validateJid(r.jid); !e.empty()) return e;   // 1.1.100: to JAIL_MAX
   if (!r.slot && !r.fwd4 && !r.fwd6 && !r.bridgePfil)
     return "nothing requested (slot, fwd4, fwd6 or bridge_pfil)";
   return "";
 }
 
 std::string validateReleaseFwLease(const ReleaseFwLeaseReq &r) {
-  if (r.jid == 0 || r.jid > 65535) return "jid: out of range (1..65535)";
+  if (auto e = validateJid(r.jid); !e.empty()) return e;   // 1.1.100: to JAIL_MAX
   return "";
 }
 

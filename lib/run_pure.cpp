@@ -412,4 +412,16 @@ bool runTimedOut(unsigned seconds, int exitCode) {
   return seconds > 0 && exitCode == kRunTimeoutExitCode;
 }
 
+int effectiveJailLimit(int specValue, int configValue) {
+  if (specValue >= 0) return specValue;
+  return configValue >= 0 ? configValue : -1;
+}
+
+std::vector<std::string> jailLimitParams(int securelevel, int childrenMax) {
+  std::vector<std::string> out;
+  if (securelevel >= 0) out.push_back("securelevel=" + std::to_string(securelevel));
+  if (childrenMax >= 0) out.push_back("children.max=" + std::to_string(childrenMax));
+  return out;
+}
+
 }

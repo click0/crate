@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "jid_owner_registry_pure.h"
+#include "privops_pure.h"   // 1.1.100: kMaxJid
 
 #include <cctype>
 #include <sstream>
@@ -79,8 +80,13 @@ bool parse(const std::string &text, EntryMap &out, std::string &err) {
     }
 
     uint64_t jidNum = 0, uidNum = 0;
-    if (!parseDecimal(col[0], jidNum) || jidNum == 0 || jidNum > 0xFFFFu) {
-      err = "line " + std::to_string(lineNo) + ": jid must be 1..65535";
+    // 1.1.100: to JAIL_MAX — the bound was 65535, so the row of a jail
+    // created past it was written, then refused here at the next start
+    // of crated, which then did not start at all (the file is under
+    // /var/db, a reboot keeps it).
+    if (!parseDecimal(col[0], jidNum) || jidNum == 0 || jidNum > PrivOpsPure::kMaxJid) {
+      err = "line " + std::to_string(lineNo) + ": jid must be 1.." +
+            std::to_string(PrivOpsPure::kMaxJid);
       out.clear();
       return false;
     }

@@ -1240,7 +1240,19 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           << PrivacyPure::hostidFromUuid(identity.hostuuid) << ")")
   }
 
-  auto jailInfo = RunJail::createJail(spec, jailPath, jailXname, args.logProgress, identity);
+  // securelevel: -1 means inherit host default, 0-3 are explicit values
+  // bastille defaults to securelevel=2 for all jails
+  // 1.1.46: crate.yml `securelevel` / `children_max` are the defaults
+  // for specs that leave these at -1 (auto); unset in crate.yml (-1) keeps
+  // the kernel/host default exactly as before. 1.1.100: resolved before
+  // the jail is created — the privops create_jail carries them and used
+  // to get spec.* only, i.e. no crate.yml default whenever crated's
+  // socket exists.
+  RunJail::JailLimits jailLimits;
+  jailLimits.securelevel = RunPure::effectiveJailLimit(spec.securelevel, Config::get().securelevel);
+  jailLimits.childrenMax = RunPure::effectiveJailLimit(spec.childrenMax, Config::get().childrenMax);
+
+  auto jailInfo = RunJail::createJail(spec, jailPath, jailXname, args.logProgress, identity, jailLimits);
   int jid = jailInfo.jid;
   hookJid = jid;   // 1.1.75: scripts from here on run inside the jail
 
@@ -1270,17 +1282,6 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
            << (warmBase ? args.runWarmBase : args.runCrateFile) << ": " << ex.what())
     }
   }
-
-  // securelevel: -1 means inherit host default, 0-3 are explicit values
-  // bastille defaults to securelevel=2 for all jails
-  // 1.1.46: crate.yml `securelevel` / `children_max` are the defaults
-  // for specs that leave these at -1 (auto); unset in crate.yml (-1) keeps
-  // the kernel/host default exactly as before.
-  const int effSecurelevel = spec.securelevel >= 0 ? spec.securelevel : Config::get().securelevel;
-  const int effChildrenMax = spec.childrenMax >= 0 ? spec.childrenMax : Config::get().childrenMax;
-  auto securelevelStr = effSecurelevel >= 0 ? std::to_string(effSecurelevel) : std::string();
-  // children.max: limits nested jails; -1 means not set (kernel default)
-  auto childrenMaxStr = effChildrenMax >= 0 ? std::to_string(effChildrenMax) : std::string();
 
   // 1.1.51: host-side network teardown handlers are declared BEFORE
   // destroyJail on purpose. On the success path run.cpp calls doNow() in
@@ -1438,22 +1439,16 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // EACCES anyway, and the values are already in effect.
   bool privopsActive = !PrivOpsClient::detectSocketPath().empty();
 
-  // Apply securelevel after jail creation (§8)
-  // Like bastille's securelevel=2 default, restricts kernel modifications inside the jail
-  if (!securelevelStr.empty() && !privopsActive) {
+  // Apply securelevel (§8; like bastille's securelevel=2 default, it
+  // restricts kernel modifications inside the jail) and children.max
+  // (how many child jails this container can create, 0 = none) after
+  // jail creation on the direct path.
+  if (!privopsActive) {
     auto jidS = std::to_string(jid);
-    Util::execCommand({CRATE_PATH_JAIL, "-m", STR("jid=" << jidS), STR("securelevel=" << securelevelStr)},
-                      CSTR("set securelevel=" << securelevelStr));
-    LOG("securelevel set to " << securelevelStr << " for jail " << jid)
-  }
-
-  // Apply children.max after jail creation
-  // Limits how many child jails this container can create (0 = none)
-  if (!childrenMaxStr.empty() && !privopsActive) {
-    auto jidS = std::to_string(jid);
-    Util::execCommand({CRATE_PATH_JAIL, "-m", STR("jid=" << jidS), STR("children.max=" << childrenMaxStr)},
-                      CSTR("set children.max=" << childrenMaxStr));
-    LOG("children.max set to " << childrenMaxStr << " for jail " << jid)
+    for (auto &p : RunPure::jailLimitParams(jailLimits.securelevel, jailLimits.childrenMax)) {
+      Util::execCommand({CRATE_PATH_JAIL, "-m", STR("jid=" << jidS), p}, CSTR("set " << p));
+      LOG(p << " set for jail " << jid)
+    }
   }
 
   // Apply CPU set restrictions via cpuset(1) (§8)
