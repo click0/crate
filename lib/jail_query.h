@@ -104,8 +104,10 @@ bool signalAll(int jid, int sig);
 // 1.1.41: deliver `sig` (pdkill) to every in-jail command this process
 // is currently waiting on through the exec_in_jail path. Those
 // commands are crated's children, so a terminal SIGINT does not reach
-// them on its own. Async-signal-safe (atomics + pdkill); a no-op when
-// nothing is in flight or on the in-process (root) path. After a
+// them on its own. Async-signal-safe (atomics + pdkill / kill). 1.1.105:
+// on the in-process (root) path SIGTERM is passed to the command too (a
+// terminal's SIGINT / SIGHUP reach it as our process group), and its
+// wait is bounded the same way. After a
 // forwarded signal the wait gives the command a short grace period
 // and then returns a "killed by SIGTERM" status so the caller's
 // teardown (rc.shutdown, destroy_jail) proceeds even if the command

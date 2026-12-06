@@ -236,6 +236,18 @@ Live-tune RCTL limits of a running jail
 .Pq Fl -show , Fl -clear .
 .It Cm throttle Ar target Fl -ingress Ar rate Fl -egress Ar rate
 Dummynet token-bucket shaping of the jail's traffic.
+Needs the
+.Xr ipfw 8
+and
+.Xr dummynet 4
+modules.
+A vnet jail \(em every networked crate jail \(em is shaped on the host
+half of its epair
+.Pq since 1.1.105 ;
+a bridge-mode jail's epair is a bridge member, whose packets
+.Xr ipfw 8
+sees with
+.Va net.link.bridge.ipfw=1 .
 .It Cm doctor Op Fl j
 Host health check: kernel modules, commands, ZFS, firewall, racct,
 jails.

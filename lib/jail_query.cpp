@@ -5,6 +5,7 @@
 
 #include "jail_query.h"
 #include "privops_pure.h"   // 1.1.103: execFailureText
+#include <ctime>
 #include "privops_client.h"   // 1.1.40: exec_in_jail under rootless
 #include "privops_wire_pure.h" // 1.1.42: pid from the exec_in_jail reply
 #include "runtime_paths_pure.h"
@@ -451,6 +452,21 @@ static bool privopsExecWanted(std::string &sockOut) {
 namespace {
 constexpr int kMaxActivePds = 16;
 std::atomic<int> g_activePds[kMaxActivePds];
+// 1.1.105: the root path's in-jail commands (our children, pid+1) and
+// the signal forwarded last (0 = none yet).
+std::atomic<int> g_activePids[kMaxActivePds];
+std::atomic<int> g_forwardedSig{0};
+
+int registerActivePid(pid_t pid) {
+  for (int i = 0; i < kMaxActivePds; i++) {
+    int expected = 0;
+    if (g_activePids[i].compare_exchange_strong(expected, (int)pid + 1)) return i;
+  }
+  return -1;
+}
+void unregisterActivePid(int slot) {
+  if (slot >= 0) g_activePids[slot].store(0);
+}
 
 int registerActivePd(int pd) {
   for (int i = 0; i < kMaxActivePds; i++) {
@@ -484,10 +500,20 @@ bool signalAll(int jid, int sig) {
 }
 
 void forwardSignalToPrivopsChildren(int sig) {
+  g_forwardedSig.store(sig);
   for (int i = 0; i < kMaxActivePds; i++) {
     int v = g_activePds[i].load();
     if (v > 0) (void)::pdkill(v - 1, sig);
   }
+  // 1.1.105: the root path's command is our child, in our process group:
+  // a terminal's SIGINT / SIGHUP reach it on their own, but `kill <pid>`
+  // of `crate run` reached only us, and the wait went on until the
+  // command ended by itself. SIGTERM is passed on.
+  if (sig == SIGTERM)
+    for (int i = 0; i < kMaxActivePds; i++) {
+      int v = g_activePids[i].load();
+      if (v > 0) (void)::kill((pid_t)(v - 1), SIGTERM);
+    }
 }
 
 // Wait for the process behind a process descriptor to exit. Returns
@@ -579,10 +605,27 @@ int execInJail(int jid, const std::vector<std::string> &argv,
   }
 
   // Parent: wait for child. 1.1.51: EINTR-safe and status initialised
-  // (a failed waitpid used to decode an uninitialised int).
+  // (a failed waitpid used to decode an uninitialised int). 1.1.105: once
+  // `crate run` got a signal (forwardSignalToPrivopsChildren passed it on)
+  // the wait is bounded like waitProcDesc's: a command that ignores it is
+  // reported as killed by SIGTERM after a short grace, and the caller's
+  // teardown removes the jail and the command with it.
   int status = 0;
-  while (::waitpid(pid, &status, 0) == -1) {
-    if (errno != EINTR) ERR("waitpid: " << strerror(errno))
+  {
+    const int slot = registerActivePid(pid);
+    struct Unreg { int s; ~Unreg() { unregisterActivePid(s); } } unreg{slot};
+    time_t deadline = 0;
+    for (;;) {
+      const bool signalled = g_forwardedSig.load() != 0;
+      const pid_t r = ::waitpid(pid, &status, signalled ? WNOHANG : 0);
+      if (r == pid) break;
+      if (r == -1 && errno != EINTR) ERR("waitpid: " << strerror(errno))
+      if (signalled) {
+        if (deadline == 0) deadline = ::time(nullptr) + 5;
+        if (::time(nullptr) >= deadline) { status = SIGTERM; break; }   // WIFSIGNALED, WTERMSIG == SIGTERM
+        ::usleep(100 * 1000);
+      }
+    }
   }
 
   // If child exited with 126, jail_attach failed — use jexec fallback

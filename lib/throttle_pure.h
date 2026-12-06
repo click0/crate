@@ -102,6 +102,24 @@ std::vector<std::string> buildBindArgv(unsigned ruleId,
                                         const std::string &jailIp,
                                         bool egress);
 
+// 1.1.105: the same bind for a vnet jail — crate's networked jails are
+// all vnet, their jls ip4 is empty, and buildBindArgv had nothing to
+// match. The jail's traffic crosses the host on the host half of its
+// epair: egress arrives there (`in recv <iface>`), ingress leaves there
+// (`out xmit <iface>`). A bridge-mode jail's epair is a bridge member:
+// ipfw sees its packets with net.link.bridge.ipfw=1. Several rules may
+// share the rule number (one per interface); `ipfw delete` drops them all.
+std::vector<std::string> buildBindIfaceArgv(unsigned ruleId,
+                                            unsigned pipeId,
+                                            const std::string &hostIface,
+                                            bool egress);
+
+// 1.1.105: the host halves of a jail's epairs from `ifconfig -l` run in
+// the jail: each "epair<N>b" there is "epair<N>a" on the host. Other
+// names (lo0, a renamed interface) are skipped; the caller checks the
+// host side (the names come from inside the jail).
+std::vector<std::string> hostEpairsFromJailIfaces(const std::string &ifconfigL);
+
 // `ipfw delete <ruleId>` — remove the bind rule.
 std::vector<std::string> buildRuleDeleteArgv(unsigned ruleId);
 

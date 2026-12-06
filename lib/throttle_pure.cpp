@@ -3,6 +3,7 @@
 #include "throttle_pure.h"
 #include "netaddr_pure.h"
 
+#include <algorithm>
 #include <sstream>
 
 namespace ThrottlePure {
@@ -191,6 +192,32 @@ std::vector<std::string> buildBindArgv(unsigned ruleId,
   return {"/sbin/ipfw", "add", std::to_string(ruleId),
           "pipe", std::to_string(pipeId),
           "ip", "from", "any", "to", jailIp, "in"};
+}
+
+std::vector<std::string> buildBindIfaceArgv(unsigned ruleId,
+                                            unsigned pipeId,
+                                            const std::string &hostIface,
+                                            bool egress) {
+  return {"/sbin/ipfw", "add", std::to_string(ruleId),
+          "pipe", std::to_string(pipeId),
+          "ip", "from", "any", "to", "any",
+          egress ? "in" : "out", egress ? "recv" : "xmit", hostIface};
+}
+
+std::vector<std::string> hostEpairsFromJailIfaces(const std::string &ifconfigL) {
+  std::vector<std::string> out;
+  std::istringstream is(ifconfigL);
+  std::string name;
+  while (is >> name) {
+    if (name.size() < 7 || name.compare(0, 5, "epair") != 0 || name.back() != 'b') continue;
+    const std::string digits = name.substr(5, name.size() - 6);
+    if (digits.empty() || digits.size() > 9
+        || digits.find_first_not_of("0123456789") != std::string::npos) continue;
+    std::string host = name;
+    host.back() = 'a';
+    if (std::find(out.begin(), out.end(), host) == out.end()) out.push_back(host);
+  }
+  return out;
 }
 
 std::vector<std::string> buildRuleDeleteArgv(unsigned ruleId) {
