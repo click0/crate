@@ -569,10 +569,10 @@ DispatchResult handleEnsureUserRoot(uint32_t peerUid) {
 // --- handleSetLoginclassRctl / handleClearLoginclassRctl (0.9.28) ---
 
 DispatchResult handleSetLoginclassRctl(const PrivOpsPure::SetLoginclassRctlReq &r) {
-  // Build `rctl -a loginclass:<name>:<key>:deny=<value>` argv.
+  // Build `rctl -a loginclass:<name>:<key>:<action>=<value>` argv.
   // Mirrors handleSetRctl (0.9.2) but with loginclass subject.
-  std::string rule = "loginclass:" + r.loginclass + ":" + r.key
-                   + ":deny=" + r.rawValue;
+  // 1.1.102: the action per resource (RetunePure::rctlAction).
+  std::string rule = RetunePure::rctlRule("loginclass:" + r.loginclass, r.key, r.rawValue);
   try {
     Util::execCommand({CRATE_PATH_RCTL, "-a", rule},
                       "privops set_loginclass_rctl");
@@ -584,8 +584,8 @@ DispatchResult handleSetLoginclassRctl(const PrivOpsPure::SetLoginclassRctlReq &
 }
 
 DispatchResult handleClearLoginclassRctl(const PrivOpsPure::ClearLoginclassRctlReq &r) {
-  // `rctl -r loginclass:<name>:<key>:deny` — symmetric remove.
-  std::string subject = "loginclass:" + r.loginclass + ":" + r.key + ":deny";
+  // `rctl -r loginclass:<name>:<key>:<action>` — symmetric remove.
+  std::string subject = RetunePure::rctlRuleFilter("loginclass:" + r.loginclass, r.key);
   try {
     Util::execCommand({CRATE_PATH_RCTL, "-r", subject},
                       "privops clear_loginclass_rctl");
@@ -1412,8 +1412,7 @@ void maybeApplyUmbrella(Verb v, uint32_t uid, int status) {
   if (g_umbrellaRules.empty()) return;
   std::string loginclass = "crate-" + std::to_string(uid);
   for (const auto &kv : g_umbrellaRules) {
-    std::string rule = "loginclass:" + loginclass + ":" + kv.first
-                     + ":deny=" + kv.second;
+    std::string rule = RetunePure::rctlRule("loginclass:" + loginclass, kv.first, kv.second);   // 1.1.102
     try {
       Util::execCommand({CRATE_PATH_RCTL, "-a", rule},
                         "privops umbrella");

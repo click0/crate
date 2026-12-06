@@ -13,12 +13,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <limits>
 #include <map>
 #include <sstream>
 
+#include <fcntl.h>
 #include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -199,6 +201,56 @@ std::string ipfwNatLoadAdvice(bool ipfwPresent) {
 }
 
 namespace Fs {
+
+char elfLinkage(const std::string &h) {
+  if (h.size() < 0x34 || (unsigned char)h[0] != 0x7f || h[1] != 'E' || h[2] != 'L' || h[3] != 'F')
+    return '?';
+  const int cls = h[4], data = h[5];
+  if ((cls != 1 && cls != 2) || (data != 1 && data != 2))
+    return '?';
+  auto rd = [&h, data](size_t off, size_t n) -> uint64_t {
+    uint64_t v = 0;
+    for (size_t i = 0; i < n; i++) {
+      const uint64_t b = (unsigned char)h[off + (data == 1 ? n - 1 - i : i)];
+      v = (v << 8) | b;
+    }
+    return v;
+  };
+  uint64_t phoff;
+  size_t phentsize, phnum;
+  if (cls == 2) {
+    if (h.size() < 0x40) return '?';
+    phoff = rd(0x20, 8); phentsize = rd(0x36, 2); phnum = rd(0x38, 2);
+  } else {
+    phoff = rd(0x1C, 4); phentsize = rd(0x2A, 2); phnum = rd(0x2C, 2);
+  }
+  if (phnum == 0xffff || (phnum > 0 && phentsize < 4))
+    return '?';                                   // PN_XNUM or a broken table
+  for (size_t i = 0; i < phnum; i++) {
+    const uint64_t off = phoff + (uint64_t)i * phentsize;
+    if (off + 4 > h.size())
+      return '?';                                 // the table is past what was read
+    if (rd((size_t)off, 4) == 2)                  // PT_DYNAMIC
+      return 'D';
+  }
+  return 'S';
+}
+
+char elfLinkageOfFile(const std::string &path) {
+  int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd == -1)
+    return '?';
+  std::string head(65536, '\0');
+  ssize_t got = 0;
+  while ((size_t)got < head.size()) {
+    auto n = ::read(fd, &head[got], head.size() - got);
+    if (n <= 0) break;
+    got += n;
+  }
+  ::close(fd);
+  head.resize(got < 0 ? 0 : (size_t)got);
+  return elfLinkage(head);
+}
 
 bool hasExtension(const char *file, const char *extension) {
   auto ext = ::strrchr(file, '.');

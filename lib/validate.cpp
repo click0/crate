@@ -20,8 +20,10 @@ bool validateCrateSpec(const Args &args) {
   // Parse the spec — throws on syntax errors
   auto spec = parseSpec(args.validateSpec);
 
-  // Run standard validation — throws on errors
-  spec.validate();
+  // Run standard validation — throws on errors. 1.1.102: on the spec as
+  // `crate create` builds it (preprocess(): crate.yml's named networks and
+  // default_bridge filled in); the warnings below look at what was written.
+  spec.preprocess().validate();
 
   // Gather warnings (pure logic in lib/validate_pure.cpp).
   auto warnings = ValidatePure::gatherWarnings(spec);

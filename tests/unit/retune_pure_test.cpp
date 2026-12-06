@@ -27,6 +27,27 @@ ATF_TEST_CASE_BODY(key_known_accepted) {
   }
 }
 
+// 1.1.102: all 25 rctl(8) resources (the spec's `limits` list), with a
+// value format each; "cpuset" is no rctl resource.
+ATF_TEST_CASE_WITHOUT_HEAD(key_all_rctl_resources);
+ATF_TEST_CASE_BODY(key_all_rctl_resources) {
+  for (const char *k : {"cputime", "wallclock", "coredumpsize", "pseudoterminals",
+                        "msgqqueued", "msgqsize", "nmsgq", "nsem", "nsemop", "nshm"})
+    ATF_REQUIRE_EQ(validateRctlKey(k), std::string());
+  ATF_REQUIRE_EQ(RetunePure::rctlResources().size(), 25u);
+  ATF_REQUIRE(!validateRctlKey("cpuset").empty());
+  // seconds and counts: digits only; sizes: K/M/G/T
+  ATF_REQUIRE_EQ(validateRctlValue("cputime", "3600"), std::string());
+  ATF_REQUIRE(!validateRctlValue("wallclock", "1h").empty());
+  ATF_REQUIRE_EQ(validateRctlValue("nsem", "64"), std::string());
+  ATF_REQUIRE_EQ(validateRctlValue("msgqsize", "1M"), std::string());
+  ATF_REQUIRE_EQ(validateRctlValue("coredumpsize", "0"), std::string());
+  // the help names every key, the new ones included
+  auto err = validateRctlKey("nosuch");
+  for (auto &k : RetunePure::rctlResources())
+    ATF_REQUIRE(err.find(k) != std::string::npos);
+}
+
 ATF_TEST_CASE_WITHOUT_HEAD(key_unknown_rejected_with_help);
 ATF_TEST_CASE_BODY(key_unknown_rejected_with_help) {
   // Typos should produce an error that names the supported set
@@ -46,8 +67,12 @@ ATF_TEST_CASE_BODY(value_pcpu_percentage) {
   ATF_REQUIRE_EQ(validateRctlValue("pcpu", "0"),    std::string());
   ATF_REQUIRE_EQ(validateRctlValue("pcpu", "50"),   std::string());
   ATF_REQUIRE_EQ(validateRctlValue("pcpu", "100"),  std::string());
-  // Out of range / suffix not allowed for percentages.
-  ATF_REQUIRE(!validateRctlValue("pcpu", "101").empty());
+  // 1.1.102: percent of ONE core — 200 is two cores (rctl took 1000 on
+  // a 4-CPU 14.5); out of range past kMaxPcpu, no suffix.
+  ATF_REQUIRE_EQ(validateRctlValue("pcpu", "200"),  std::string());
+  ATF_REQUIRE_EQ(validateRctlValue("pcpu", "102400"), std::string());
+  ATF_REQUIRE(!validateRctlValue("pcpu", "102401").empty());
+  ATF_REQUIRE(!validateRctlValue("pcpu", "99999999").empty());
   ATF_REQUIRE(!validateRctlValue("pcpu", "50M").empty());
   ATF_REQUIRE(!validateRctlValue("pcpu", "").empty());
 }
@@ -100,7 +125,7 @@ ATF_TEST_CASE_BODY(pairs_index_in_error) {
   // Second pair has bad value — error should say rctl[1].
   std::vector<RctlPair> p = {
     {"pcpu", "20"},
-    {"pcpu", "999"},   // out of range
+    {"pcpu", "200000"},   // out of range (1.1.102: past kMaxPcpu)
   };
   auto err = validatePairs(p);
   ATF_REQUIRE(!err.empty());
@@ -148,7 +173,27 @@ ATF_TEST_CASE_BODY(set_argv_shape) {
   ATF_REQUIRE_EQ(v.size(), (size_t)3);
   ATF_REQUIRE_EQ(v[0], std::string("/usr/bin/rctl"));
   ATF_REQUIRE_EQ(v[1], std::string("-a"));
-  ATF_REQUIRE_EQ(v[2], std::string("jail:42:writebps:deny=10M"));
+  // 1.1.102: the I/O rates throttle — rctl refuses deny for them
+  ATF_REQUIRE_EQ(v[2], std::string("jail:42:writebps:throttle=10M"));
+}
+
+// 1.1.102: the action per resource, as FreeBSD 14.5 takes it
+ATF_TEST_CASE_WITHOUT_HEAD(rctl_action_per_resource);
+ATF_TEST_CASE_BODY(rctl_action_per_resource) {
+  for (const char *k : {"readbps", "writebps", "readiops", "writeiops"})
+    ATF_REQUIRE_EQ(std::string(RetunePure::rctlAction(k)), "throttle");
+  for (const char *k : {"cputime", "wallclock"})
+    ATF_REQUIRE_EQ(std::string(RetunePure::rctlAction(k)), "sigkill");
+  for (auto &k : RetunePure::rctlResources()) {
+    std::string a = RetunePure::rctlAction(k);
+    ATF_REQUIRE(a == "deny" || a == "throttle" || a == "sigkill");
+  }
+  ATF_REQUIRE_EQ(std::string(RetunePure::rctlAction("memoryuse")), "deny");
+  ATF_REQUIRE_EQ(RetunePure::rctlRule("loginclass:crate-1000", "readiops", "100"),
+                 "loginclass:crate-1000:readiops:throttle=100");
+  ATF_REQUIRE_EQ(RetunePure::rctlRule("jail:web", "cputime", "3600"),
+                 "jail:web:cputime:sigkill=3600");
+  ATF_REQUIRE_EQ(RetunePure::rctlRuleFilter("jail:7", "pcpu"), "jail:7:pcpu:deny");
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(set_argv_passes_raw_suffix_to_rctl);
@@ -165,7 +210,7 @@ ATF_TEST_CASE_BODY(clear_argv_shape) {
   auto v = buildClearArgv(42, "writebps");
   ATF_REQUIRE_EQ(v.size(), (size_t)3);
   ATF_REQUIRE_EQ(v[1], std::string("-r"));
-  ATF_REQUIRE_EQ(v[2], std::string("jail:42:writebps:deny"));
+  ATF_REQUIRE_EQ(v[2], std::string("jail:42:writebps:throttle"));   // 1.1.102
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(show_argv_shape);
@@ -177,6 +222,8 @@ ATF_TEST_CASE_BODY(show_argv_shape) {
 }
 
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, key_all_rctl_resources);
+  ATF_ADD_TEST_CASE(tcs, rctl_action_per_resource);
   ATF_ADD_TEST_CASE(tcs, key_known_accepted);
   ATF_ADD_TEST_CASE(tcs, key_unknown_rejected_with_help);
   ATF_ADD_TEST_CASE(tcs, value_pcpu_percentage);

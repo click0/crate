@@ -1136,7 +1136,8 @@ bool stackCommand(const Args &args) {
           std::cerr << rang::fg::gray << Util::tmSecMs() << ": [stack] " << e.name
                     << ": composed spec at " << memberSpec << rang::style::reset << std::endl;
 
-        auto spec = parseSpecWithVars(memberSpec, e.vars);
+        // 1.1.102: validated after preprocess(), as `crate create` does
+        auto spec = parseSpecWithVars(memberSpec, e.vars).preprocess();
         spec.validate();
 
         Args createArgs;
@@ -1149,7 +1150,7 @@ bool stackCommand(const Args &args) {
         std::string crateOutput = e.name + ".crate";
         createArgs.createOutput = crateOutput;
 
-        bool ok = createCrate(createArgs, spec.preprocess());
+        bool ok = createCrate(createArgs, spec);
         if (!ok) {
           std::cerr << rang::fg::red << "  [stack] Failed to create: " << e.name
                     << rang::style::reset << std::endl;

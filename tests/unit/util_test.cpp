@@ -11,6 +11,7 @@
 //   cd tests && kyua test
 
 #include <atf-c++.hpp>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -297,8 +298,52 @@ ATF_TEST_CASE_BODY(ipfw_nat_load_advice)
 	ATF_REQUIRE(without.find("firewall_enable") != std::string::npos);
 }
 
+// 1.1.102: Fs::elfLinkage — a static ELF (no PT_DYNAMIC) gets no ldd(1),
+// which refuses it and used to fail `crate create` (pkg-static).
+static std::string elfHead(bool is64, bool le, std::vector<uint32_t> phTypes, size_t keep = 0)
+{
+	const size_t ehsize = is64 ? 64 : 52, phentsize = is64 ? 56 : 32;
+	std::string h(ehsize + phTypes.size() * phentsize, '\0');
+	auto put = [&h, le](size_t off, uint64_t v, size_t n) {
+		for (size_t i = 0; i < n; i++)
+			h[off + (le ? i : n - 1 - i)] = (char)((v >> (8 * i)) & 0xff);
+	};
+	h[0] = 0x7f; h[1] = 'E'; h[2] = 'L'; h[3] = 'F';
+	h[4] = is64 ? 2 : 1; h[5] = le ? 1 : 2; h[6] = 1;
+	if (is64) { put(0x20, ehsize, 8); put(0x36, phentsize, 2); put(0x38, phTypes.size(), 2); }
+	else      { put(0x1C, ehsize, 4); put(0x2A, phentsize, 2); put(0x2C, phTypes.size(), 2); }
+	for (size_t i = 0; i < phTypes.size(); i++)
+		put(ehsize + i * phentsize, phTypes[i], 4);
+	if (keep) h.resize(keep);
+	return h;
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(elf_linkage);
+ATF_TEST_CASE_BODY(elf_linkage)
+{
+	using Util::Fs::elfLinkage;
+	// PT_PHDR, PT_INTERP, PT_LOAD, PT_DYNAMIC: a dynamic executable
+	ATF_REQUIRE_EQ(elfLinkage(elfHead(true, true, {6, 3, 1, 2})), 'D');
+	// a shared object: PT_LOAD, PT_DYNAMIC, no interpreter
+	ATF_REQUIRE_EQ(elfLinkage(elfHead(true, true, {1, 1, 2})), 'D');
+	// static: PT_LOAD, PT_NOTE, PT_GNU_STACK
+	ATF_REQUIRE_EQ(elfLinkage(elfHead(true, true, {1, 4, 0x6474e551u})), 'S');
+	// 32-bit big-endian, both ways
+	ATF_REQUIRE_EQ(elfLinkage(elfHead(false, false, {1, 2})), 'D');
+	ATF_REQUIRE_EQ(elfLinkage(elfHead(false, false, {1})), 'S');
+	// the table runs past what was read, not an ELF, too short
+	ATF_REQUIRE_EQ(elfLinkage(elfHead(true, true, {1, 1, 2}, 64 + 56 + 2)), '?');
+	ATF_REQUIRE_EQ(elfLinkage(std::string(200, 'x')), '?');
+	ATF_REQUIRE_EQ(elfLinkage(std::string("\x7f" "ELF", 4)), '?');
+	// a real dynamic executable of this host
+	if (::access("/bin/sh", R_OK) == 0)
+		ATF_REQUIRE_EQ(Util::Fs::elfLinkageOfFile("/bin/sh"), 'D');
+	ATF_REQUIRE_EQ(Util::Fs::elfLinkageOfFile("/nonexistent/x"), '?');
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+	ATF_ADD_TEST_CASE(tcs, elf_linkage);
 	ATF_ADD_TEST_CASE(tcs, fileExists_dirExists_reject_socket);
 	ATF_ADD_TEST_CASE(tcs, ipfw_nat_load_advice);
 	ATF_ADD_TEST_CASE(tcs, filePathToBareName_full_path);

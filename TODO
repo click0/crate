@@ -353,25 +353,6 @@ The bhyve/VM track is in TODO2.
   create_jail validator refuses the empty label (privops_pure.cpp:210,
   :544): rootless runs fail at jail creation, root ones accept it.
   Validate with PrivOpsPure::validateHostname in parseHostname.
-* (MED, bug hunt 1.1.71) `pkg/keep-pkg: false` is ignored: the
-  hand-written Spec copy constructor (spec.cpp:42-77) does not copy
-  pkgKeepPkg — the only top-level member it misses — and createCrate
-  gets spec.preprocess(), a copy (spec.cpp:208; main.cpp:176,
-  profile.cpp:339, stack.cpp:1152). The image always keeps pkg and
-  /var/db/pkg. Fix: add it; better `= default` with clone wrappers for
-  the unique_ptr members.
-* (MED, bug hunt 1.1.71) `limits`: crate.5:650-655 and SpecPure
-  (spec_pure.cpp:410-416) accept 25 RCTL keys, privops
-  (retune_pure.cpp:14-38,74-84) 15. cputime, wallclock, coredumpsize,
-  pseudoterminals, nsem*, nshm and msgq* pass `crate validate`, get 400
-  under privops, and the run dies (run_jail.cpp:297-305). One shared key
-  list and value format.
-* (MED, bug hunt 1.1.71) validate() runs on the raw spec before
-  preprocess() (main.cpp:173-175, profile.cpp:334-335, stack.cpp:1140):
-  crate.5:1312-1321's own `network: external` + `ip:` + `extra:` example
-  is refused (still mode=nat raw, spec_pure.cpp:362-369, 384-385), and a
-  `mode: bridge` that relies on crate.yml's default_bridge gets
-  "requires 'bridge' field".
 * (LOW, bug hunt 1.1.71) script order: the array-of-arrays form names
   its entries script#N in a std::map (spec.cpp:167-170, scripts.cpp:24),
   so script#10 runs before script#2; the map form runs alphabetically,

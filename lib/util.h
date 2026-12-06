@@ -211,6 +211,14 @@ bool rmdirFlatExcept(const std::string &dir, const std::set<std::string> &except
 bool rmdirHierExcept(const std::string &dir, const std::set<std::string> &except);
 bool isXzArchive(const char *file);
 char isElfFileOrDir(const std::string &file); // returns 'E'LF, 'D'ir, or 'N'o
+// 1.1.102: how an ELF image links, from its first bytes (`head`): 'D' it
+// has a PT_DYNAMIC segment (a dynamic executable or a shared object), 'S'
+// none (statically linked — no dependencies, and ldd(1) refuses it with
+// "not a dynamic ELF executable"), '?' not an ELF header this can read.
+// `crate create` ran ldd on every ELF under /usr/local, so pkg's own
+// pkg-static (kept since 1.1.69) or any static program failed the build.
+char elfLinkage(const std::string &head);
+char elfLinkageOfFile(const std::string &path);   // reads the first 64 KiB
 std::set<std::string> findElfFiles(const std::string &dir);
 bool hasExtension(const char *file, const char *extension);
 void copyFile(const std::string &srcFile, const std::string &dstFile);

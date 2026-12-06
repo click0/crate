@@ -536,11 +536,11 @@ void checkRctlPresence(Report &r) {
     std::string out;
     try {
       out = Util::execCommandGetOutput(
-        {CRATE_PATH_RCTL, "-l", "jail:" + j.name},
-        "rctl -l jail");
+        {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ "jail:" + j.name},
+        "rctl jail");
     } catch (...) {
       r.checks.push_back(warnCheck("network", j.name,
-        "rctl -l failed — cannot verify RCTL rules"));
+        "rctl failed — cannot verify RCTL rules"));
       continue;
     }
     // Count non-empty lines as "rules present".

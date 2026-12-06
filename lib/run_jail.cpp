@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "run_jail.h"
+#include "retune_pure.h"   // 1.1.102: rctlRule / rctlAction
 #include "run_pure.h"   // 1.1.64: kDedicatedRunUser
 #include "privacy_pure.h"   // 1.1.67: host.hostuuid / host.hostid
 #include "jail_query.h"
@@ -300,7 +301,7 @@ RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {
   auto jidStr = std::to_string(jid);
   for (auto &lim : spec.limits) {
     if (logProgress) {
-      auto rule = STR("jail:" << jidStr << ":" << lim.first << ":deny=" << lim.second);
+      auto rule = RetunePure::rctlRule("jail:" + jidStr, lim.first, lim.second);   // 1.1.102
       std::cerr << rang::fg::gray << "applying RCTL rule: " << rule << rang::style::reset << std::endl;
     }
     if (privopsActive) {
@@ -313,19 +314,23 @@ RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {
         ERR("privops set_rctl '" << lim.first << "' failed (status "
             << resp.status << "): " << resp.body)
     } else {
-      auto rule = STR("jail:" << jidStr << ":" << lim.first << ":deny=" << lim.second);
+      auto rule = RetunePure::rctlRule("jail:" + jidStr, lim.first, lim.second);   // 1.1.102
       Util::execCommand({CRATE_PATH_RCTL, "-a", rule},
                         CSTR("apply RCTL rule " << lim.first));
     }
   }
 
   // Verify that RCTL rules were actually applied. Skipped under
-  // privops mode — non-root callers can't read `rctl -l`, and a
+  // privops mode — non-root callers can't read the rules, and a
   // successful SetRctl response already confirms apply success.
+  // 1.1.102: `rctl <filter>` lists the rules; `rctl -l` takes process
+  // subjects only — for jail:<jid> FreeBSD says "Operation not
+  // supported", so this, wasKilledByRctl, the usage percentage,
+  // lifecycle's limits and doctor's rule count always failed.
   if (!privopsActive) {
     try {
       auto listing = Util::execCommandGetOutput(
-        {CRATE_PATH_RCTL, "-l", STR("jail:" << jidStr)}, "verify RCTL rules");
+        {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ STR("jail:" << jidStr)}, "verify RCTL rules");
       for (auto &lim : spec.limits) {
         if (listing.find(lim.first) == std::string::npos)
           WARN("RCTL limit '" << lim.first << "' may not be enforced — "
@@ -464,9 +469,11 @@ bool wasKilledByRctl(int jid, int exitStatus) {
   auto jidStr = std::to_string(jid);
   try {
     auto listing = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, "-l", STR("jail:" << jidStr)}, "check RCTL rules");
-    // If there are deny rules, RCTL likely caused the kill
-    return listing.find(":deny=") != std::string::npos;
+      {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ STR("jail:" << jidStr)}, "check RCTL rules");
+    // If there are deny rules, RCTL likely caused the kill. 1.1.102:
+    // cputime / wallclock limits are sigkill rules, and kill outright.
+    return listing.find(":deny=") != std::string::npos
+        || listing.find(":sigkill=") != std::string::npos;
   } catch (...) {
     return false;
   }
@@ -535,12 +542,13 @@ int getRctlUsagePercent(int jid, const std::string &resource,
   } else {
     try {
       auto listing = Util::execCommandGetOutput(
-        {CRATE_PATH_RCTL, "-l", STR("jail:" << jidStr)}, "query RCTL limits");
+        {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ STR("jail:" << jidStr)}, "query RCTL limits");
       std::istringstream is(listing);
       std::string line;
       while (std::getline(is, line)) {
-        // Format: jail:<jid>:<resource>:deny=<value>
-        if (line.find(":" + resource + ":deny=") != std::string::npos) {
+        // Format: jail:<jid>:<resource>:<action>=<value> (1.1.102: the
+        // action is RetunePure::rctlAction's, not always deny)
+        if (line.find(":" + resource + ":" + RetunePure::rctlAction(resource) + "=") != std::string::npos) {
           auto eqPos = line.rfind('=');
           if (eqPos != std::string::npos)
             limit = std::stoll(line.substr(eqPos + 1));

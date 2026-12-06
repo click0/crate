@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "per_user_rctl_pure.h"
+#include "retune_pure.h"   // 1.1.102: rctlRule
 
 #include <cctype>
 
@@ -52,7 +53,7 @@ std::string loginclassSubject(uint32_t uid) {
 std::string buildRule(const std::string &subject,
                       const std::string &key,
                       const std::string &rawValue) {
-  return subject + ":" + key + ":deny=" + rawValue;
+  return RetunePure::rctlRule(subject, key, rawValue);   // 1.1.102: the action per resource
 }
 
 std::vector<std::string> buildUserUmbrellaRules(

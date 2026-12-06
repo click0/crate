@@ -331,12 +331,14 @@ std::string resolveForRun(const Args &args) {
   createArgs.logProgress = args.logProgress;
   createArgs.vars = args.vars;
 
-  auto spec = parseSpecWithVars(merged, args.vars);
+  // 1.1.102: validated after preprocess() (crate.yml's named networks
+  // and default_bridge filled in), as `crate create` does
+  auto spec = parseSpecWithVars(merged, args.vars).preprocess();
   spec.validate();
   createCacheDirectoryIfNeeded();
   bool ok = false;
   try {
-    ok = createCrate(createArgs, spec.preprocess());
+    ok = createCrate(createArgs, spec);
   } catch (...) {
     ::unlink(partial.c_str());
     throw;

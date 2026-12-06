@@ -13,6 +13,8 @@
 
 #include "spec.h"
 #include "spec_pure.h"
+#include "privops_pure.h"   // 1.1.102
+#include "retune_pure.h"   // 1.1.102
 #include "run_pure.h"   // 1.1.65: kRunTimeoutMax
 #include "err.h"
 
@@ -543,6 +545,48 @@ ATF_TEST_CASE_BODY(known_rctl_limits_ok)
 	s.validate();
 }
 
+// 1.1.102: one key list and value format with set_rctl (RetunePure): all
+// 25 rctl(8) resources pass both, and a value set_rctl would refuse is
+// refused by `crate validate` already — it used to kill the run.
+ATF_TEST_CASE_WITHOUT_HEAD(rctl_limits_match_privops);
+ATF_TEST_CASE_BODY(rctl_limits_match_privops)
+{
+	const char *all[] = {"cputime", "datasize", "stacksize", "coredumpsize", "memoryuse",
+	                     "memorylocked", "maxproc", "openfiles", "vmemoryuse", "pseudoterminals",
+	                     "swapuse", "nthr", "msgqqueued", "msgqsize", "nmsgq", "nsem",
+	                     "nsemop", "nshm", "shmsize", "wallclock", "pcpu", "readbps",
+	                     "writebps", "readiops", "writeiops"};
+	ATF_REQUIRE_EQ(RetunePure::rctlResources().size(), sizeof(all) / sizeof(all[0]));
+	for (const char *k : all) {
+		auto s = mkValid();
+		s.limits[k] = "10";
+		s.validate();
+		PrivOpsPure::SetRctlReq r;
+		r.jid = 1; r.key = k; r.rawValue = "10";
+		ATF_REQUIRE_EQ(PrivOpsPure::validateSetRctl(r), std::string());
+	}
+	auto s = mkValid();
+	s.limits["pcpu"] = "200000";     // past RetunePure::kMaxPcpu
+	ATF_REQUIRE_THROW(Exception, s.validate());
+	s = mkValid();
+	s.limits["pcpu"] = "200";        // two cores
+	s.validate();
+	s = mkValid();
+	s.limits["maxproc"] = "1G";      // a count takes no suffix
+	ATF_REQUIRE_THROW(Exception, s.validate());
+	s = mkValid();
+	s.limits["memoryuse"] = "lots";
+	ATF_REQUIRE_THROW(Exception, s.validate());
+	s = mkValid();
+	s.limits["cpuset"] = "3";        // no rctl resource
+	ATF_REQUIRE_THROW(Exception, s.validate());
+	s = mkValid();
+	s.limits["coredumpsize"] = "0";
+	s.limits["msgqsize"] = "64K";
+	s.limits["wallclock"] = "3600";
+	s.validate();
+}
+
 // ===================================================================
 // encryption
 // ===================================================================
@@ -818,8 +862,45 @@ ATF_TEST_CASE_BODY(bounded_int_and_port_parsing) {
 	ATF_REQUIRE_THROW(Exception, SpecPure::parsePortRange("80-70000"));  // > 65535
 }
 
+// 1.1.102: Spec's copy is `= default` (ClonePtr for the optional
+// sections). The hand-written copy constructor missed pkgKeepPkg, and
+// preprocess() / mergeSpecs hand createCrate a copy, so `pkg/keep-pkg:
+// false` was lost.
+ATF_TEST_CASE_WITHOUT_HEAD(spec_copy_keeps_every_member);
+ATF_TEST_CASE_BODY(spec_copy_keeps_every_member)
+{
+	Spec s = mkValid();
+	s.pkgKeepPkg = false;
+	s.securelevel = 3;
+	s.x11Options = std::make_unique<Spec::X11Options>();
+	s.x11Options->mode = "nested";
+
+	Spec c(s);                       // copy constructor
+	ATF_REQUIRE(!c.pkgKeepPkg);
+	ATF_REQUIRE_EQ(c.securelevel, 3);
+	ATF_REQUIRE(c.x11Options);
+	ATF_REQUIRE(c.x11Options.get() != s.x11Options.get());   // deep
+	ATF_REQUIRE_EQ(c.x11Options->mode, std::string("nested"));
+	c.x11Options->mode = "none";
+	ATF_REQUIRE_EQ(s.x11Options->mode, std::string("nested"));
+	ATF_REQUIRE(!c.guiOptions);      // an absent section stays absent
+
+	Spec a;                          // copy assignment
+	a.guiOptions = std::make_unique<Spec::GuiOptions>();
+	a = s;
+	ATF_REQUIRE(!a.pkgKeepPkg);
+	ATF_REQUIRE(!a.guiOptions);
+	ATF_REQUIRE(a.x11Options && a.x11Options.get() != s.x11Options.get());
+
+	Spec m(std::move(c));            // a move still moves
+	ATF_REQUIRE(m.x11Options && !c.x11Options);
+	m.x11Options = nullptr;
+	ATF_REQUIRE(!m.x11Options);
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+	ATF_ADD_TEST_CASE(tcs, spec_copy_keeps_every_member);
 	// 0.8.17: top-level network shorthand
 	ATF_ADD_TEST_CASE(tcs, top_level_network_auto_accepted);
 	ATF_ADD_TEST_CASE(tcs, top_level_network_empty_rejected);
@@ -883,6 +964,7 @@ ATF_INIT_TEST_CASES(tcs)
 	// rctl limits
 	ATF_ADD_TEST_CASE(tcs, unknown_rctl_limit_throws);
 	ATF_ADD_TEST_CASE(tcs, known_rctl_limits_ok);
+	ATF_ADD_TEST_CASE(tcs, rctl_limits_match_privops);
 
 	// encryption
 	ATF_ADD_TEST_CASE(tcs, encryption_unknown_method_throws);
