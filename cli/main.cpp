@@ -170,10 +170,14 @@ static int mainGuarded(int argc, char** argv) {
     }
     createArgs.createSpec = specPath;
 
-    auto spec = parseSpecWithVars(specPath, args.vars);
+    // 1.1.102: validated after preprocess(), which fills in crate.yml's
+    // named networks and default_bridge — the raw spec failed crate.5's own
+    // `network: external` + `ip:` example (still mode nat) and a
+    // `mode: bridge` that relies on default_bridge.
+    auto spec = parseSpecWithVars(specPath, args.vars).preprocess();
     spec.validate();
     createCacheDirectoryIfNeeded();
-    succ = createCrate(createArgs, spec.preprocess());
+    succ = createCrate(createArgs, spec);
 
     // Clean up temp dir
     if (!tmpDir.empty())

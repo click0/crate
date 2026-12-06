@@ -6,6 +6,83 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.102] — 2026-12-06
+
+**`crate create` and RCTL limits, checked on FreeBSD 14.5 (TODO §5).
+`crate create` of a spec with packages failed since 1.1.69: the image
+keeps pkg by default since then, and the build ran ldd(1) on every ELF
+under /usr/local — pkg's own statically linked pkg-static included,
+which ldd refuses. `pkg/keep-pkg: false` could not get around it: the
+hand-written Spec copy dropped the key. And a limit only worked for
+some resources: crate wrote every rctl rule with action `deny`, which
+the kernel refuses for the I/O rates and for cputime / wallclock, the
+spec accepted 25 resources and set_rctl 15, and `pcpu` stopped at 100
+(one core) — so `limits: {writebps: …}`, `crate retune --rctl
+writebps=2M` (the example in its own usage text) and the control
+socket's PATCH readbps / writebps never set anything. Also `crate
+validate` / `create` checked the spec before crate.yml's named networks
+and default_bridge were filled in, so crate.5's own named-network
+example was refused.**
+
+#### Fixed
+
+- Static ELF files get no ldd: `Util::Fs::elfLinkage` reads the program
+  headers (no PT_DYNAMIC = statically linked, no dependencies) and
+  `crate create` skips ldd for those — pkg-static, Go programs and
+  other static binaries in a package no longer fail the build.
+- `pkg/keep-pkg: false` is honoured: Spec's copy constructor is
+  `= default` now, the optional sections are `ClonePtr` (a unique_ptr
+  that copies what it points to). The hand-written one listed every
+  member and missed this one; `preprocess()` returns a copy, so
+  createCrate never saw the key.
+- One RCTL key list and value format (`RetunePure`) for the spec's
+  `limits`, set_rctl / clear_rctl, `crate retune`, the control socket's
+  PATCH and crated.conf's `rctl_umbrella`: all 25 rctl(8) resources —
+  cputime, wallclock, coredumpsize, pseudoterminals, msgqqueued,
+  msgqsize, nmsgq, nsem, nsemop and nshm were missing from the privops
+  list, so they passed `crate validate` and failed the run with a 400.
+  `crate validate` checks the values too now (it checked the names
+  only). The list's "cpuset" is gone: no rctl resource.
+- The rctl action per resource (`RetunePure::rctlAction`): `throttle`
+  for readbps / writebps / readiops / writeiops, `sigkill` for cputime /
+  wallclock (rctl(8) refuses `deny` for those six: "Operation not
+  supported"), `deny` for the rest — in `crate run`, `crate retune`
+  (set and `--clear`), set_rctl / clear_rctl, the loginclass umbrella
+  rules and the control socket's PATCH.
+- `pcpu` takes up to 102400 — percent of ONE core, so 200 is two
+  (rctl took 1000 on a 4-CPU 14.5); 0..100 refused anything past one
+  core.
+- `crate create`, profile builds, `crate stack up` and `crate validate`
+  check the spec after `preprocess()`, which fills in crate.yml's
+  named networks and default_bridge: crate.5's `network: external` +
+  `ip:` example ("ip with static address is not valid with mode=nat")
+  and a `mode: bridge` that relies on default_bridge ("requires
+  'bridge' field") are accepted. A spec with `inbound-tcp` on a named
+  network that is a bridge is refused now — bridge mode ignored it.
+- `rctl -l jail:<jid>` is `rctl jail:<jid>` now (run_jail.cpp,
+  lifecycle.cpp, doctor.cpp): `-l` takes process subjects only, and for
+  a jail FreeBSD answers "Operation not supported" — so the check after
+  a root run's limits always warned "cannot verify RCTL rules", and
+  wasKilledByRctl, the usage percentage, lifecycle's limits and
+  `crate doctor`'s rule count never saw a rule.
+- `crate retune <target> --clear KEY` alone is accepted (the usage
+  text's own example was refused: "at least one --rctl KEY=VALUE pair is
+  required").
+- Usage text of `crate retune`, crate.5's Resource limits (value
+  formats and the action per resource).
+- Checked on FreeBSD 14.5 (with `kern.racct.enable=1`), each failing
+  before: `crate create` with a package (a local pkg-2.9.2.pkg) — with
+  the default keep-pkg the image has pkg-static and the package
+  database, with `keep-pkg: false` neither; a spec with writebps,
+  readiops, cputime, wallclock, nsem, `pcpu: 200` and memoryuse gets
+  all seven rules with their actions, run as root with crated, as a
+  rootless user and as root without crated; `crate retune` sets
+  writebps (throttle) and `pcpu=300`, and `--clear writebps` alone
+  removes it; `crate validate` accepts crate.5's named-network example
+  and a bridge spec relying on default_bridge.
+
+---
+
 ## [1.1.101] — 2026-12-06
 
 **`crate console NAME command arg ...` ran nothing: the parser joined the

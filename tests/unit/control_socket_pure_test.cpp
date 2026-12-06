@@ -418,10 +418,14 @@ ATF_TEST_CASE_BODY(patch_values_validated) {
     std::string());
   ATF_REQUIRE_EQ(validateResourcesPatch(ok), std::string());
 
-  // pcpu out of the 0..100 range.
+  // pcpu past RetunePure::kMaxPcpu (1.1.102: 100 per core, so 101 —
+  // a core and a bit — is fine).
   ResourcesPatch overPcpu;
-  ATF_REQUIRE_EQ(parseResourcesPatch(R"({"pcpu":"101"})", overPcpu), std::string());
+  ATF_REQUIRE_EQ(parseResourcesPatch(R"({"pcpu":"200000"})", overPcpu), std::string());
   ATF_REQUIRE(!validateResourcesPatch(overPcpu).empty());
+  ResourcesPatch twoCores;
+  ATF_REQUIRE_EQ(parseResourcesPatch(R"({"pcpu":"200"})", twoCores), std::string());
+  ATF_REQUIRE_EQ(validateResourcesPatch(twoCores), std::string());
 
   // pcpu with a byte suffix is not a plain integer.
   ResourcesPatch pcpuSuffix;

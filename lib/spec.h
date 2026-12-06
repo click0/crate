@@ -10,6 +10,35 @@
 #include <map>
 #include <memory>
 
+// 1.1.102: a unique_ptr that copies what it points to. The Spec members
+// that are optional sections use it so Spec's copy constructor can be
+// `= default`: the hand-written one listed every member and missed
+// pkgKeepPkg, and preprocess() / mergeSpecs hand out copies — so
+// `pkg/keep-pkg: false` never reached createCrate. A new member is now
+// copied without anyone having to remember it.
+template<typename T>
+class ClonePtr : public std::unique_ptr<T> {
+public:
+  using std::unique_ptr<T>::unique_ptr;
+  ClonePtr() = default;
+  ClonePtr(std::unique_ptr<T> &&p) noexcept : std::unique_ptr<T>(std::move(p)) {}
+  ClonePtr(const ClonePtr &o) : std::unique_ptr<T>(o ? std::make_unique<T>(*o) : nullptr) {}
+  ClonePtr(ClonePtr &&) noexcept = default;
+  ClonePtr &operator=(const ClonePtr &o) {
+    if (this != &o) this->reset(o ? new T(*o) : nullptr);
+    return *this;
+  }
+  ClonePtr &operator=(ClonePtr &&) noexcept = default;
+  ClonePtr &operator=(std::unique_ptr<T> &&p) noexcept {
+    std::unique_ptr<T>::operator=(std::move(p));
+    return *this;
+  }
+  ClonePtr &operator=(std::nullptr_t) noexcept {
+    this->reset();
+    return *this;
+  }
+};
+
 class Spec {
 public:
   class OptDetails {
@@ -209,7 +238,7 @@ public:
     std::vector<std::string> block;           // wildcard patterns to block
     std::string              redirectBlocked;  // IP or "nxdomain"
   };
-  std::unique_ptr<DnsFilter>                         dnsFilter;
+  ClonePtr<DnsFilter>                         dnsFilter;
 
   // Security hardening (§8)
   int                                                enforceStatfs = -1;      // -1=auto, 0/1/2
@@ -226,7 +255,7 @@ public:
     std::string mode;     // "ephemeral" or "persistent"
     std::string backend;  // "zfs" (default) or "unionfs"
   };
-  std::unique_ptr<CowOptions>                        cowOptions;
+  ClonePtr<CowOptions>                        cowOptions;
 
   // GUI/Desktop isolation (§11)
   struct X11Options {
@@ -234,14 +263,14 @@ public:
     std::string resolution = "1280x720";
     bool clipboardEnabled = true;
   };
-  std::unique_ptr<X11Options>                        x11Options;
+  ClonePtr<X11Options>                        x11Options;
 
   // Clipboard isolation (§12)
   struct ClipboardOptions {
     std::string mode = "shared";     // "isolated", "shared", "none"
     std::string direction = "both";  // "in", "out", "both", "none"
   };
-  std::unique_ptr<ClipboardOptions>                  clipboardOptions;
+  ClonePtr<ClipboardOptions>                  clipboardOptions;
 
   // 1.1.67: privacy — what the jail tells a program about the machine
   // (PrivacyPure). Raw spec text, validated at parse: "" / "host" (as
@@ -256,7 +285,7 @@ public:
     std::vector<std::string> allowOwn;
     std::vector<std::string> denySend;
   };
-  std::unique_ptr<DbusOptions>                       dbusOptions;
+  ClonePtr<DbusOptions>                       dbusOptions;
 
   // Managed services (§14)
   struct ManagedService {
@@ -281,7 +310,7 @@ public:
     };
     std::vector<ProxyEntry> proxy;
   };
-  std::unique_ptr<SocketProxy>                       socketProxy;
+  ClonePtr<SocketProxy>                       socketProxy;
 
   // Per-container firewall policy (§3)
   struct FirewallPolicy {
@@ -290,7 +319,7 @@ public:
     std::vector<unsigned>    allowUdp;     // allowed UDP ports
     std::string              defaultPolicy = "allow"; // "allow" or "block"
   };
-  std::unique_ptr<FirewallPolicy>                    firewallPolicy;
+  ClonePtr<FirewallPolicy>                    firewallPolicy;
 
   // Advanced security: Capsicum + MAC (§8)
   struct SecurityAdvanced {
@@ -299,14 +328,14 @@ public:
     std::vector<unsigned> macAllowPorts;   // mac_portacl allowed ports
     bool hideOtherJails = true;            // prevent seeing other jails
   };
-  std::unique_ptr<SecurityAdvanced>                  securityAdvanced;
+  ClonePtr<SecurityAdvanced>                  securityAdvanced;
 
   // Terminal isolation (§16)
   struct TerminalOptions {
     int devfsRuleset = -1;                 // -1=auto, otherwise specific ruleset number
     bool allowRawTty = false;              // allow raw TTY access
   };
-  std::unique_ptr<TerminalOptions>                   terminalOptions;
+  ClonePtr<TerminalOptions>                   terminalOptions;
 
   // Device classes (1.1.62): what the jail's devfs shows beyond the
   // basic nodes. See lib/devices_pure.h. `gl` implies gpu, `video`
@@ -332,7 +361,7 @@ public:
     std::string vncBind6;                  // 1.1.79: IPv6 address VNC / noVNC listen on as well; "" = no IPv6 listener
     std::string waylandSecurityContext;    // 1.1.78: "" / "auto", "require", "off" — RunGuiPure::WaylandContextMode
   };
-  std::unique_ptr<GuiOptions>                        guiOptions;
+  ClonePtr<GuiOptions>                        guiOptions;
 
   // Healthcheck (§20): monitor container readiness
   struct Healthcheck {
@@ -342,7 +371,7 @@ public:
     unsigned retries = 3;                // failures before marking unhealthy
     unsigned startPeriodSec = 0;         // grace period before first check
   };
-  std::unique_ptr<Healthcheck>                           healthcheck;
+  ClonePtr<Healthcheck>                           healthcheck;
 
   // Restart policy (§23)
   struct RestartPolicy {
@@ -350,14 +379,14 @@ public:
     unsigned maxRetries = 3;
     unsigned delaySec = 5;
   };
-  std::unique_ptr<RestartPolicy>                         restartPolicy;
+  ClonePtr<RestartPolicy>                         restartPolicy;
 
   // Base container cloning (§22): ZFS-clone from existing running jail
   struct BaseContainer {
     std::string type;     // "jail" (clone from running jail)
     std::string name;     // jail name or JID to clone from
   };
-  std::unique_ptr<BaseContainer>                         baseContainer;
+  ClonePtr<BaseContainer>                         baseContainer;
 
   // Network policy: inter-container firewall rules (§27)
   struct NetworkPolicyRule {
@@ -385,8 +414,9 @@ public:
 
   std::map<std::string, std::map<std::string, std::string>> scripts;          // by section, by script name
 
-  Spec(const Spec &other);
-  Spec& operator=(const Spec &other);
+  // 1.1.102: every member copies itself (ClonePtr for the optional sections)
+  Spec(const Spec &other) = default;
+  Spec& operator=(const Spec &other) = default;
   Spec(Spec &&) = default;
   Spec& operator=(Spec &&) = default;
   Spec() = default;

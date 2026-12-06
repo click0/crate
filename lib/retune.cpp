@@ -37,9 +37,11 @@ bool retuneCommand(const Args &args) {
     pairs.push_back({raw.substr(0, eq), raw.substr(eq + 1)});
   }
 
-  // Allow `--show` alone (no --rctl): just dump usage.
-  if (pairs.empty() && !args.retuneShow)
-    ERR("at least one --rctl KEY=VALUE pair is required (or use --show alone)")
+  // Allow `--show` alone (no --rctl): just dump usage. 1.1.102: and
+  // `--clear` alone — the usage text's own `crate retune ide --clear pcpu
+  // --clear writebps` was refused here.
+  if (pairs.empty() && !args.retuneShow && args.retuneClear.empty())
+    ERR("at least one --rctl KEY=VALUE pair, --clear KEY or --show is required")
 
   if (auto e = RetunePure::validatePairs(pairs); !e.empty() && !pairs.empty())
     ERR(e)
@@ -72,7 +74,7 @@ bool retuneCommand(const Args &args) {
   // sequence doesn't error out on a duplicate rule.
   for (auto &k : args.retuneClear) {
     std::cerr << rang::fg::cyan
-              << "retune: clearing jail:" << jail->jid << ":" << k << ":deny"
+              << "retune: clearing " << RetunePure::rctlRuleFilter("jail:" + std::to_string(jail->jid), k)
               << rang::style::reset << std::endl;
     if (!privopsSocket.empty()) {
       // Delegate via libnv → crated
@@ -102,8 +104,8 @@ bool retuneCommand(const Args &args) {
   // Apply --rctl pairs.
   for (auto &p : pairs) {
     std::cerr << rang::fg::cyan
-              << "retune: setting jail:" << jail->jid << ":" << p.key
-              << ":deny=" << p.rawValue
+              << "retune: setting "
+              << RetunePure::rctlRule("jail:" + std::to_string(jail->jid), p.key, p.rawValue)
               << rang::style::reset << std::endl;
     if (!privopsSocket.empty()) {
       auto resp = PrivOpsClient::sendRequest(privopsSocket,

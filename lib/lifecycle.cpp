@@ -93,7 +93,7 @@ bool statsCrate(const Args &args) {
   std::map<std::string, std::string> limits;
   try {
     auto limOutput = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, "-l", STR("jail:" << jidStr)}, "query RCTL limits");
+      {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ STR("jail:" << jidStr)}, "query RCTL limits");
     std::istringstream is(limOutput);
     std::string line;
     while (std::getline(is, line)) {

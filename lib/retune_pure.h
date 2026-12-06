@@ -38,23 +38,33 @@ struct RctlPair {
 
 // --- Validators ---
 
-// Whitelist of RCTL resource keys we accept. Mirrors what
-// lib/run_jail.cpp's applyRctlLimits sets at jail-create time
-// plus the I/O subset that operators most often need to retune.
-// Returns "" on success.
+// Whitelist of RCTL resource keys we accept: rctl(8)'s 25 resources.
+// 1.1.102: the one list — the spec's `limits` (SpecPure::validate),
+// set_rctl / clear_rctl, `crate retune`, the control socket's PATCH and
+// crated.conf's rctl_umbrella all check against it (the spec had its
+// own list of 25, this one had 15). Returns "" on success.
 std::string validateRctlKey(const std::string &key);
+// The accepted keys, sorted (for messages and docs).
+const std::vector<std::string> &rctlResources();
 
 // Validate the operator-supplied value against the key's expected
 // kind (numeric vs. byte rate vs. percentage).
-//   - pcpu:   integer 0..100, no suffix
+//   - pcpu:   integer, percent of one core (100 per core, 1.1.102:
+//             up to kMaxPcpu — 0..100 refused two cores' worth),
+//             no suffix
 //   - *bps:   integer with optional K/M/G/T suffix (1024-based,
 //             matches rctl(8)'s humanize_number convention)
 //   - *iops:  integer, no suffix (operations per second)
 //   - memoryuse / vmemoryuse: integer with K/M/G/T suffix
-//   - maxproc / openfiles / nthr: integer, no suffix
+//   - maxproc / openfiles / nthr / pseudoterminals / the SysV IPC
+//     counts (msgqqueued, nmsgq, nsem, nsemop, nshm): integer, no suffix
+//   - cputime / wallclock: seconds, integer, no suffix
+//   - swapuse / stacksize / datasize / memorylocked / shmsize /
+//     coredumpsize / msgqsize: like memoryuse
 // Returns "" on success.
 std::string validateRctlValue(const std::string &key,
                               const std::string &rawValue);
+constexpr long kMaxPcpu = 100L * 1024;   // 1024 cores
 
 // Walk a list of pairs and return the first failure, or "" if all
 // pass.  Errors include the offending pair index for multi-flag
@@ -70,15 +80,34 @@ std::string validatePairs(const std::vector<RctlPair> &pairs);
 // validated, but defensive).
 long parseHumanSize(const std::string &s);
 
+// --- Rules ---
+
+// 1.1.102: the rctl(8) action a limit on `key` takes. Every rule crate
+// wrote was `deny`, which FreeBSD refuses ("Operation not supported",
+// checked on 14.5) for the I/O rates — they only `throttle` — and for
+// cputime / wallclock — signals only. So `limits: {writebps: …}`, the
+// `crate retune --rctl writebps=2M` of the usage text and the control
+// socket's PATCH readbps / writebps never set a limit. Now:
+//   readbps, writebps, readiops, writeiops -> "throttle"
+//   cputime, wallclock                     -> "sigkill" (the jail's
+//                                             processes are killed)
+//   everything else                        -> "deny"
+const char *rctlAction(const std::string &key);
+// "<subject>:<key>:<action>=<value>", the rule for `rctl -a`.
+std::string rctlRule(const std::string &subject, const std::string &key,
+                     const std::string &value);
+// "<subject>:<key>:<action>", the filter for `rctl -r`.
+std::string rctlRuleFilter(const std::string &subject, const std::string &key);
+
 // --- Argv builders ---
 
-// `rctl -a jail:<jid>:<key>:deny=<value>` — the runtime feeds
+// `rctl -a jail:<jid>:<key>:<action>=<value>` — the runtime feeds
 // the operator-supplied raw value through unchanged (rctl(8)
 // itself accepts the K/M/G/T suffixes, so we don't need to
 // numericise on this side).
 std::vector<std::string> buildSetArgv(int jid, const RctlPair &p);
 
-// `rctl -r jail:<jid>:<key>:deny` — used by `--clear KEY` to
+// `rctl -r jail:<jid>:<key>:<action>` — used by `--clear KEY` to
 // drop a rule entirely instead of setting a new value.
 std::vector<std::string> buildClearArgv(int jid, const std::string &key);
 

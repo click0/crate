@@ -6,6 +6,7 @@
 #include <string>
 
 #include "spec_pure.h"
+#include "retune_pure.h"   // 1.1.102: limits keys and values
 #include "spec.h"
 #include "config.h"
 #include "wireguard_runtime_pure.h"
@@ -429,18 +430,15 @@ void Spec::validate() const {
     if (ds.empty() || ds[0] == '/' || ds.find("..") != std::string::npos)
       ERR("invalid ZFS dataset name: " << ds)
 
-  // RCTL resource limit names must be valid
-  {
-    static const std::set<std::string> validLimits = {
-      "cputime", "datasize", "stacksize", "coredumpsize", "memoryuse",
-      "memorylocked", "maxproc", "openfiles", "vmemoryuse", "pseudoterminals",
-      "swapuse", "nthr", "msgqqueued", "msgqsize", "nmsgq", "nsem",
-      "nsemop", "nshm", "shmsize", "wallclock", "pcpu", "readbps",
-      "writebps", "readiops", "writeiops"
-    };
-    for (auto &lim : limits)
-      if (validLimits.find(lim.first) == validLimits.end())
-        ERR("unknown resource limit: " << lim.first)
+  // RCTL resource limits. 1.1.102: the key list and the value format are
+  // RetunePure's, the ones set_rctl checks under privops — the spec had
+  // its own list and no value check, so ten keys and any value passed
+  // here and the run died at set_rctl (400).
+  for (auto &lim : limits) {
+    if (auto e = RetunePure::validateRctlKey(lim.first); !e.empty())
+      ERR("limits/" << lim.first << ": " << e)
+    if (auto e = RetunePure::validateRctlValue(lim.first, lim.second); !e.empty())
+      ERR("limits/" << lim.first << ": " << e)
   }
 
   // encryption validation

@@ -715,6 +715,42 @@ Supported resources:
 .Cm swapuse , nthr , msgqqueued , msgqsize , nmsgq , nsem ,
 .Cm nsemop , nshm , shmsize , wallclock , pcpu , readbps ,
 .Cm writebps , readiops , writeiops .
+Values:
+.Cm pcpu
+a percentage of one core
+.Pq 100 per core: 200 is two ;
+the sizes and byte rates
+.Pq Cm datasize , stacksize , coredumpsize , memoryuse , memorylocked , vmemoryuse , swapuse , msgqsize , shmsize , readbps , writebps
+a number with an optional
+.Cm K , M , G
+or
+.Cm T
+suffix;
+.Cm cputime
+and
+.Cm wallclock
+seconds, and the counts an integer, both without a suffix.
+.Nm crate validate ,
+.Nm crate retune
+and crated check the same list and formats.
+Each becomes an
+.Xr rctl 8
+rule with action
+.Cm deny ,
+except the I/O rates
+.Pq Cm readbps , writebps , readiops , writeiops ,
+which are
+.Cm throttle Ns d ,
+and
+.Cm cputime
+and
+.Cm wallclock ,
+past which the jail's processes are killed
+.Pq Cm sigkill :
+.Xr rctl 8
+refuses
+.Cm deny
+for those six.
 .Bl -tag -width "disk_quota"
 .It Sy limits/disk_quota
 ZFS

@@ -34,58 +34,6 @@
 #define ERR(msg...) \
   ERR2("spec parser", msg)
 
-// Deep-copy helper for unique_ptr members
-template<typename T>
-static std::unique_ptr<T> clonePtr(const std::unique_ptr<T> &p) {
-  return p ? std::make_unique<T>(*p) : nullptr;
-}
-
-Spec::Spec(const Spec &o)
-  : baseKeep(o.baseKeep), baseKeepWildcard(o.baseKeepWildcard), baseRemove(o.baseRemove),
-    baseHostRo(o.baseHostRo), baseHostDirs(o.baseHostDirs),
-    pkgInstall(o.pkgInstall), pkgLocalOverride(o.pkgLocalOverride), pkgAdd(o.pkgAdd), pkgNuke(o.pkgNuke),
-    runCmdExecutable(o.runCmdExecutable), runCmdArgs(o.runCmdArgs),
-    runServices(o.runServices), runUser(o.runUser), runTimeoutSec(o.runTimeoutSec), dirsShare(o.dirsShare), filesShare(o.filesShare),
-    tmpfs(o.tmpfs), etcKeep(o.etcKeep),
-    options(o.options), zfsDatasets(o.zfsDatasets),
-    allowSysvipc(o.allowSysvipc), allowMqueue(o.allowMqueue),
-    ipcRawSocketsOverride(o.ipcRawSocketsOverride), ipcRawSocketsValue(o.ipcRawSocketsValue),
-    limits(o.limits), diskQuota(o.diskQuota),
-    encrypted(o.encrypted), encryptionMethod(o.encryptionMethod),
-    encryptionKeyformat(o.encryptionKeyformat), encryptionCipher(o.encryptionCipher),
-    dnsFilter(clonePtr(o.dnsFilter)),
-    enforceStatfs(o.enforceStatfs),
-    allowQuotas(o.allowQuotas), allowSetHostname(o.allowSetHostname),
-    allowChflags(o.allowChflags), allowMlock(o.allowMlock),
-    securelevel(o.securelevel), childrenMax(o.childrenMax), cpuset(o.cpuset),
-    cowOptions(clonePtr(o.cowOptions)),
-    x11Options(clonePtr(o.x11Options)),
-    clipboardOptions(clonePtr(o.clipboardOptions)),
-    privacyHostid(o.privacyHostid), privacyHostname(o.privacyHostname),
-    dbusOptions(clonePtr(o.dbusOptions)),
-    managedServices(o.managedServices), servicesAutoStart(o.servicesAutoStart),
-    servicesAutoStartExplicit(o.servicesAutoStartExplicit),
-    socketProxy(clonePtr(o.socketProxy)),
-    firewallPolicy(clonePtr(o.firewallPolicy)),
-    securityAdvanced(clonePtr(o.securityAdvanced)),
-    terminalOptions(clonePtr(o.terminalOptions)),
-    devices(o.devices),
-    guiOptions(clonePtr(o.guiOptions)),
-    healthcheck(clonePtr(o.healthcheck)),
-    restartPolicy(clonePtr(o.restartPolicy)),
-    baseContainer(clonePtr(o.baseContainer)),
-    depends(o.depends), cronJobs(o.cronJobs), scripts(o.scripts)
-{
-}
-
-Spec& Spec::operator=(const Spec &o) {
-  if (this != &o) {
-    Spec tmp(o);
-    *this = std::move(tmp);
-  }
-  return *this;
-}
-
 // all options — keep the parsing-order list here. The validation set
 // lives in lib/spec_pure.cpp (spec_pure also references the parser
 // list via re-declaration to keep things isolated).

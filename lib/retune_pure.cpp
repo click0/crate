@@ -10,29 +10,37 @@ namespace RetunePure {
 
 namespace {
 
-// Keys that take a percentage value (0..100, no suffix).
+// Keys that take a percentage value (of one core, 0..kMaxPcpu, no suffix).
 const std::set<std::string> &percentKeys() {
   static const std::set<std::string> k = {"pcpu"};
   return k;
 }
 
 // Keys that take a byte rate or absolute byte count (K/M/G/T allowed).
+// 1.1.102: + coredumpsize, msgqsize.
 const std::set<std::string> &byteKeys() {
   static const std::set<std::string> k = {
     "memoryuse", "vmemoryuse",
     "readbps", "writebps",
     "swapuse", "stacksize", "datasize", "memorylocked",
-    "shmsize",
+    "shmsize", "coredumpsize", "msgqsize",
   };
   return k;
 }
 
-// Keys that take a plain integer (operations / counts, no suffix).
+// Keys that take a plain integer (operations / counts, and the two
+// times in seconds, no suffix). 1.1.102: + pseudoterminals, the SysV IPC
+// counts and cputime / wallclock — the spec's `limits` took all 25 of
+// rctl(8)'s resources, this list 15, so the other ten passed `crate
+// validate` and were refused by set_rctl at run time. "cpuset" is gone:
+// it is no rctl resource (rctl -a refused it), cpuset(1) is the spec's
+// security/cpuset.
 const std::set<std::string> &intKeys() {
   static const std::set<std::string> k = {
     "readiops", "writeiops",
-    "maxproc", "openfiles", "nthr",
-    "cpuset",
+    "maxproc", "openfiles", "nthr", "pseudoterminals",
+    "msgqqueued", "nmsgq", "nsem", "nsemop", "nshm",
+    "cputime", "wallclock",
   };
   return k;
 }
@@ -43,11 +51,11 @@ bool isAllDigits(const std::string &s) {
   return true;
 }
 
-bool isInt0to100(const std::string &s) {
-  if (!isAllDigits(s)) return false;
+bool isPcpu(const std::string &s) {
+  if (!isAllDigits(s) || s.size() > 7) return false;
   long n = 0;
   for (char c : s) n = n * 10 + (c - '0');
-  return n <= 100;
+  return n <= kMaxPcpu;
 }
 
 bool isHumanSize(const std::string &s) {
@@ -71,16 +79,26 @@ bool isHumanSize(const std::string &s) {
 
 } // anon
 
+const std::vector<std::string> &rctlResources() {
+  static const std::vector<std::string> all = [] {
+    std::set<std::string> s(percentKeys());
+    s.insert(byteKeys().begin(), byteKeys().end());
+    s.insert(intKeys().begin(), intKeys().end());
+    return std::vector<std::string>(s.begin(), s.end());
+  }();
+  return all;
+}
+
 std::string validateRctlKey(const std::string &key) {
   if (key.empty()) return "rctl key is empty";
   if (percentKeys().count(key) || byteKeys().count(key) || intKeys().count(key))
     return "";
   // Build a help message that points the operator at the supported
-  // set instead of just shrugging.
+  // set instead of just shrugging (1.1.102: the whole set, generated).
   std::ostringstream os;
-  os << "unknown rctl key '" << key << "'; supported: pcpu, "
-     << "memoryuse, vmemoryuse, readbps, writebps, readiops, "
-     << "writeiops, maxproc, openfiles, nthr, swapuse";
+  os << "unknown rctl key '" << key << "'; supported:";
+  const char *sep = " ";
+  for (auto &r : rctlResources()) { os << sep << r; sep = ", "; }
   return os.str();
 }
 
@@ -91,8 +109,9 @@ std::string validateRctlValue(const std::string &key,
   if (rawValue.size() > 32)
     return "value for '" + key + "' is unreasonably long";
   if (percentKeys().count(key)) {
-    if (!isInt0to100(rawValue))
-      return "value for '" + key + "' must be an integer 0..100, got '" + rawValue + "'";
+    if (!isPcpu(rawValue))
+      return "value for '" + key + "' must be an integer 0.." + std::to_string(kMaxPcpu)
+             + " (percent of one core, 100 per core), got '" + rawValue + "'";
     return "";
   }
   if (byteKeys().count(key)) {
@@ -162,16 +181,29 @@ long parseHumanSize(const std::string &s) {
   return whole_part + frac_part;
 }
 
+const char *rctlAction(const std::string &key) {
+  if (key == "readbps" || key == "writebps" || key == "readiops" || key == "writeiops")
+    return "throttle";
+  if (key == "cputime" || key == "wallclock")
+    return "sigkill";
+  return "deny";
+}
+
+std::string rctlRule(const std::string &subject, const std::string &key,
+                     const std::string &value) {
+  return rctlRuleFilter(subject, key) + "=" + value;
+}
+
+std::string rctlRuleFilter(const std::string &subject, const std::string &key) {
+  return subject + ":" + key + ":" + rctlAction(key);
+}
+
 std::vector<std::string> buildSetArgv(int jid, const RctlPair &p) {
-  std::ostringstream rule;
-  rule << "jail:" << jid << ":" << p.key << ":deny=" << p.rawValue;
-  return {"/usr/bin/rctl", "-a", rule.str()};
+  return {"/usr/bin/rctl", "-a", rctlRule("jail:" + std::to_string(jid), p.key, p.rawValue)};
 }
 
 std::vector<std::string> buildClearArgv(int jid, const std::string &key) {
-  std::ostringstream rule;
-  rule << "jail:" << jid << ":" << key << ":deny";
-  return {"/usr/bin/rctl", "-r", rule.str()};
+  return {"/usr/bin/rctl", "-r", rctlRuleFilter("jail:" + std::to_string(jid), key)};
 }
 
 std::vector<std::string> buildShowArgv(int jid) {

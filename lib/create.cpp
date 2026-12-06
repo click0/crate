@@ -212,6 +212,11 @@ static std::set<std::string> getElfDependencies(const std::string &elfPath, cons
                                                 std::function<bool(const std::string&)> filter = [](const std::string &path) {return true;})
 {
   std::set<std::string> dset;
+  // 1.1.102: a statically linked ELF has no dependencies, and ldd(1) fails
+  // on it ("not a dynamic ELF executable") — pkg's pkg-static, kept in the
+  // image since 1.1.69, failed every `crate create` with packages here.
+  if (Util::Fs::elfLinkageOfFile(jailPath + elfPath) == 'S')
+    return dset;
   // Use ldd(1) via exec (no shell) and parse output in C++
   // ldd output format: "  libfoo.so.1 => /usr/lib/libfoo.so.1 (0x...)"
   auto output = Util::execCommandGetOutput(

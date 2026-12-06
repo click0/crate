@@ -43,6 +43,7 @@
 #include "../lib/commands.h"
 #include "../lib/jail_query.h"
 #include "../lib/pool_pure.h"
+#include "../lib/retune_pure.h"   // 1.1.102: rctlRule
 #include "../lib/run_pure.h"      // 1.1.70: containerNameOf
 #include "../lib/spec_registry.h"
 #include "../lib/util.h"
@@ -451,7 +452,8 @@ void handlePatch(std::string &resBody, int &status,
   }
   auto applyOne = [&](const char *key, const std::string &value) {
     if (value.empty()) return;
-    auto rule = "jail:" + j->name + ":" + key + ":deny=" + value;
+    // 1.1.102: readbps / writebps take `throttle` (deny is refused)
+    auto rule = RetunePure::rctlRule("jail:" + j->name, key, value);
     Util::execCommand({CRATE_PATH_RCTL, "-a", rule}, "rctl -a");
   };
   try {

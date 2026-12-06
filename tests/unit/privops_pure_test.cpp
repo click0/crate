@@ -571,7 +571,7 @@ ATF_TEST_CASE_BODY(set_rctl_uses_retune_validators) {
   ATF_REQUIRE(!validateSetRctl(r).empty());
 
   r.key = "pcpu";
-  r.rawValue = "200"; // pcpu range 0..100
+  r.rawValue = "200000"; // 1.1.102: pcpu range 0..kMaxPcpu (100 per core)
   ATF_REQUIRE(!validateSetRctl(r).empty());
 
   r.rawValue = "20";
@@ -787,9 +787,9 @@ ATF_TEST_CASE_BODY(set_loginclass_rctl_validates) {
   r.key = "totally-fake-key";
   ATF_REQUIRE(!validateSetLoginclassRctl(r).empty());
 
-  // pcpu out of range
+  // pcpu out of range (1.1.102: 200 is two cores, valid)
   r.key = "pcpu";
-  r.rawValue = "200";
+  r.rawValue = "200000";
   ATF_REQUIRE(!validateSetLoginclassRctl(r).empty());
 }
 
