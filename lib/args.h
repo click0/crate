@@ -73,7 +73,11 @@ public:
   // console parameters
   std::string consoleTarget;    // jail name or JID
   std::string consoleUser;      // -u/--user: user to login as
-  std::string consoleCmd;       // optional command to run
+  // 1.1.101: the command and its arguments, one word per element. It was
+  // one string joined with spaces, and jexec(8) / exec_in_jail execve()
+  // it as ONE path — so `crate console web /bin/ls -l` looked for a
+  // program called "/bin/ls -l".
+  std::vector<std::string> consoleCmd;   // optional command to run
 
   // gui parameters
   std::string guiSubcmd;        // "list", "focus", "attach", "url", "tile", "screenshot", "resize"

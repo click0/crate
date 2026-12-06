@@ -5,6 +5,7 @@
 #include "locs.h"
 #include "jail_query.h"
 #include "pathnames.h"
+#include "run_pure.h"   // 1.1.101: consoleArgv
 #include "util.h"
 #include "err.h"
 
@@ -70,16 +71,13 @@ bool consoleCrate(const Args &args, int argc, char** argv) {
   // `crate console` failed with "No such file or directory". Each word
   // is its own argv element now, and the extra `-- args` are appended
   // verbatim (no shell quoting, since nothing unquotes them).
-  std::vector<std::string> innerArgv;
-  if (args.consoleCmd.empty()) {
-    innerArgv.push_back("/usr/bin/login");
-    innerArgv.push_back("-f");
-    innerArgv.push_back(consoleUser);
-  } else {
-    innerArgv.push_back(args.consoleCmd);
-  }
+  // 1.1.101: the command's own words too (args.consoleCmd was one string
+  // with them joined), and a command given only after `--` is the command
+  // (it used to follow `login -f <user>`).
+  std::vector<std::string> rest;
   for (int i = 0; i < argc; i++)
-    innerArgv.push_back(argv[i]);
+    rest.push_back(argv[i]);
+  const auto innerArgv = RunPure::consoleArgv(args.consoleCmd, rest, consoleUser);
 
   // 1.1.40: unprivileged operator — the exec goes through crated's
   // exec_in_jail verb (our terminal travels as descriptors; the jid

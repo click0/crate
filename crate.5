@@ -93,8 +93,14 @@ and a number that is both a jail id and a container name
 is refused as ambiguous.
 .It Cm info Ar target
 Show detailed information about a running container.
-.It Cm console Ar target Op Fl u Ar user
-Open an interactive shell in a running container.
+.It Cm console Ar target Oo Fl u Ar user Oc Op Ar command Op Ar arg ...
+Open an interactive shell in a running container, or run
+.Ar command
+in it with its arguments: an absolute path, run without a shell.
+Arguments that start with a dash go after
+.Ql -- ,
+e.g.
+.Ql crate console web -- /sbin/sysctl -n kern.securelevel .
 .It Cm clean Op Fl n
 Clean up orphaned resources: jail and
 .Pa chroot-create-*

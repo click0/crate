@@ -1072,6 +1072,14 @@ DispatchResult handleExecInJail(const PrivOpsPure::ExecInJailReq &r,
   pwForClass.pw_shell = const_cast<char*>(user.shell.c_str());
   std::vector<gid_t> gidv(groups.begin(), groups.end());
 
+  // 1.1.101: what the child says on the caller's stderr when it cannot
+  // go on — built here, the child only write(2)s (it is forked from a
+  // multi-threaded process: no allocation, no locale after the fork).
+  const std::string attachFailMsg = "crate: cannot enter jail " + std::to_string(r.jid) + "\n";
+  const std::string userFailMsg = "crate: cannot switch to user " + user.name + " in the jail\n";
+  const std::string execFailPrefix = PrivOpsPure::execFailurePrefix(r.argv[0]);
+  auto say = [](const char *s, size_t n) { (void)!::write(STDERR_FILENO, s, n); };
+
   int pd = -1;
   pid_t pid = ::pdfork(&pd, PD_CLOEXEC);
   if (pid == -1) {
@@ -1085,8 +1093,10 @@ DispatchResult handleExecInJail(const PrivOpsPure::ExecInJailReq &r,
         ::dup2(io.stderrFd, STDERR_FILENO) == -1)
       ::_exit(kExecExitDup2);
     ::closefrom(3);
-    if (::jail_attach((int)r.jid) == -1)
+    if (::jail_attach((int)r.jid) == -1) {
+      say(attachFailMsg.data(), attachFailMsg.size());
       ::_exit(kExecExitAttach);
+    }
 
     // 1.1.56: per-process limits from the jail's login.conf. The jail's
     // cpuset is already applied by jail_attach(2); RCTL rules key on the
@@ -1100,11 +1110,17 @@ DispatchResult handleExecInJail(const PrivOpsPure::ExecInJailReq &r,
     if (switchUser) {
       if (::setgroups((int)gidv.size(), gidv.data()) != 0 ||
           ::setgid(user.gid) != 0 ||
-          ::setuid(user.uid) != 0)
+          ::setuid(user.uid) != 0) {
+        say(userFailMsg.data(), userFailMsg.size());
         ::_exit(kExecExitUser);
+      }
       (void)::chdir(user.home.c_str());
     }
     ::execve(cargv[0], cargv.data(), envp.data());
+    const char *why = PrivOpsPure::execFailureText(errno);
+    say(execFailPrefix.data(), execFailPrefix.size());
+    say(why, std::strlen(why));
+    say("\n", 1);
     ::_exit(kExecExitExec);
   }
 
