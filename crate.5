@@ -461,6 +461,17 @@ may be absent on the host and are then skipped; any other missing
 directory is an error.
 .It Sy base/keep
 Files and directories to keep from the base system.
+A kept symbolic link keeps what it points to as well (1.1.106): on
+.Fx 14
+.Pa /usr/bin/timeout
+is a link to
+.Pa /bin/timeout ,
+and only the link was kept.
+.Xr timeout 1
+is kept without asking when the spec has a
+.Sy healthcheck
+with a timeout or a
+.Sy run/timeout .
 .It Sy base/keep-wildcard
 Glob patterns to keep.
 .It Sy base/remove
@@ -1523,6 +1534,12 @@ Seconds between checks; default 30, must be at least 1.
 .It Sy healthcheck/timeout
 Seconds before a check counts as failed; default 5.
 The check gets SIGTERM then, and SIGKILL 10 seconds later.
+It runs behind
+.Xr timeout 1 ,
+which a crate made before 1.1.106 lacks
+.Pq every check then failed :
+make it again with
+.Cm crate create .
 .It Sy healthcheck/retries
 Consecutive failures before the container is marked unhealthy;
 default 3, 0 counts as 1.

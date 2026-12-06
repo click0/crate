@@ -9,17 +9,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.1.106] — 2026-12-06
 
 **A `--warm-base` run no longer leaves its ZFS clone behind, and the
-healthcheck runs as one user with one retry count (TODO §7). The run's
-clone went with a plain `zfs destroy`, which ZFS refuses while the
-clone has snapshots — and a `crate backup`, `replicate`, `snapshot
-create` or `template warm` of the running jail makes one: the clone
+healthcheck runs as one user with one retry count (TODO §7) — and
+works at all in a trimmed crate. The run's clone went with a plain
+`zfs destroy`, which ZFS refuses while the clone has snapshots — and a
+`crate backup`, `replicate`, `snapshot create` or `template warm` of
+the running jail makes one: the clone
 stayed mounted on the jail directory, the template's @warmrun-*
 snapshot stayed pinned, and `crate clean` could only report the mount
 point. The healthcheck at start-up ran as the operator (root for a
 root operator), the background monitor as the run user (`crate`), so a
 check that needed root passed at start and failed afterwards; the
 start-up also made `retries` + 1 attempts where the monitor gave up
-after `retries`.**
+after `retries`. And the probe runs behind timeout(1), which `crate
+create` never kept: on FreeBSD 14.5 every check of a trimmed crate
+failed, whoever ran it.**
 
 #### Fixed
 
@@ -46,6 +49,16 @@ after `retries`.**
 - A healthcheck probe runs behind `timeout -k 10` (`RunPure::
   healthcheckArgv`, the `run/timeout` prefix): without -k a probe that
   ignored SIGTERM held the check — and the start-up — forever.
+- `crate create` keeps timeout(1) when the spec has a healthcheck with a
+  timeout (the default is 5 s) or a `run/timeout`: it was never kept, so
+  in a trimmed crate every healthcheck probe failed ("jexec: execvp:
+  /usr/bin/timeout: No such file or directory") and a `run/timeout`
+  command could not start. A crate made before 1.1.106 has to be made
+  again.
+- `base/keep` of a symbolic link keeps its target too
+  (`Util::Fs::linkTargetInTree`, up to 8 hops, never above the tree's
+  root): on FreeBSD 14 /usr/bin/timeout is a link to ../../bin/timeout,
+  and only the dangling link was kept.
 - crate.5: `clean`, `template warm` (what happens to a run's clone and
   a template warmed from it), `healthcheck` ("runs as root" was not
   true under rootless nor for the monitor), `healthcheck/timeout`,

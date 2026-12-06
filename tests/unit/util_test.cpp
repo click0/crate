@@ -341,9 +341,25 @@ ATF_TEST_CASE_BODY(elf_linkage)
 	ATF_REQUIRE_EQ(Util::Fs::elfLinkageOfFile("/nonexistent/x"), '?');
 }
 
+// 1.1.106: the target of a kept link, inside the jail tree.
+ATF_TEST_CASE_WITHOUT_HEAD(link_target_in_tree);
+ATF_TEST_CASE_BODY(link_target_in_tree)
+{
+	using Util::Fs::linkTargetInTree;
+	ATF_REQUIRE_EQ(linkTargetInTree("/usr/bin/timeout", "../../bin/timeout"), std::string("/bin/timeout"));
+	ATF_REQUIRE_EQ(linkTargetInTree("/usr/bin/x", "y"), std::string("/usr/bin/y"));
+	ATF_REQUIRE_EQ(linkTargetInTree("/usr/bin/x", "./sub/../y"), std::string("/usr/bin/y"));
+	ATF_REQUIRE_EQ(linkTargetInTree("/lib/libz.so", "/usr/lib//libz.so.6"), std::string("/usr/lib/libz.so.6"));
+	// ".." stops at the tree's root: never a path outside it
+	ATF_REQUIRE_EQ(linkTargetInTree("/usr/bin/x", "../../../../etc/passwd"), std::string("/etc/passwd"));
+	ATF_REQUIRE_EQ(linkTargetInTree("/x", ".."), std::string("/"));
+	ATF_REQUIRE_EQ(linkTargetInTree("/usr/bin/x", "/"), std::string("/"));
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
 	ATF_ADD_TEST_CASE(tcs, elf_linkage);
+	ATF_ADD_TEST_CASE(tcs, link_target_in_tree);
 	ATF_ADD_TEST_CASE(tcs, fileExists_dirExists_reject_socket);
 	ATF_ADD_TEST_CASE(tcs, ipfw_nat_load_advice);
 	ATF_ADD_TEST_CASE(tcs, filePathToBareName_full_path);
