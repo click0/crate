@@ -206,10 +206,57 @@ ATF_TEST_CASE_BODY(lease_key_for_max_length_jail_name) {
   const std::string key = "jail-" + std::string(128, 'a') + "-deadbeef";   // 142
   ATF_REQUIRE_EQ(parseLeaseLine(key + " 10.0.0.5", out), std::string());
   ATF_REQUIRE_EQ(out.name, key);
-  ATF_REQUIRE(!parseLeaseLine(key + "x 10.0.0.5", out).empty());           // 143
+  // 1.1.104: the cap is the stack key's, one longer (143)
+  ATF_REQUIRE_EQ(parseLeaseLine(key + "x 10.0.0.5", out), std::string());   // 143
+  ATF_REQUIRE(!parseLeaseLine(key + "xy 10.0.0.5", out).empty());          // 144
+}
+
+// 1.1.104: the `crate stack` pool's leases (NetworkLease wraps these in
+// the file lock).
+static uint32_t ipOf(const char *s) { uint32_t v = 0; parseIp(s, v); return v; }
+
+ATF_TEST_CASE_WITHOUT_HEAD(stack_pool_leases);
+ATF_TEST_CASE_BODY(stack_pool_leases) {
+  std::vector<Lease> l = {{"jail-web-0a1b2c3d", ipOf("10.77.0.2")}};
+  const uint32_t first = ipOf("10.77.0.2"), last = ipOf("10.77.0.5"), gw = ipOf("10.77.0.1");
+  // the lowest free one, the run's lease skipped
+  ATF_REQUIRE_EQ(IpAllocPure::allocateInRange(l, "stack.0a1b2c3d.db", first, last, {gw}), ipOf("10.77.0.3"));
+  // idempotent: the member keeps its address
+  ATF_REQUIRE_EQ(IpAllocPure::allocateInRange(l, "stack.0a1b2c3d.db", first, last, {gw}), ipOf("10.77.0.3"));
+  ATF_REQUIRE_EQ(l.size(), 2u);
+  // another stack's member gets the next one, not the same
+  ATF_REQUIRE_EQ(IpAllocPure::allocateInRange(l, "stack.ffff0000.db", first, last, {gw}), ipOf("10.77.0.4"));
+  // skip is honoured
+  ATF_REQUIRE_EQ(IpAllocPure::allocateInRange(l, "stack.0a1b2c3d.web", first, last, {ipOf("10.77.0.5")}), 0u);
+  ATF_REQUIRE_EQ(l.size(), 3u);   // nothing added when full
+  // a lease outside the range is replaced, not duplicated
+  std::vector<Lease> m = {{"stack.0a1b2c3d.db", ipOf("10.9.0.7")}};
+  ATF_REQUIRE_EQ(IpAllocPure::allocateInRange(m, "stack.0a1b2c3d.db", first, last, {}), first);
+  ATF_REQUIRE_EQ(m.size(), 1u);
+  ATF_REQUIRE_EQ(IpAllocPure::allocateInRange(m, "x", 5, 4, {}), 0u);   // reversed range
+
+  // a static address: held by its member, refused when another lease has it
+  ATF_REQUIRE_EQ(IpAllocPure::reserveExact(l, "stack.0a1b2c3d.cache", ipOf("10.77.0.9")), std::string());
+  ATF_REQUIRE_EQ(IpAllocPure::reserveExact(l, "stack.0a1b2c3d.cache", ipOf("10.77.0.9")), std::string());
+  ATF_REQUIRE_EQ(IpAllocPure::reserveExact(l, "stack.0a1b2c3d.other", ipOf("10.77.0.3")),
+                 std::string("stack.0a1b2c3d.db"));
+  ATF_REQUIRE_EQ(l.size(), 4u);
+
+  // stack down: the stack's leases only
+  ATF_REQUIRE_EQ(IpAllocPure::releasePrefix(l, "stack.0a1b2c3d."), 2u);
+  ATF_REQUIRE_EQ(l.size(), 2u);
+  ATF_REQUIRE_EQ(l[0].name, "jail-web-0a1b2c3d");
+  ATF_REQUIRE_EQ(l[1].name, "stack.ffff0000.db");
+
+  // the lease file takes the longest stack key: stack.<8 hex>.<128-char name>
+  Lease longest{"stack.0a1b2c3d." + std::string(128, 'm'), ipOf("10.77.0.2")};
+  Lease back;
+  ATF_REQUIRE_EQ(parseLeaseLine(formatLeaseLine(longest), back), std::string());
+  ATF_REQUIRE_EQ(back.name, longest.name);
 }
 
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, stack_pool_leases);
   ATF_ADD_TEST_CASE(tcs, lease_key_for_max_length_jail_name);
   ATF_ADD_TEST_CASE(tcs, ip_round_trip);
   ATF_ADD_TEST_CASE(tcs, ip_parse_rejects_bad);

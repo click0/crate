@@ -1952,7 +1952,24 @@ that sets no
 .Sy options/net/ip
 of its own.
 Any other member gets no pool address, a warning says so, and it is
-not in the stack's hosts/DNS unless its own spec sets a static address;
+not in the stack's hosts/DNS unless its own spec sets a static address.
+Since 1.1.104 every address a member holds \(em from the pool or its
+own static one \(em is a lease
+.Li stack. Ns Ar id Ns Li \&. Ns Ar member
+in the lease file of
+.Li network: auto
+.Pq Pa /var/run/crate/network-leases.txt ,
+so two stacks on one subnet, or a stack and
+.Li network: auto ,
+never hand out the same address; a static address another lease holds
+stops
+.Cm stack up .
+A member keeps its address across
+.Cm stack up ;
+.Cm stack down
+releases the stack's leases, and
+.Nm crate clean
+those of members that no longer run.
 .Sy dns: true
 starts a stack-local resolver that answers the container names.
 Names follow the jail-name rule.

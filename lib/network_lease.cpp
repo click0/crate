@@ -230,4 +230,38 @@ void releaseFor(const std::string &jail) {
   if (changed) writeAllAtomic(fd, kept);
 }
 
+// 1.1.104: the stack pool's three operations, each read-modify-write
+// under the lease file's flock like allocateFor / releaseFor.
+namespace {
+template <typename F>
+auto withLeases(F &&f) {
+  auto lf = openLocked();
+  struct Closer { int f, l; ~Closer(){ if (f >= 0) ::close(f); if (l >= 0) ::close(l); } } c{lf.fd, lf.lockFd};
+  auto leases = parseAll(readAllFd(lf.fd));
+  const auto before = leases.size();
+  std::vector<IpAllocPure::Lease> snapshot = leases;
+  auto r = f(leases);
+  bool changed = leases.size() != before;
+  for (size_t i = 0; !changed && i < leases.size(); i++)
+    changed = leases[i].name != snapshot[i].name || leases[i].ip != snapshot[i].ip;
+  if (changed) writeAllAtomic(lf.fd, leases);
+  return r;
+}
+}
+
+std::string reserveExact(const std::string &name, uint32_t ip) {
+  return withLeases([&](std::vector<IpAllocPure::Lease> &l) { return IpAllocPure::reserveExact(l, name, ip); });
+}
+
+uint32_t allocateInRange(const std::string &name, uint32_t first, uint32_t last,
+                         const std::vector<uint32_t> &skip) {
+  return withLeases([&](std::vector<IpAllocPure::Lease> &l) {
+    return IpAllocPure::allocateInRange(l, name, first, last, skip);
+  });
+}
+
+size_t releasePrefix(const std::string &prefix) {
+  return withLeases([&](std::vector<IpAllocPure::Lease> &l) { return IpAllocPure::releasePrefix(l, prefix); });
+}
+
 } // namespace NetworkLease

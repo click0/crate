@@ -52,6 +52,15 @@ std::string validateStackIp(const std::string &ip);
 // which made `stack exec db` pick jail "mydb_pid…".
 bool jailNameMatchesContainer(const std::string &jailName, const std::string &container);
 
+// 1.1.104: a stack member's network lease is "stack.<id>.<member>" in the
+// file `crate run`'s `network: auto` uses (NetworkLease), so both see the
+// addresses the other handed out. <id> is 8 hex digits naming the stack
+// file (the caller hashes its absolute path).
+std::string leasePrefix(const std::string &stackId);   // "stack.<id>."
+std::string leaseName(const std::string &stackId, const std::string &member);
+// The member of a stack lease name; false for any other lease.
+bool leaseMember(const std::string &lease, std::string &memberOut);
+
 // 1.1.45: network_policy rule numbering. Rules live in 30000..39999 in
 // blocks of `width`; the block is chosen from the LIVE rule list so two
 // stacks (two processes) never share numbers — the old static counter

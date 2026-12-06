@@ -19,7 +19,7 @@ namespace {
 // 1..NameLimits::kLeaseName chars). Duplicated here rather than exported so the two lease
 // modules stay decoupled; the rule must stay in sync with the v4 twin.
 bool leaseNameLooksValid(const std::string &n) {
-  if (n.empty() || n.size() > NameLimits::kLeaseName) return false;
+  if (n.empty() || n.size() > NameLimits::kRunLeaseName) return false;   // 1.1.104: runs only
   for (char c : n) {
     bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
            || (c >= '0' && c <= '9')

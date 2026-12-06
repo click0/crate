@@ -90,4 +90,23 @@ std::string parseLeaseLine(const std::string &line, Lease &out);
 // Format one lease-file line (no trailing newline; caller adds it).
 std::string formatLeaseLine(const Lease &l);
 
+// --- 1.1.104: leases for `crate stack` pools ---
+// The stack pool was in-process only: two `stack up` of different stacks
+// on one subnet (or a stack and `network: auto`) handed out the same
+// address. Its members now hold leases in the same file, by these rules
+// (NetworkLease wraps them in the file lock).
+
+// Hold `ip` for `name` (a member's static address). Returns "" — the
+// lease is there, added if it was not — or the name of the lease that
+// already holds `ip`.
+std::string reserveExact(std::vector<Lease> &leases, const std::string &name, uint32_t ip);
+// A lease for `name` in [first, last] avoiding `skip` (the gateway): the
+// one `name` has when it is in that range, else the lowest address no
+// lease holds (a lease of `name` outside the range is replaced). Returns
+// the address, or 0 when the range is full.
+uint32_t allocateInRange(std::vector<Lease> &leases, const std::string &name,
+                         uint32_t first, uint32_t last, const std::vector<uint32_t> &skip);
+// Drop every lease whose name starts with `prefix`; returns how many.
+size_t releasePrefix(std::vector<Lease> &leases, const std::string &prefix);
+
 } // namespace IpAllocPure

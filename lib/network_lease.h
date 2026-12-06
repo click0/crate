@@ -47,4 +47,13 @@ uint32_t allocateFor(const std::string &jail,
 // Atomically remove the lease for `jail`. No-op if absent.
 void releaseFor(const std::string &jail);
 
+// 1.1.104: `crate stack` pools, under the same lock (IpAllocPure rules).
+// reserveExact: "" or the name of the lease that holds `ip` already.
+std::string reserveExact(const std::string &name, uint32_t ip);
+// 0 when [first, last] has no free address.
+uint32_t allocateInRange(const std::string &name, uint32_t first, uint32_t last,
+                         const std::vector<uint32_t> &skip);
+// Remove every lease whose name starts with `prefix`; returns how many.
+size_t releasePrefix(const std::string &prefix);
+
 } // namespace NetworkLease

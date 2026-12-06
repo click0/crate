@@ -8,6 +8,7 @@
 #include "jail_query.h"
 #include "locs.h"
 #include "network_lease.h"
+#include "stack_pure.h"   // 1.1.104: stack member leases
 #include "network_lease6.h"
 #include "pathnames.h"
 #include "pfctl_ops.h"
@@ -428,12 +429,21 @@ bool cleanCrates(const Args &args) {
             << rang::style::reset << std::endl;
   {
     std::set<std::string> liveKeys;
-    for (const auto &p : runningPaths)
+    // 1.1.104: a `crate stack` member's lease ("stack.<id>.<member>") is
+    // live while a container of that name runs (the jail directory names
+    // it: "jail-<member>-<hex>")
+    std::set<std::string> liveContainers;
+    for (const auto &p : runningPaths) {
       liveKeys.insert(std::filesystem::path(p).filename().string());
+      const auto c = RunPure::containerNameOfJail("", p);
+      if (!c.empty()) liveContainers.insert(c);
+    }
     auto sweep = [&](const char *label, auto readAll, auto releaseFor) {
       try {
         for (const auto &lease : readAll()) {
           if (liveKeys.count(lease.name)) continue;
+          if (std::string member; StackPure::leaseMember(lease.name, member) && liveContainers.count(member))
+            continue;
           if (dryRun) {
             std::cout << "  [dry-run] would release orphaned " << label
                       << " lease: " << lease.name << std::endl;
