@@ -129,10 +129,57 @@ ATF_TEST_CASE_BODY(per_uid_cap) {
   ATF_REQUIRE(reserve(t, 20005, 1001, fourth, false, 3, m.fn(), u) == Reserve::Ok);
 }
 
+// 1.1.98: claims whose jail is gone are dropped and handed back for delset.
+ATF_TEST_CASE_WITHOUT_HEAD(sweep_dead_claims);
+ATF_TEST_CASE_BODY(sweep_dead_claims) {
+  Mounts m; m.live = {kAlice};
+  Table t;
+  t[10001] = Claim{1001, kAlice};
+  t[10002] = Claim{1003, kBob};          // bob's jail has ended
+  t[10003] = Claim{0, "/var/run/crate/0/jail-r/dev"};   // so has root's
+  auto dead = sweepDead(t, m.fn());
+  ATF_REQUIRE_EQ(dead.size(), (size_t)2);
+  ATF_REQUIRE_EQ(dead[0], 10002u);
+  ATF_REQUIRE_EQ(dead[1], 10003u);
+  ATF_REQUIRE_EQ(t.size(), (size_t)1);
+  ATF_REQUIRE_EQ(t.count(10001), (size_t)1);
+  ATF_REQUIRE(sweepDead(t, m.fn()).empty());   // nothing left to sweep
+}
+
+// 1.1.98: the on-disk form round-trips and tolerates junk.
+ATF_TEST_CASE_WITHOUT_HEAD(serialize_parse_roundtrip);
+ATF_TEST_CASE_BODY(serialize_parse_roundtrip) {
+  Table t;
+  t[10001] = Claim{1001, kAlice};
+  t[59999] = Claim{0, "/var/run/crate/0/jail-r/dev"};
+  auto text = serialize(t);
+  ATF_REQUIRE_EQ(text, std::string(
+      "10001\t1001\t" + kAlice + "\n59999\t0\t/var/run/crate/0/jail-r/dev\n"));
+  auto back = parse(text);
+  ATF_REQUIRE_EQ(back.size(), (size_t)2);
+  ATF_REQUIRE_EQ(back.at(10001).uid, 1001u);
+  ATF_REQUIRE_EQ(back.at(10001).mountPath, kAlice);
+  ATF_REQUIRE_EQ(back.at(59999).uid, 0u);
+
+  // junk lines are skipped, good ones kept
+  auto mixed = parse("garbage\n10005\tx\t/p\n10006\t7\trelative\n"
+                     "10007\t7\n99999999999\t1\t/p\n10008\t8\t/ok/dev");
+  ATF_REQUIRE_EQ(mixed.size(), (size_t)1);
+  ATF_REQUIRE_EQ(mixed.at(10008).uid, 8u);
+  ATF_REQUIRE(parse("").empty());
+
+  // a path with a tab cannot be written, so it is left out
+  Table bad;
+  bad[10009] = Claim{9, "/a\tb"};
+  ATF_REQUIRE_EQ(serialize(bad), std::string());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, one_claim_per_mount);
   ATF_ADD_TEST_CASE(tcs, failed_handler_rolls_back);
   ATF_ADD_TEST_CASE(tcs, rollback_keeps_a_newer_claim);
   ATF_ADD_TEST_CASE(tcs, live_foreign_claim_is_taken);
   ATF_ADD_TEST_CASE(tcs, per_uid_cap);
+  ATF_ADD_TEST_CASE(tcs, sweep_dead_claims);
+  ATF_ADD_TEST_CASE(tcs, serialize_parse_roundtrip);
 }

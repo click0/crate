@@ -251,6 +251,12 @@ int main(int argc, char **argv) {
                 << " lease" << (dropped == 1 ? "" : "s") << " of dead jails" << std::endl;
     Crated::setFwLeaseRegistry(&fwLeaseRegistry);
 
+    // 1.1.98: devfs ruleset claims survive a restart; sets of jails that
+    // ended meanwhile are deleted here.
+    if (size_t dropped = Crated::loadDevfsClaims("/var/db/crate/devfs_claims.tsv"))
+      std::cerr << "crated: devfs claims: deleted " << dropped
+                << " ruleset" << (dropped == 1 ? "" : "s") << " of ended jails" << std::endl;
+
     Crated::PrivopsListener privopsListener(config);
     bool privopsStarted = privopsListener.start();
 

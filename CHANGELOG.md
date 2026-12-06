@@ -6,6 +6,37 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.98] — 2026-12-06
+
+**A tenant's private devfs ruleset is deleted once its jail has ended,
+and crated keeps its record of whose sets are whose across a restart
+(TODO §2, LOW). A tenant has no verb to delete its set, so every tenant
+set stayed — holding rules, so counted as taken — until reboot; and the
+claims lived in crated's memory only, so after a restart every earlier
+set read as root's until reboot too.**
+
+#### Fixed
+
+- crated deletes the sets of jails that have ended: on every successful
+  `apply_devfs_rules` (so every `crate run` sweeps the ones before it),
+  when a lookup finds a claim whose mount is gone, and at start-up
+  (`DevfsClaimsPure::sweepDead`). Only sets crated itself filled are in
+  that table.
+- The claims are kept in `/var/db/crate/devfs_claims.tsv` (written
+  atomically after each change, best-effort like the other registries)
+  and loaded at start-up, so a live jail keeps its number across a crated
+  restart (`DevfsClaimsPure::serialize` / `parse`).
+
+#### Notes
+
+- TODO's "the jid/path registry is written after `jail -c` returns, so
+  the new jail is unowned meanwhile (bootstrap Allow)" is dropped: since
+  1.1.86 an unknown jid or name is denied in per-user mode and an unknown
+  path is held to the caller's own slice, so another tenant cannot act on
+  the new jail in that window; single-trust mode allows it by design.
+
+---
+
 ## [1.1.97] — 2026-12-05
 
 **Three small fixes from TODO §2 (LOW): the root path no longer empties
