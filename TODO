@@ -274,10 +274,6 @@ The bhyve/VM track is in TODO2.
 
 === 4. crate stack ===
 
-* (MED) allocateIpPool is in-process only — not persisted, not
-  reconciled with network_lease; two `stack up` runs of different
-  stacks on one subnet can hand out the same address. Needs the lease
-  file (lib/ip_alloc) or a stack-level lease under /var/run/crate.
 * (LOW) no unit test round-trips every Spec field through mergeSpecs:
   lib/spec.cpp is not in TEST_LINK_SRCS (yaml-cpp), so the test needs
   either a pure "field list" or a FreeBSD functional test.

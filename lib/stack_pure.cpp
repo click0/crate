@@ -130,6 +130,25 @@ std::string validateStackIp(const std::string &ip) {
 
 // --- 1.1.45 ---
 
+std::string leasePrefix(const std::string &stackId) {
+  return "stack." + stackId + ".";
+}
+
+std::string leaseName(const std::string &stackId, const std::string &member) {
+  return leasePrefix(stackId) + member;
+}
+
+bool leaseMember(const std::string &lease, std::string &memberOut) {
+  static const std::string kTag = "stack.";
+  if (lease.compare(0, kTag.size(), kTag) != 0) return false;
+  const size_t dot = lease.find('.', kTag.size());
+  if (dot == std::string::npos || dot == kTag.size() || dot + 1 >= lease.size()) return false;
+  for (size_t i = kTag.size(); i < dot; i++)
+    if (!std::isxdigit((unsigned char)lease[i])) return false;
+  memberOut = lease.substr(dot + 1);
+  return true;
+}
+
 bool jailNameMatchesContainer(const std::string &jailName, const std::string &container) {
   if (container.empty()) return false;
   const std::string prefix = container + "_pid";

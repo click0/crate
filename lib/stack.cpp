@@ -17,6 +17,8 @@
 #include "spec_pure.h"   // 1.1.71: substituteVars for the stack file
 #include "status_fd.h"   // 1.1.65: detached `crate run --status-fd`
 #include "status_pure.h" // 1.1.103: encodeVars for --vars-fd
+#include "network_lease.h" // 1.1.104: the stack pool's leases
+#include "ip_alloc_pure.h"
 #include "run_pure.h"    // 1.1.103: jailIsContainer
 
 #include <rang.hpp>
@@ -200,11 +202,17 @@ static inline std::string ipToString(uint32_t ip) { return StackPure::ipToString
 // this network — StackPure::poolEligible on its mode and bridge. Members
 // that may not are skipped here; the caller warns about the ones left
 // without any address.
+// 1.1.104: each address is a lease in NetworkLease's file
+// ("stack.<id>.<member>", StackPure::leaseName), taken under its lock — the
+// pool was in-process only, so two stacks on one subnet, or a stack and
+// `network: auto`, handed out the same address. A member that holds a
+// lease in the range keeps it (`stack up` again: the same addresses).
 static std::map<std::string, std::string> allocateIpPool(
     const StackNetwork &network,
     const std::vector<StackEntry> &entries,
     const std::map<std::string, std::string> &existingIps,
-    const std::function<bool(const std::string &)> &eligible) {
+    const std::function<bool(const std::string &)> &eligible,
+    const std::string &stackId) {
 
   std::map<std::string, std::string> result = existingIps;
 
@@ -260,7 +268,7 @@ static std::map<std::string, std::string> allocateIpPool(
   }
 
   // Allocate for containers without IPs
-  uint32_t nextIp = poolStart;
+  const std::vector<uint32_t> skip(usedIps.begin(), usedIps.end());
   for (auto &e : entries) {
     if (result.count(e.name))
       continue; // already has an IP
@@ -278,17 +286,13 @@ static std::map<std::string, std::string> allocateIpPool(
     if (!eligible(e.name))
       continue;   // 1.1.70: not on this network's bridge in bridge mode
 
-    while (nextIp <= poolEnd && usedIps.count(nextIp))
-      nextIp++;
-
-    if (nextIp > poolEnd)
+    const uint32_t ip = NetworkLease::allocateInRange(StackPure::leaseName(stackId, e.name),
+                                                      poolStart, poolEnd, skip);
+    if (ip == 0)
       ERR("IP pool exhausted for network '" << network.name
-          << "': cannot allocate IP for container '" << e.name << "'")
-
-    auto prefixStr = std::to_string(prefixLen);
-    result[e.name] = ipToString(nextIp);
-    usedIps.insert(nextIp);
-    nextIp++;
+          << "': cannot allocate IP for container '" << e.name << "' (leases in "
+          << NetworkLease::leasePath() << ")")
+    result[e.name] = ipToString(ip);
   }
 
   return result;
@@ -957,6 +961,11 @@ bool stackCommand(const Args &args) {
         "stack DNS resolver and edits /etc/hosts inside the containers "
         "(rootless stacks are tracked in TODO §1)")
 
+  // 1.1.104: the stack's id in its members' lease names — the stack file,
+  // by its absolute path
+  const std::string stackId = Util::sha256hex(
+      std::filesystem::absolute(args.stackFile).lexically_normal().string()).substr(0, 8);
+
   if (args.stackSubcmd == "up") {
     auto sorted = topoSort(entries);
 
@@ -967,6 +976,16 @@ bool stackCommand(const Args &args) {
 
     // Collect container name -> IP mappings for /etc/hosts injection
     auto containerIPs = staticMemberIPs(bases);
+    // 1.1.104: a member's static address is a lease too, so no pool —
+    // this stack's, another's, `network: auto` — hands it out
+    for (auto &kv : containerIPs) {
+      uint32_t ip = 0;
+      if (!IpAllocPure::parseIp(kv.second, ip).empty()) continue;
+      const auto holder = NetworkLease::reserveExact(StackPure::leaseName(stackId, kv.first), ip);
+      if (!holder.empty())
+        ERR("container '" << kv.first << "' has the static address " << kv.second
+            << ", which lease '" << holder << "' holds (" << NetworkLease::leasePath() << ")")
+    }
     // pool-assigned member -> the network it drew from (prefix, gateway)
     std::map<std::string, const StackNetwork *> poolNetworkOf;
 
@@ -1011,7 +1030,7 @@ bool stackCommand(const Args &args) {
               return it != bases.end()
                   && StackPure::poolEligible(it->second.net.mode, it->second.net.bridge, net.bridge,
                                              it->second.net.ipSet);
-            });
+            }, stackId);
             for (auto &kv : containerIPs)
               if (!before.count(kv.first)) poolNetworkOf[kv.first] = &net;
           }
@@ -1311,6 +1330,17 @@ bool stackCommand(const Args &args) {
         std::cout << rang::fg::cyan << "  [stack] " << rang::style::reset
                   << "Stopped DNS for network: " << net.name << std::endl;
       }
+    }
+
+    // 1.1.104: the members' addresses go back to the pool
+    try {
+      if (size_t n = NetworkLease::releasePrefix(StackPure::leasePrefix(stackId)))
+        std::cout << rang::fg::cyan << "  [stack] " << rang::style::reset
+                  << "Released " << n << " address lease" << (n == 1 ? "" : "s") << std::endl;
+    } catch (const std::exception &e) {
+      std::cerr << rang::fg::yellow << "  [stack] could not release the address leases: "
+                << e.what() << rang::style::reset << std::endl;
+      allOk = false;
     }
 
     if (allOk) {

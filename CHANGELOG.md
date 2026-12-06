@@ -6,6 +6,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.104] — 2026-12-06
+
+**`crate stack` pool addresses are leases (TODO §4). The stack picked
+its members' addresses in memory, so two stacks on one subnet — or a
+stack and `crate run`'s `network: auto` — handed out the same address.
+Every address a member holds, from the pool or its own static one, is
+now a lease in the file `network: auto` uses
+(/var/run/crate/network-leases.txt, `stack.<id>.<member>`), taken under
+its lock: a second stack draws the next free address, `network: auto`
+skips the stack's, and a static address another lease holds stops
+`stack up`. A member keeps its address when the stack is brought up
+again; `stack down` gives the stack's addresses back.**
+
+#### Fixed
+
+- `IpAllocPure::allocateInRange` / `reserveExact` / `releasePrefix`
+  (pure, unit-tested) and NetworkLease's wrappers that run them under
+  the lease file's flock; `allocateIpPool` draws from the pool range
+  through them (the gateway skipped), `stack up` reserves the static
+  addresses first, `stack down` releases `stack.<id>.*`. `<id>` is 8
+  hex digits of the SHA-256 of the stack file's absolute path
+  (`StackPure::leaseName` / `leaseMember`).
+- `crate clean` keeps a stack member's lease while a container of that
+  name runs (its jail directory `jail-<member>-<hex>`); it released
+  every lease not keyed by a live jail directory.
+- The IPv4 lease name limit (`NameLimits::kLeaseName`) is the stack
+  key's now, one character longer than a run's; the IPv6 file, which
+  holds runs' keys only, keeps the run's (`kRunLeaseName`).
+- crate.5: the stack pool's leases.
+- Checked on FreeBSD 14.5 with two stacks on 10.78.0.0/24, one pool
+  member each: 1.1.103 gave both 10.78.0.2, 1.1.104 gives 10.78.0.2 and
+  10.78.0.3, records `stack.<id>.a1` / `stack.<id>.b1`, `crate clean`
+  keeps them while the members run and releases a stack lease whose
+  member does not, `stack down a.yml` releases a's lease only, and a
+  member whose static address another lease holds stops `stack up`
+  before anything starts.
+
+---
+
 ## [1.1.103] — 2026-12-06
 
 **`crate stack` (TODO §4). A member's variables — the secrets read

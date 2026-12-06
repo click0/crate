@@ -399,8 +399,25 @@ ATF_TEST_CASE_BODY(pool_only_for_bridge_members_on_the_stack_bridge) {
 	ATF_REQUIRE(!StackPure::poolEligible("netgraph", "bridge10", "bridge10", false));
 }
 
+// 1.1.104: a stack member's lease name, and back
+ATF_TEST_CASE_WITHOUT_HEAD(stack_lease_names);
+ATF_TEST_CASE_BODY(stack_lease_names)
+{
+	ATF_REQUIRE_EQ(StackPure::leasePrefix("0a1b2c3d"), std::string("stack.0a1b2c3d."));
+	ATF_REQUIRE_EQ(StackPure::leaseName("0a1b2c3d", "my.db"), std::string("stack.0a1b2c3d.my.db"));
+	std::string m;
+	ATF_REQUIRE(StackPure::leaseMember("stack.0a1b2c3d.my.db", m));
+	ATF_REQUIRE_EQ(m, std::string("my.db"));
+	ATF_REQUIRE(!StackPure::leaseMember("jail-db-0a1b2c3d", m));
+	ATF_REQUIRE(!StackPure::leaseMember("stack.", m));
+	ATF_REQUIRE(!StackPure::leaseMember("stack.0a1b2c3d.", m));
+	ATF_REQUIRE(!StackPure::leaseMember("stack..db", m));
+	ATF_REQUIRE(!StackPure::leaseMember("stack.xyz.db", m));   // not hex
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+	ATF_ADD_TEST_CASE(tcs, stack_lease_names);
 	ATF_ADD_TEST_CASE(tcs, pool_only_for_bridge_members_on_the_stack_bridge);
 	ATF_ADD_TEST_CASE(tcs, hosts_command_text_and_guard);
 	ATF_ADD_TEST_CASE(tcs, dns_command_text_and_guard);

@@ -121,6 +121,45 @@ uint32_t allocateNext(const Network &pool, const std::vector<uint32_t> &taken) {
   return 0;
 }
 
+std::string reserveExact(std::vector<Lease> &leases, const std::string &name, uint32_t ip) {
+  for (auto &l : leases)
+    if (l.ip == ip && l.name != name) return l.name;
+  for (auto &l : leases)
+    if (l.name == name) { l.ip = ip; return ""; }
+  leases.push_back(Lease{name, ip});
+  return "";
+}
+
+uint32_t allocateInRange(std::vector<Lease> &leases, const std::string &name,
+                         uint32_t first, uint32_t last, const std::vector<uint32_t> &skip) {
+  if (first == 0 || first > last) return 0;
+  const std::set<uint32_t> skipSet(skip.begin(), skip.end());
+  std::set<uint32_t> held;
+  Lease *own = nullptr;
+  for (auto &l : leases) {
+    if (l.name == name) own = &l;
+    else held.insert(l.ip);
+  }
+  if (own && own->ip >= first && own->ip <= last && !skipSet.count(own->ip) && !held.count(own->ip))
+    return own->ip;
+  for (uint64_t a = first; a <= last; a++) {
+    const uint32_t ip = (uint32_t)a;
+    if (held.count(ip) || skipSet.count(ip)) continue;
+    if (own) own->ip = ip;
+    else leases.push_back(Lease{name, ip});
+    return ip;
+  }
+  return 0;
+}
+
+size_t releasePrefix(std::vector<Lease> &leases, const std::string &prefix) {
+  size_t before = leases.size();
+  leases.erase(std::remove_if(leases.begin(), leases.end(),
+                              [&prefix](const Lease &l) { return l.name.compare(0, prefix.size(), prefix) == 0; }),
+               leases.end());
+  return before - leases.size();
+}
+
 namespace {
 
 bool nameLooksValid(const std::string &n) {

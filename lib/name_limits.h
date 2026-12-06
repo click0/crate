@@ -31,7 +31,11 @@ constexpr std::size_t kKernelJailName = 200;
 // Network-lease key built by lib/run.cpp as
 // `jail-<name>-<Util::randomHex(4)>` (4 bytes -> 8 hex chars).
 constexpr std::size_t kRunHexChars = 8;
-constexpr std::size_t kLeaseName = 5 /*"jail-"*/ + kJailName + 1 /*"-"*/ + kRunHexChars;
+constexpr std::size_t kRunLeaseName = 5 /*"jail-"*/ + kJailName + 1 /*"-"*/ + kRunHexChars;
+// 1.1.104: the IPv4 file also holds `stack.<8 hex>.<member>`
+// (StackPure::leaseName), one longer; the IPv6 file only runs' keys.
+constexpr std::size_t kStackLeaseName = 6 /*"stack."*/ + kRunHexChars + 1 /*"."*/ + kJailName;
+constexpr std::size_t kLeaseName = kStackLeaseName > kRunLeaseName ? kStackLeaseName : kRunLeaseName;
 
 // Exported artifact `<kernel jail name>-<unix time>.crate` — a single path
 // component, so the filesystem's NAME_MAX is the real ceiling.
