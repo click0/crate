@@ -6,6 +6,49 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.100] — 2026-12-06
+
+**Two fixes for jails created through crated's privops socket. FreeBSD
+numbers jails up to 999999 and does not reuse a number until a reboot,
+but the privops validators and the jid owner registry stopped at 65535:
+on a host that had created that many jails since boot, every jid verb of
+a rootless run was refused, and the registry row crated had written for
+such a jail kept crated from starting again — after a reboot too, the
+file is in /var/db/crate. And crate.yml's `securelevel` / `children_max`
+defaults (1.1.46) never reached a jail created through privops: rootless
+runs, and root runs on a host with crated, got the kernel's defaults.**
+
+#### Fixed
+
+- jids up to JAIL_MAX: `PrivOpsPure::kMaxJid` (999999) and
+  `PrivOpsPure::validateJid` for the six jid verbs that said "jid: out of
+  range (1..65535)" — query_jail_rctl, signal_jail, set_jail_cpuset,
+  exec_in_jail, acquire_fw_lease, release_fw_lease.
+  `JidOwnerRegistryPure::parse` takes the same range, so this crated
+  starts on a `jid_owners.tsv` an older one wrote. Seen on FreeBSD 14.5
+  with 1.1.99: a row for jid 70000 and crated exits with
+  "jid_owner_registry: …: line 1: jid must be 1..65535".
+  (`fw_leases.tsv` had the same bound, fixed in 1.1.83.)
+- crate.yml `securelevel` / `children_max` on the privops path:
+  `run.cpp` resolves the effective values before the jail is created
+  (`RunPure::effectiveJailLimit`: the spec's, else crate.yml's, else the
+  kernel's) and hands them to `RunJail::createJail` (`JailLimits`), whose
+  create_jail `parameters` carried spec.* only; the direct path's
+  post-create `jail -m` uses the same list (`RunPure::jailLimitParams`).
+  Seen on 14.5 with 1.1.99: `securelevel: 2` and `children_max: 3` in
+  crate.yml, a rootless jail with securelevel -1 and children.max 0.
+- Checked on 14.5 after the fix, with the kernel's jid counter moved
+  past 65600 first: a rootless run got jid 65601 with securelevel 2 and
+  children.max 3 (acquire_fw_lease, `crate console` through exec_in_jail,
+  release_fw_lease and destroy_jail all passed), crated restarted on the
+  registry row and kept it, and root runs with and without crated got
+  the same two values.
+- TODO §1 still listed "rootless NAT counts bridge jails as users of the
+  shared NAT rule": 1.1.83 fixed that (the lease replies carry
+  `nat_users`, the leases that hold a slot); the item is gone.
+
+---
+
 ## [1.1.99] — 2026-12-06
 
 **The WebSocket console can serve TLS (TODO §2). Its handshake carries

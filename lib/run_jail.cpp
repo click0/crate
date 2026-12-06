@@ -42,7 +42,7 @@ extern "C" {
 namespace RunJail {
 
 JailInfo createJail(const Spec &spec, const std::string &jailPath, const std::string &jailName, bool logProgress,
-                    const JailIdentity &identity) {
+                    const JailIdentity &identity, const JailLimits &limits) {
   // 1.1.67: privacy — the hostname the jail presents and, when set, its
   // own host UUID / hostid (otherwise the kernel hands out the host's).
   const std::string hostname = identity.hostname.empty() ? Util::gethostname() : identity.hostname;
@@ -68,15 +68,13 @@ JailInfo createJail(const Spec &spec, const std::string &jailPath, const std::st
   const char *optAllowChflags = spec.allowChflags ? "true" : "false";
   const char *optAllowMlock = spec.allowMlock ? "true" : "false";
 
-  // 1.1.5: pre-stringify securelevel + children.max so the privops
-  // `parameters` block can include them when set. Legacy setuid path
-  // (jail_setv below) doesn't carry them; lib/run.cpp's post-create
-  // `jail -m` still applies them in that case, gated on the privops
-  // socket NOT being present.
-  std::string securelevelStr = spec.securelevel >= 0
-                                 ? std::to_string(spec.securelevel) : std::string();
-  std::string childrenMaxStr = spec.childrenMax >= 0
-                                 ? std::to_string(spec.childrenMax) : std::string();
+  // 1.1.5: securelevel + children.max go into the privops `parameters`
+  // block when set. Legacy setuid path (jail_setv below) doesn't carry
+  // them; lib/run.cpp's post-create `jail -m` still applies them in that
+  // case, gated on the privops socket NOT being present. 1.1.100: the
+  // values are the effective ones run.cpp resolved (`limits`), not
+  // spec.* — crate.yml's defaults were lost on this path.
+  const auto limitParams = RunPure::jailLimitParams(limits.securelevel, limits.childrenMax);
 
   JailInfo info = {-1, -1};
   int res;
@@ -106,10 +104,8 @@ JailInfo createJail(const Spec &spec, const std::string &jailPath, const std::st
            << " allow.chflags=" << optAllowChflags
            << " allow.mlock=" << optAllowMlock
            << " enforce_statfs=" << optEnforceStatfs;
-    if (!securelevelStr.empty())
-      params << " securelevel=" << securelevelStr;
-    if (!childrenMaxStr.empty())
-      params << " children.max=" << childrenMaxStr;
+    for (auto &p : limitParams)
+      params << " " << p;
     for (auto &p : PrivacyPure::jailParams(hostuuid))
       params << " " << p;
     auto resp = PrivOpsClient::sendRequest(privopsSocket,

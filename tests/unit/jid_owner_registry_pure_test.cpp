@@ -116,7 +116,7 @@ ATF_TEST_CASE_BODY(parse_rejects_jid_out_of_range) {
   EntryMap out; std::string err;
   ATF_REQUIRE(!parse("0\t1000\tweb\t/jails/web\n", out, err));        // jid=0
   out.clear(); err.clear();
-  ATF_REQUIRE(!parse("65536\t1000\tweb\t/jails/web\n", out, err));    // >max
+  ATF_REQUIRE(!parse("1000000\t1000\tweb\t/jails/web\n", out, err));  // > JAIL_MAX
   out.clear(); err.clear();
   ATF_REQUIRE(!parse("abc\t1000\tweb\t/jails/web\n", out, err));      // non-numeric
   out.clear(); err.clear();
@@ -378,7 +378,26 @@ ATF_TEST_CASE_BODY(lookups_skip_stale_rows) {
   std::remove(path);
 }
 
+// 1.1.100: a jid past 65535 (jids grow until a reboot) is written by
+// recordCreate and must load again — the old bound made crated refuse to
+// start on its own file.
+ATF_TEST_CASE_WITHOUT_HEAD(parse_accepts_jids_up_to_jail_max);
+ATF_TEST_CASE_BODY(parse_accepts_jids_up_to_jail_max) {
+  EntryMap in;
+  JidOwnerRegistryPure::Entry e;
+  e.uid = 1001; e.name = "web"; e.path = "/home/alice/.crate/jails/web";
+  in[65536] = e;
+  e.name = "db";  e.path = "/home/alice/.crate/jails/db";
+  in[999999] = e;
+  EntryMap out; std::string err;
+  ATF_REQUIRE(parse(serialize(in), out, err));
+  ATF_REQUIRE_EQ(out.size(), 2u);
+  ATF_REQUIRE_EQ(out[65536].name, "web");
+  ATF_REQUIRE_EQ(out[999999].uid, 1001u);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, parse_accepts_jids_up_to_jail_max);
   ATF_ADD_TEST_CASE(tcs, serialize_empty_is_empty_string);
   ATF_ADD_TEST_CASE(tcs, serialize_sorts_by_jid_and_terminates);
   ATF_ADD_TEST_CASE(tcs, parse_round_trips_serialize);

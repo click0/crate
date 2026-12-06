@@ -100,16 +100,6 @@ The bhyve/VM track is in TODO2.
   hookPlace), which needs root: a rootless run refuses a spec that has
   them. A privops verb that creates such a jail on the caller's own tree
   and runs one command in it would lift that.
-* (MED, bug hunt 1.1.71) crate.yml's securelevel / children_max defaults
-  are lost on the privops path: run.cpp:1200-1204 computes the effective
-  values, but run_jail.cpp:75-78,108-111 sends only spec.*, and the
-  post-create `jail -m` is skipped when privops is active
-  (run.cpp:1304,1313) — root runs too once the socket exists.
-* (MED, bug hunt 1.1.71) rootless NAT counts bridge jails as users of
-  the shared NAT rule (fw_lease_pure.cpp:11-18; run.cpp:1240,1266,2088):
-  with a bridge jail already running, a NAT jail never sets up `nat
-  50000` (no outbound), and when the bridge jail is the last to go the
-  shared rule stays.
 * (LOW, left open by 1.1.72) a tenant's own `crate run` teardown sends
   destroy_jail with the jid as the name (run_jail.cpp:245), which 1.1.72
   gates strictly by jid. A jid the registry lost (a crated restart
@@ -274,10 +264,6 @@ The bhyve/VM track is in TODO2.
   until it is restarted. pf's `(iface)` would follow it but also hands
   out the link-local address. The address's /64 is also what
   `outbound` without `lan` denies — one prefix, the first global one.
-* (LOW, found by 1.1.83) the privops validators take jids up to 65535
-  ("jid: out of range (1..65535)", six of them in privops_pure.cpp);
-  FreeBSD's JAIL_MAX is 999999 and jids only grow until reboot.
-  fw_lease_pure's parser had the same bound and was fixed in 1.1.83.
 * (LOW, left open by 1.1.83) auto_fw_pure still carries the per-jail
   ipfw builders of 0.8.2..1.1.82 (natIdForJail, ruleIdForJail,
   buildIpfwNatConfigWithRedirsArgv, buildIpfwHostLoopbackNatArgv, …):

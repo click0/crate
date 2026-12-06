@@ -58,6 +58,15 @@
 
 namespace PrivOpsPure {
 
+// 1.1.100: FreeBSD's JAIL_MAX (sys/jail.h). jids only grow until a
+// reboot, so a busy host passes 65535 — the bound the jid validators
+// and the jid owner registry's parser used to have (a later jail then
+// failed every jid verb, and its registry row stopped crated from
+// starting again). Shared by every jid check of the privops layer.
+constexpr unsigned kMaxJid = 999999;
+// "" when 1 <= jid <= kMaxJid, else "jid: out of range (1..999999)".
+std::string validateJid(unsigned jid);
+
 // --- Verb taxonomy ---
 
 // One value per privileged operation. The set is closed: the
@@ -442,7 +451,7 @@ struct FlushPfAnchorReq {
 
 // 1.1.1: query RCTL usage for a running jail by jid.
 struct QueryJailRctlReq {
-  unsigned jid = 0;          // jail id (validated 1..65535)
+  unsigned jid = 0;          // jail id (validated 1..kMaxJid)
   // 1.1.41: false (default) -> `rctl -u jail:<jid>` (usage counters,
   // what inspect/top read); true -> `rctl -h jail:<jid>` (the rules
   // that apply, what `crate info` prints). Optional on the wire.
