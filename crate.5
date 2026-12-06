@@ -109,8 +109,9 @@ directories without a jail
 interface records, firewall rules, leases, registry entries, pf anchors.
 The ZFS clone of a
 .Cm run Fl -warm-base
-that was killed before its teardown, still mounted on its jail
-directory, is destroyed the way the run would have done it (1.1.106).
+that was killed before its teardown is destroyed the way the run would
+have done it (1.1.106), once nothing is mounted inside it any more
+.Pq the killed run's devfs and shares are reported, not unmounted .
 Use
 .Fl n
 for dry-run.

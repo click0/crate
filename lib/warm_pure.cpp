@@ -4,6 +4,7 @@
 #include "pathnames.h"   // 1.1.75: CRATE_PATH_ZFS, was "/sbin/zfs"
 #include "name_limits.h"
 
+#include <map>
 #include <string>
 
 #include <ctime>
@@ -192,8 +193,22 @@ std::vector<std::string> buildDestroyRunCloneArgv(const std::string &clone) {
   return {CRATE_PATH_ZFS, "destroy", "-r", clone};
 }
 
-std::vector<std::string> buildOriginArgv(const std::string &dataset) {
-  return {CRATE_PATH_ZFS, "get", "-H", "-o", "value", "origin", dataset};
+std::vector<std::string> buildChildOriginsArgv(const std::string &parent) {
+  return {CRATE_PATH_ZFS, "list", "-H", "-o", "name,origin", "-t", "filesystem", "-d", "1", parent};
+}
+
+std::map<std::string, std::string> parseNameOrigin(const std::string &listing) {
+  std::map<std::string, std::string> out;
+  std::istringstream in(listing);
+  std::string line;
+  while (std::getline(in, line)) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+      line.pop_back();
+    auto tab = line.find('\t');
+    if (tab == std::string::npos || tab == 0) continue;
+    out[line.substr(0, tab)] = line.substr(tab + 1);
+  }
+  return out;
 }
 
 bool isRunClone(const std::string &dataset, const std::string &dirName,

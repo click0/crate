@@ -35,10 +35,13 @@ failed, whoever ran it.**
   that go with it. The template's @warmrun-* snapshot is destroyed as
   before, or kept when a promoted dataset is now cloned from it.
 - `crate clean` destroys the clone of a `--warm-base` run that was
-  killed before its teardown: a dataset mounted on an orphaned
-  `jail-<name>-<hex>` directory, named `<parent>/jail-<name>-<hex>` and
-  cloned from a `@warmrun-*` snapshot (`WarmPure::isRunClone`). Any
-  other dataset mounted there is still only reported.
+  killed before its teardown, and the emptied directory: the dataset `<dataset of the jails
+  directory>/jail-<name>-<hex>` of an orphaned directory, mounted there
+  or not, cloned from a `@warmrun-*` snapshot (`WarmPure::isRunClone`;
+  one `zfs list -d 1` per jails directory, `parseNameOrigin`). One with
+  file systems still mounted inside (the killed run's devfs, shares) is
+  reported and left, as `rmdirHier` does; any other dataset mounted on
+  a jail directory is still only reported.
 - The healthcheck at start-up runs as the run user, like the background
   monitor; `run/user: root` is the way to a check that needs root.
   Both mark the container unhealthy after `retries` consecutive

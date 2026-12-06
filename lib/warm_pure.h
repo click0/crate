@@ -26,6 +26,7 @@
 // validation + argv building, no I/O.
 //
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -149,8 +150,11 @@ std::vector<std::string> runCloneSnapshots(const std::string &listing, const std
 // `zfs destroy -r <clone>` — the clone and the snapshots it still has.
 std::vector<std::string> buildDestroyRunCloneArgv(const std::string &clone);
 
-// `zfs get -H -o value origin <dataset>`
-std::vector<std::string> buildOriginArgv(const std::string &dataset);
+// `zfs list -H -o name,origin -t filesystem -d 1 <parent>` — the run clones
+// a jails directory's dataset can hold, for `crate clean`; and its parser:
+// name -> origin ("-" when not a clone), other lines skipped.
+std::vector<std::string> buildChildOriginsArgv(const std::string &parent);
+std::map<std::string, std::string> parseNameOrigin(const std::string &listing);
 
 // For `crate clean`: whether `dataset`, mounted on the jail directory
 // named `dirName`, is a run clone a killed `crate run --warm-base` left:

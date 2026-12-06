@@ -220,8 +220,9 @@ ATF_TEST_CASE_BODY(run_clone_teardown)
     auto d = WarmPure::buildDestroyRunCloneArgv(c);
     std::vector<std::string> wantD = {"/sbin/zfs", "destroy", "-r", c};
     ATF_REQUIRE(d == wantD);
-    auto o = WarmPure::buildOriginArgv(c);
-    std::vector<std::string> wantO = {"/sbin/zfs", "get", "-H", "-o", "value", "origin", c};
+    auto o = WarmPure::buildChildOriginsArgv("zroot/ROOT/default");
+    std::vector<std::string> wantO = {"/sbin/zfs", "list", "-H", "-o", "name,origin", "-t", "filesystem",
+                                      "-d", "1", "zroot/ROOT/default"};
     ATF_REQUIRE(o == wantO);
   }
   // no snapshots, or snapshots nobody cloned: nothing to promote
@@ -249,6 +250,15 @@ ATF_TEST_CASE_BODY(run_clone_teardown)
   ATF_REQUIRE_EQ(WarmPure::runCloneSnapshots(other, c).size(), (size_t)1);
   // a bad name is skipped, the next clone of the same snapshot is taken
   ATF_REQUIRE_EQ(WarmPure::runCloneHeir(c + "@s\t-x,zroot/tpl/ok\n", c), std::string("zroot/tpl/ok"));
+
+  // crate clean reads the jails directory's children once
+  {
+    auto m = WarmPure::parseNameOrigin("zroot/ROOT/default\t-\n" + c + "\tzroot/tpl/web@warmrun-x\r\n"
+                                       "junk line\n\tno-name\n");
+    ATF_REQUIRE_EQ(m.size(), (size_t)2);
+    ATF_REQUIRE_EQ(m["zroot/ROOT/default"], std::string("-"));
+    ATF_REQUIRE_EQ(m[c], std::string("zroot/tpl/web@warmrun-x"));
+  }
 
   // crate clean: only "<parent>/<dirName>" cloned from a @warmrun-* snapshot
   const std::string origin = "zroot/tpl/web@warmrun-2026-12-06T09:00:00Z";
