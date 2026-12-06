@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <ctype.h>
 #include <string.h>
+#include <errno.h>
+#include <unistd.h>
 #include <iostream>
 #include <fstream>
 
@@ -122,6 +124,7 @@ static void usageRun() {
   std::cout << "Common options:" << std::endl;
   std::cout << "      --var KEY=VALUE                substitute ${KEY} with VALUE in embedded spec (repeatable)" << std::endl;
   std::cout << "      --status-fd N                  write one JSON object per lifecycle event to descriptor N" << std::endl;
+  std::cout << "      --vars-fd N                    read --var pairs from descriptor N (KEY=VALUE, each NUL-terminated)" << std::endl;
   std::cout << "                                    (started, jail_created jid, net_ready ip, mounts_ready," << std::endl;
   std::cout << "                                    services_started, healthy/unhealthy, exec_started, exited" << std::endl;
   std::cout << "                                    code, failed, teardown_done); N >= 3, opened by the caller" << std::endl;
@@ -873,6 +876,7 @@ Args parseArguments(int argc, char** argv, unsigned &processed) {
   Loc loc = LocBeforeCmd;
   int a;
   bool stop = false;
+  bool stackExecDashSeen = false;   // 1.1.103: `stack exec`: the `--` before the command was consumed
   for (a = 1; !stop && a < argc; a++) {
     switch (loc) {
     case LocBeforeCmd:
@@ -1006,6 +1010,28 @@ Args parseArguments(int argc, char** argv, unsigned &processed) {
             const char *v = getArgParam(++a, argc, argv);
             if (auto e = StatusPure::parseStatusFd(v, args.runStatusFd); !e.empty())
               err("%s", e.c_str());
+          } else if (strEq(argLong, "vars-fd")) {
+            // 1.1.103: --var pairs from an inherited descriptor ("K=V\0"
+            // each, StatusPure::encodeVars) — how `crate stack up` hands a
+            // member its variables (secrets from vars/<K>/from_file among
+            // them) without putting them in this process's argv.
+            const char *v = getArgParam(++a, argc, argv);
+            int fd = -1;
+            if (auto e = StatusPure::parseStatusFd(v, fd); !e.empty())
+              err("--vars-fd: %s", e.c_str());
+            std::string blob;
+            char buf[4096];
+            for (;;) {
+              ssize_t n = ::read(fd, buf, sizeof(buf));
+              if (n < 0 && errno == EINTR) continue;
+              if (n < 0) err("--vars-fd: %s", ::strerror(errno));
+              if (n == 0) break;
+              blob.append(buf, (size_t)n);
+              if (blob.size() > StatusPure::kMaxVarsBytes) break;
+            }
+            ::close(fd);
+            if (auto e = StatusPure::decodeVars(blob, args.vars); !e.empty())
+              err("--vars-fd: %s", e.c_str());
           } else {
             err("unsupported long option '%s'", argv[a]);
           }
@@ -1265,6 +1291,18 @@ Args parseArguments(int argc, char** argv, unsigned &processed) {
         }
         break;
       case CmdStack:
+        // 1.1.103: after `exec <file> <name>` every word is the command's —
+        // `--` (skipped once) and options with a dash included. The
+        // documented `stack exec <file> <name> -- <cmd>` was refused here:
+        // "--" reached isLong() below as an unsupported long option.
+        if (args.stackSubcmd == "exec" && !args.stackFile.empty()
+            && !args.stackExecContainer.empty()) {
+          if (args.stackExecArgs.empty() && !stackExecDashSeen && strEq(argv[a], "--"))
+            stackExecDashSeen = true;
+          else
+            args.stackExecArgs.push_back(argv[a]);
+          break;
+        }
         if (strEq(argv[a], "--var")) {
           const char *kv = getArgParam(++a, argc, argv);
           std::string kvs(kv);
@@ -1297,14 +1335,6 @@ Args parseArguments(int argc, char** argv, unsigned &processed) {
           args.stackFile = argv[a];
         } else if (args.stackSubcmd == "exec" && args.stackExecContainer.empty()) {
           args.stackExecContainer = argv[a];
-        } else if (args.stackSubcmd == "exec") {
-          // Remaining args are the command to execute
-          // Handle "--" separator
-          if (strcmp(argv[a], "--") == 0) {
-            a++;
-          }
-          for (; a < argc; a++)
-            args.stackExecArgs.push_back(argv[a]);
         } else {
           err("too many arguments for 'stack' command");
         }

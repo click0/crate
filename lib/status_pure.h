@@ -114,6 +114,20 @@ std::string parseStatusFd(const std::string &text, int &fdOut);
 // --log-progress is a global option and only parsed BEFORE the command:
 // `crate -p stack up` put it after `run`, every member's run refused
 // the option, and no member started.
-std::vector<std::string> crateRunArgv(const std::vector<std::string> &runArgs, bool logProgress);
+// 1.1.103: `withVarsFd` adds "--vars-fd" "4" — the variables come on
+// descriptor 4 (encodeVars), not as `--var K=V` in the argv every local
+// user sees in ps(1).
+std::vector<std::string> crateRunArgv(const std::vector<std::string> &runArgs, bool logProgress,
+                                      bool withVarsFd = false);
+
+// 1.1.103: `crate run --vars-fd N`. The variables as "KEY=VALUE\0" for
+// each — a value may hold newlines (a PEM key from a stack's
+// vars/<K>/from_file). decodeVars returns "" and fills `out`, or the
+// reason: a key is an identifier ([A-Za-z_][A-Za-z0-9_]*), an entry
+// without '=' or a missing final NUL is refused. kMaxVarsBytes bounds
+// what `crate run` reads.
+std::string encodeVars(const std::map<std::string, std::string> &vars);
+std::string decodeVars(const std::string &blob, std::map<std::string, std::string> &out);
+constexpr size_t kMaxVarsBytes = 1024 * 1024;
 
 }

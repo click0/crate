@@ -63,7 +63,12 @@ NetInfo netInfo(const YAML::Node &specIn, const std::map<std::string, std::strin
   NetInfo out;
   if (!specIn.IsDefined() || !specIn.IsMap()) return out;
   YAML::Node spec = specIn;
-  if (!vars.empty()) {
+  // 1.1.103: always — `${DB_IP:-10.0.0.5}` takes its default with no
+  // variables given, as `crate run`'s parser does. With an empty map this
+  // was skipped: the literal text was the member's address, so the pool
+  // did not reserve it, unbound got it as local-data and the hosts
+  // command failed after the bridge and the DNS were up.
+  {
     YAML::Emitter em;
     em << specIn;
     try {

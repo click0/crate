@@ -16,6 +16,8 @@
 #include "profile.h"     // 1.1.70: Profile::mergeYaml for the member bases
 #include "spec_pure.h"   // 1.1.71: substituteVars for the stack file
 #include "status_fd.h"   // 1.1.65: detached `crate run --status-fd`
+#include "status_pure.h" // 1.1.103: encodeVars for --vars-fd
+#include "run_pure.h"    // 1.1.103: jailIsContainer
 
 #include <rang.hpp>
 #include <yaml-cpp/yaml.h>
@@ -42,6 +44,7 @@
 #include <sys/wait.h>
 #include <cstdlib>   // 1.1.68: mkdtemp for the composed member specs
 #include <string.h>
+#include <errno.h>
 
 #define ERR(msg...) ERR2("stack", msg)
 
@@ -89,15 +92,42 @@ struct StackEntry {
 // read its lifecycle stream until `jail_created` instead of polling
 // jls(8) for a "<name>_pid<pid>" jail, so `depends:` ordering still
 // means "the previous one is up" and a run that fails says why.
+// 1.1.103: the variables go on a descriptor (`--vars-fd 4`), not as
+// `--var K=V` in the argv of a process that lives as long as the
+// container — every local user saw them in ps(1), the secrets of
+// vars/<K>/from_file included. The file behind the descriptor is mode
+// 0600 and unlinked before anything is written to it.
 static StatusFd::Spawned spawnCrateRunDetached(const std::string &crateFile,
                                                const std::map<std::string, std::string> &vars,
                                                bool logProgress) {
   std::vector<std::string> argv;
-  for (auto &kv : vars) { argv.push_back("--var"); argv.push_back(kv.first + "=" + kv.second); }
   argv.push_back("-f");
   argv.push_back(crateFile);
+  int varsFd = -1;
+  if (!vars.empty()) {
+    char tmpl[] = "/tmp/crate-stack-vars.XXXXXXXX";
+    varsFd = ::mkstemp(tmpl);
+    if (varsFd < 0)
+      ERR("cannot create a file for the variables of " << crateFile << ": " << strerror(errno))
+    ::unlink(tmpl);
+    const std::string blob = StatusPure::encodeVars(vars);
+    size_t off = 0;
+    while (off < blob.size()) {
+      ssize_t n = ::write(varsFd, blob.data() + off, blob.size() - off);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) {
+        int e = errno;
+        ::close(varsFd);
+        ERR("cannot write the variables of " << crateFile << ": " << strerror(e))
+      }
+      off += (size_t)n;
+    }
+    ::lseek(varsFd, 0, SEEK_SET);
+  }
   // 1.1.70: --log-progress is global — it has to precede `run`
-  return StatusFd::spawnCrateRun(argv, logProgress);
+  auto s = StatusFd::spawnCrateRun(argv, logProgress, varsFd);
+  if (varsFd >= 0) ::close(varsFd);
+  return s;
 }
 
 // Wait up to `timeoutSec` for the jail of the container started as `s`
@@ -812,6 +842,16 @@ static inline std::vector<StackEntry> topoSort(const std::vector<StackEntry> &en
   return StackPure::topoSort(entries);
 }
 
+// 1.1.103: a running jail is the stack member `name` when it is one of
+// this user's crate jails with that container name (RunPure::
+// jailIsContainer) — by its directory when the kernel named it by its
+// jid (root without crated), not by "<name>_pid<N>" alone.
+static bool isMemberJail(const JailQuery::JailInfo &j, const std::string &name) {
+  RunPure::JailRef r;
+  r.jid = j.jid; r.name = j.name; r.path = j.path; r.dying = j.dying;
+  return RunPure::jailIsContainer(r, name, (uint32_t)::geteuid());
+}
+
 // Print status table for a stack, querying runtime state from running jails
 static void printStackStatus(const std::vector<StackEntry> &entries) {
   // Query all running jails once
@@ -834,7 +874,7 @@ static void printStackStatus(const std::vector<StackEntry> &entries) {
     std::string ipStr = "-";
 
     for (auto &j : jails) {
-      if (StackPure::jailNameMatchesContainer(j.name, e.name)) {   // 1.1.45: exact, not substring
+      if (isMemberJail(j, e.name)) {   // 1.1.45: exact, not substring; 1.1.103: by owner and directory too
         state = j.dying ? "dying" : "running";
         jidStr = std::to_string(j.jid);
         ipStr = j.ip4.empty() ? "-" : j.ip4;
@@ -1223,7 +1263,7 @@ bool stackCommand(const Args &args) {
                   << "Stopping: " << e.name << std::endl;
         bool any = false;
         for (auto &j : jails) {
-          if (!StackPure::jailNameMatchesContainer(j.name, e.name)) continue;
+          if (j.dying || !isMemberJail(j, e.name)) continue;   // 1.1.103
           any = true;
           Args stopArgs;
           stopArgs.cmd = CmdStop;
@@ -1303,7 +1343,7 @@ bool stackCommand(const Args &args) {
     for (auto &j : jails) {
       // 1.1.45: exact "<name>_pid<N>" match — a substring search made
       // `stack exec db` run the command (as root) in jail "mydb_pid…".
-      if (StackPure::jailNameMatchesContainer(j.name, args.stackExecContainer)) {
+      if (!j.dying && isMemberJail(j, args.stackExecContainer)) {   // 1.1.103
         jid = j.jid;
         break;
       }

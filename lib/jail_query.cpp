@@ -4,6 +4,7 @@
 // Fallback to jls(8)/jexec(8) when API calls fail.
 
 #include "jail_query.h"
+#include "privops_pure.h"   // 1.1.103: execFailureText
 #include "privops_client.h"   // 1.1.40: exec_in_jail under rootless
 #include "privops_wire_pure.h" // 1.1.42: pid from the exec_in_jail reply
 #include "runtime_paths_pure.h"
@@ -350,6 +351,20 @@ void setJailDisplayVar(const std::string &name, const std::string &value) {
     *f = value;
 }
 
+// 1.1.48: an unknown user or a failed switch must not run the command as
+// root inside the jail — exit 124 like the daemon path. 1.1.103: with a
+// line on stderr saying so (it exited silently).
+static const struct passwd *switchJailUser(const std::string &user) {
+  struct passwd *pw = ::getpwnam(user.c_str());
+  if (!pw || ::initgroups(user.c_str(), pw->pw_gid) != 0 || ::setgid(pw->pw_gid) != 0 ||
+      ::setuid(pw->pw_uid) != 0) {
+    const std::string msg = "crate: cannot switch to user " + user + " in the jail\n";
+    (void)!::write(STDERR_FILENO, msg.data(), msg.size());
+    ::_exit(124);
+  }
+  return pw;
+}
+
 [[noreturn]] static void execJailCommand(const std::vector<std::string> &argv,
                                          const struct passwd *pw,
                                          const PasswdPure::JailDisplayEnv &display) {
@@ -382,6 +397,12 @@ void setJailDisplayVar(const std::string &name, const std::string &value) {
   envp.push_back(nullptr);
   auto cargv = buildArgv(argv);
   ::execve(argv[0].c_str(), cargv.data(), envp.data());
+  // 1.1.103: say why, as crated's exec_in_jail does since 1.1.101 — root's
+  // `crate stack exec web /bin/nosuch` exited 1 with nothing printed
+  const int e = errno;
+  const std::string msg = PrivOpsPure::execFailurePrefix(argv[0])
+                        + PrivOpsPure::execFailureText(e) + "\n";
+  (void)!::write(STDERR_FILENO, msg.data(), msg.size());
   ::_exit(127);
 }
 
@@ -551,11 +572,7 @@ int execInJail(int jid, const std::vector<std::string> &argv,
     if (!user.empty() && user != "root") {
       // 1.1.48: an unknown user or a failed switch used to run the
       // command as root inside the jail; exit 124 like the daemon path.
-      struct passwd *pw = ::getpwnam(user.c_str());
-      if (!pw) ::_exit(124);
-      if (::initgroups(user.c_str(), pw->pw_gid) != 0 || ::setgid(pw->pw_gid) != 0 ||
-          ::setuid(pw->pw_uid) != 0)
-        ::_exit(124);
+      const struct passwd *pw = switchJailUser(user);   // 1.1.103: says why on failure
       execJailCommand(argv, pw, display);   // 1.1.71 user env, 1.1.77 env of its own
     }
     execJailCommand(argv, nullptr, display);
@@ -641,11 +658,7 @@ std::string execInJailGetOutput(int jid, const std::vector<std::string> &argv,
     if (!user.empty() && user != "root") {
       // 1.1.48: an unknown user or a failed switch used to run the
       // command as root inside the jail; exit 124 like the daemon path.
-      struct passwd *pw = ::getpwnam(user.c_str());
-      if (!pw) ::_exit(124);
-      if (::initgroups(user.c_str(), pw->pw_gid) != 0 || ::setgid(pw->pw_gid) != 0 ||
-          ::setuid(pw->pw_uid) != 0)
-        ::_exit(124);
+      const struct passwd *pw = switchJailUser(user);   // 1.1.103: says why on failure
       execJailCommand(argv, pw, display);   // 1.1.71 user env, 1.1.77 env of its own
     }
     execJailCommand(argv, nullptr, display);
@@ -724,11 +737,7 @@ Spawned spawnInJail(int jid, const std::vector<std::string> &argv,
     ::closefrom(STDERR_FILENO + 1);    // 1.1.70: only stdio crosses into the jail
     if (::jail_attach(jid) == -1) ::_exit(126);
     if (!user.empty() && user != "root") {
-      struct passwd *pw = ::getpwnam(user.c_str());
-      if (!pw) ::_exit(124);
-      if (::initgroups(user.c_str(), pw->pw_gid) != 0 || ::setgid(pw->pw_gid) != 0 ||
-          ::setuid(pw->pw_uid) != 0)
-        ::_exit(124);
+      const struct passwd *pw = switchJailUser(user);   // 1.1.103: says why on failure
       execJailCommand(argv, pw, display);   // 1.1.71 user env, 1.1.77 env of its own
     }
     execJailCommand(argv, nullptr, display);
