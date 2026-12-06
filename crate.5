@@ -520,6 +520,16 @@ On a service-only crate the limit stops the container itself
 warns).
 Absent: no limit.
 .El
+.Pp
+.Nm crate run --vars-fd Ar N
+(1.1.103) reads
+.Fl -var
+pairs from the inherited descriptor
+.Ar N :
+.Ar KEY Ns = Ns Ar VALUE ,
+each followed by a NUL byte, so a value may span lines; a
+.Fl -var
+on the command line wins.
 .Ss Lifecycle stream
 .Nm crate run --status-fd Ar N
 (1.1.65; bwrap
@@ -1880,9 +1890,15 @@ reads the value from a host file
 on the command line overrides.
 The values are used for the build and passed to the member's
 .Cm crate run
-with
-.Fl -var ,
-which substitutes them again when it reads the archived spec; the
+on a descriptor
+.Pq Fl -vars-fd , since 1.1.103 ;
+they were
+.Fl -var
+arguments, which every local user sees in
+.Xr ps 1
+for as long as the container runs.
+.Cm crate run
+substitutes them again when it reads the archived spec; the
 archive itself keeps the
 .Li ${KEY}
 placeholders, so a

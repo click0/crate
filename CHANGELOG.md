@@ -6,6 +6,61 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.103] — 2026-12-06
+
+**`crate stack` (TODO §4). A member's variables — the secrets read
+from `vars/<K>/from_file` among them — went into the argv of its
+`crate run`, a process that lives as long as the container: every local
+user saw them in ps(1). They come on a descriptor now (`crate run
+--vars-fd`). A member without variables kept `${WEB_IP:-10.77.0.6}`
+literal in the stack's view of its network, so `stack up` failed after
+the bridge and the DNS were up ("address contains an invalid
+character"). And members were found by the kernel name
+"<name>_pid<N>" only: a jail the kernel named by its jid showed as
+stopped and was neither stopped nor reached by `stack exec`, while
+another user's jail of that name matched.**
+
+#### Fixed
+
+- `crate run --vars-fd N` reads `KEY=VALUE` pairs, each NUL-terminated
+  (StatusPure::encodeVars / decodeVars: a value may span lines, a key
+  is an identifier, at most 1 MiB), from an inherited descriptor; a
+  `--var` on the command line wins. `crate stack up` writes the
+  member's variables to a temporary file that is mode 0600 and unlinked
+  before anything is written, and hands it over as fd 4
+  (StatusFd::spawnCrateRun: the status pipe and this descriptor are
+  moved to fds >= 10 first, so neither dup2 overwrites the other).
+- `StackSpec::netInfo` substitutes the member's variables always, as
+  `crate run`'s parser does: with none given, `${KEY:-default}` takes
+  its default (it was skipped with an empty map).
+- `crate stack status / down / exec` find a member with
+  `RunPure::jailIsContainer`: a crate jail of the caller whose container
+  name — the kernel name, or the jail directory for a jail named by its
+  jid — is the member's. Another user's jail of that name is no longer
+  a member.
+- `crate stack exec <file> <name> -- <cmd>`, the form the usage text
+  shows, was refused ("unsupported long option '--'"): after the member
+  name every word is the command's now, options with a dash included,
+  and a `--` before it is skipped.
+- root's in-jail exec (JailExec, the path of `crate stack exec` and
+  others without crated) says why it could not run a command —
+  `crate: <path>: <reason>` from execve(2), `crate: cannot switch to
+  user <name> in the jail` — as crated's exec_in_jail does since 1.1.101;
+  it exited 127 / 124 with nothing printed.
+- crate.5: `--vars-fd`, and how a stack passes its variables.
+- Checked on FreeBSD 14.5 with a two-member stack (a `from_file` secret
+  on one, `ip: "${WEB_IP:-10.77.0.6}/24"` and no variables on the
+  other), each failing on 1.1.102: `stack up` succeeds and both members
+  have `10.77.0.5 db` / `10.77.0.6 web` in /etc/hosts (1.1.102: "address
+  contains an invalid character"); the member's `crate run` shows
+  `--vars-fd 4` and no secret in ps, and the secret reaches the jail
+  (its command runs `sleep 901`); with the jails named by their jids
+  `stack status` shows both running, `stack exec … -- /bin/cat -u
+  /etc/hosts` and the form without `--` run, and `stack down` stops
+  both.
+
+---
+
 ## [1.1.102] — 2026-12-06
 
 **`crate create` and RCTL limits, checked on FreeBSD 14.5 (TODO §5).

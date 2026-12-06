@@ -291,26 +291,16 @@ The bhyve/VM track is in TODO2.
   and left out of the stack's hosts/DNS. Injecting mode + bridge for
   such members (a `containers/<name>/network: <net>` key?) is a design
   decision, not a fix.
-* (MED, bug hunt 1.1.71) StackSpec::netInfo substitutes only when vars
-  are given (stack_spec.cpp:66): a member without vars and without --var
-  keeps `ip: "${DB_IP:-10.0.0.5}/24"` or `bridge: "${BR:-bridge0}"`
-  literal — the address is not reserved in the pool (stack.cpp:650;
-  another member can get it), unbound gets garbage local-data
-  (:218-223), hostsCommand throws after bridge and DNS are up
-  (:320-323), and a default-bridge member gets no pool address
-  (:1103-1104). CHANGELOG 1.1.71 promises the substitution without
-  --var.
-* (MED, bug hunt 1.1.71) stack members are found by kernel name only
-  (stack.cpp:837,1218,1298): on a root host without crated the jail is
-  named by its jid, so `stack status` shows everything stopped, `down`
-  stops nothing and still prints "Stack stopped." with exit 0, `exec`
-  says not running. Names are global: `stack down a.yml` also stops
-  other stacks' or standalone `db_pid*`.
-* (MED, bug hunt 1.1.71) `vars/<K>/from_file` secrets go into the argv
-  of the detached `crate run --var K=V` (stack.cpp:96), which lives as
-  long as the container: every local user sees them in ps.
-  crate.5:1420-1428 promises only that the secret stays out of the
-  .crate. `crate restart` of a member loses the vars.
+* (LOW, left open by 1.1.103) stack members are found by container
+  name among the caller's own jails (RunPure::jailIsContainer), and a
+  container name is the owner's, not the stack's: `stack down a.yml`
+  also stops a container `db` of root's other stack or a standalone
+  `crate run` of that name. Needs a stack id recorded with the run.
+* (LOW, left open by 1.1.103) `crate restart` of a stack member — and
+  crated's restart of it — loses the member's variables: the spec
+  registry records the .crate, not the vars (1.1.103 moved them out of
+  the argv onto `--vars-fd`; storing them would need the secrets kept
+  0600 or re-read from the stack file).
 * (LOW, bug hunt 1.1.71) the dns-<network> directories are shared by
   stacks with the same network name (stack.cpp:271-307): `down` of one
   stack kills the other's unbound.

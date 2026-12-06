@@ -565,8 +565,30 @@ ATF_TEST_CASE_BODY(console_argv)
 	            == (V{"/sbin/sysctl", "-n", "kern.hostname"}));
 }
 
+// 1.1.103: how `crate stack` finds its members — by owner and container
+// name, the jail directory included (a jail named by its jid).
+ATF_TEST_CASE_WITHOUT_HEAD(jail_is_container);
+ATF_TEST_CASE_BODY(jail_is_container)
+{
+	using RunPure::JailRef;
+	using RunPure::jailIsContainer;
+	const JailRef byName  {3, "db_pid100",  "/var/run/crate/0/jail-db-0a1b2c3d",    false};
+	const JailRef byJid   {17, "17",        "/var/run/crate/0/jail-db-1a1b2c3d",    false};
+	const JailRef tenant  {4, "db_pid200",  "/var/run/crate/1001/jail-db-2a1b2c3d", false};
+	const JailRef mydb    {5, "mydb_pid300", "/var/run/crate/0/jail-mydb-3a1b2c3d", false};
+	const JailRef foreign {6, "db",         "/usr/local/bastille/jails/db/root",    false};
+	ATF_REQUIRE(jailIsContainer(byName, "db", 0));
+	ATF_REQUIRE(jailIsContainer(byJid, "db", 0));        // root without crated
+	ATF_REQUIRE(!jailIsContainer(tenant, "db", 0));      // another user's db
+	ATF_REQUIRE(jailIsContainer(tenant, "db", 1001));
+	ATF_REQUIRE(!jailIsContainer(mydb, "db", 0));        // not a substring
+	ATF_REQUIRE(!jailIsContainer(foreign, "db", 0));     // not a crate jail
+	ATF_REQUIRE(!jailIsContainer(byName, "", 0));
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+	ATF_ADD_TEST_CASE(tcs, jail_is_container);
 	ATF_ADD_TEST_CASE(tcs, console_argv);
 	ATF_ADD_TEST_CASE(tcs, jail_limits);
 	ATF_ADD_TEST_CASE(tcs, argsToString_empty);

@@ -5,6 +5,8 @@
 
 #include <atf-c++.hpp>
 
+#include <map>
+
 #include <cstring>
 #include <string>
 
@@ -180,7 +182,40 @@ ATF_TEST_CASE_BODY(crate_run_argv_global_options_first) {
                     "--status-fd", "3"}));
 }
 
+// 1.1.103: `crate stack up` hands a member its variables on fd 4
+// (`--vars-fd 4`), not as `--var K=V` in an argv everyone sees in ps(1).
+ATF_TEST_CASE_WITHOUT_HEAD(vars_fd);
+ATF_TEST_CASE_BODY(vars_fd) {
+  using V = std::vector<std::string>;
+  ATF_REQUIRE(StatusPure::crateRunArgv({"-f", "/x/db.crate"}, false, true)
+              == (V{"crate", "run", "-f", "/x/db.crate", "--status-fd", "3", "--vars-fd", "4"}));
+  // round trip, a value with newlines, '=' and an empty one
+  std::map<std::string, std::string> in = {
+    {"DB_PASS", "s3cr=t"}, {"TLS_KEY", "-----BEGIN-----\nAAA\n-----END-----"}, {"EMPTY", ""}};
+  const std::string blob = StatusPure::encodeVars(in);
+  ATF_REQUIRE_EQ(blob.find("DB_PASS=s3cr=t"), blob.find("DB_PASS"));
+  std::map<std::string, std::string> out;
+  ATF_REQUIRE_EQ(StatusPure::decodeVars(blob, out), std::string());
+  ATF_REQUIRE(out == in);
+  ATF_REQUIRE_EQ(StatusPure::decodeVars("", out), std::string());
+  // a --var given on the command line is kept
+  std::map<std::string, std::string> pre = {{"DB_PASS", "cli"}};
+  ATF_REQUIRE_EQ(StatusPure::decodeVars(blob, pre), std::string());
+  ATF_REQUIRE_EQ(pre["DB_PASS"], "cli");
+  ATF_REQUIRE_EQ(pre["EMPTY"], "");
+  // refused: no '=', a bad name, a truncated blob, too much
+  std::map<std::string, std::string> x;
+  ATF_REQUIRE(!StatusPure::decodeVars(std::string("NOEQ\0", 5), x).empty());
+  ATF_REQUIRE(!StatusPure::decodeVars(std::string("1A=b\0", 5), x).empty());
+  ATF_REQUIRE(!StatusPure::decodeVars(std::string("A-B=c\0", 6), x).empty());
+  ATF_REQUIRE(!StatusPure::decodeVars(std::string("=c\0", 3), x).empty());
+  ATF_REQUIRE(!StatusPure::decodeVars("A=b", x).empty());
+  ATF_REQUIRE(!StatusPure::decodeVars(std::string(StatusPure::kMaxVarsBytes + 1, 'a'), x).empty());
+  ATF_REQUIRE(x.empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, vars_fd);
   ATF_ADD_TEST_CASE(tcs, crate_run_argv_global_options_first);   // 1.1.70
   ATF_ADD_TEST_CASE(tcs, render_line);
   ATF_ADD_TEST_CASE(tcs, parse_line_roundtrip);

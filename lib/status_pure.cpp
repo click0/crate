@@ -240,14 +240,62 @@ std::string parseStatusFd(const std::string &text, int &fdOut) {
   return "";
 }
 
-std::vector<std::string> crateRunArgv(const std::vector<std::string> &runArgs, bool logProgress) {
+std::vector<std::string> crateRunArgv(const std::vector<std::string> &runArgs, bool logProgress,
+                                      bool withVarsFd) {
   std::vector<std::string> argv = {"crate"};
   if (logProgress) argv.push_back("--log-progress");
   argv.push_back("run");
   argv.insert(argv.end(), runArgs.begin(), runArgs.end());
   argv.push_back("--status-fd");
   argv.push_back("3");
+  if (withVarsFd) {
+    argv.push_back("--vars-fd");
+    argv.push_back("4");
+  }
   return argv;
+}
+
+namespace {
+bool isVarKey(const std::string &k) {
+  if (k.empty() || !(std::isalpha((unsigned char)k[0]) || k[0] == '_')) return false;
+  for (char c : k)
+    if (!(std::isalnum((unsigned char)c) || c == '_')) return false;
+  return true;
+}
+}
+
+std::string encodeVars(const std::map<std::string, std::string> &vars) {
+  std::string out;
+  for (auto &kv : vars) {
+    out += kv.first;
+    out += '=';
+    out += kv.second;
+    out += '\0';
+  }
+  return out;
+}
+
+std::string decodeVars(const std::string &blob, std::map<std::string, std::string> &out) {
+  if (blob.size() > kMaxVarsBytes)
+    return "more than " + std::to_string(kMaxVarsBytes) + " bytes of variables";
+  if (!blob.empty() && blob.back() != '\0')
+    return "the last variable is not NUL-terminated (truncated?)";
+  std::map<std::string, std::string> got;
+  size_t pos = 0;
+  while (pos < blob.size()) {
+    const size_t end = blob.find('\0', pos);
+    const std::string entry = blob.substr(pos, end - pos);
+    pos = end + 1;
+    const size_t eq = entry.find('=');
+    if (eq == std::string::npos)
+      return "an entry without '='";
+    const std::string key = entry.substr(0, eq);
+    if (!isVarKey(key))
+      return "'" + key + "' is not a variable name";
+    got[key] = entry.substr(eq + 1);
+  }
+  out.insert(got.begin(), got.end());   // keeps what was already there
+  return "";
 }
 
 }

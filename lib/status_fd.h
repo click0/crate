@@ -61,7 +61,11 @@ struct Spawned {
 // `runArgs` is everything after `run` (e.g. {"-f", file}); the caller
 // closes statusFd (waitForJail does). 1.1.70: `logProgress` puts the
 // global --log-progress before `run`, where the parser takes it.
-Spawned spawnCrateRun(const std::vector<std::string> &runArgs, bool logProgress = false);
+// 1.1.103: `varsFd` >= 0 becomes fd 4 in the child and `--vars-fd 4` is
+// added (StatusPure::encodeVars on it, read from offset 0); the caller
+// keeps and closes its own copy.
+Spawned spawnCrateRun(const std::vector<std::string> &runArgs, bool logProgress = false,
+                      int varsFd = -1);
 
 enum class Wait {
   JailCreated,   // `out` is the jail_created event (jid, name, path)

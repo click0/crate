@@ -67,11 +67,24 @@ void Writer::emit(const std::string &event, const std::vector<StatusPure::Field>
   if (failed) fd_ = -1;   // EPIPE, EBADF, ...: nobody is listening any more
 }
 
-Spawned spawnCrateRun(const std::vector<std::string> &runArgs, bool logProgress) {
+Spawned spawnCrateRun(const std::vector<std::string> &runArgs, bool logProgress, int varsFd) {
   Spawned s;
   int pfd[2];
   if (::pipe2(pfd, O_CLOEXEC) == -1) return s;
-  const std::vector<std::string> argv = StatusPure::crateRunArgv(runArgs, logProgress);
+  // 1.1.103: the descriptors the child gets as 3 and 4 are moved out of
+  // the way first (F_DUPFD_CLOEXEC >= 10), so neither dup2 below can
+  // overwrite the other's source.
+  int hiStatus = ::fcntl(pfd[1], F_DUPFD_CLOEXEC, 10);
+  int hiVars = varsFd >= 0 ? ::fcntl(varsFd, F_DUPFD_CLOEXEC, 10) : -1;
+  ::close(pfd[1]);
+  if (hiStatus < 0 || (varsFd >= 0 && hiVars < 0)) {
+    ::close(pfd[0]);
+    if (hiStatus >= 0) ::close(hiStatus);
+    if (hiVars >= 0) ::close(hiVars);
+    return s;
+  }
+  pfd[1] = hiStatus;
+  const std::vector<std::string> argv = StatusPure::crateRunArgv(runArgs, logProgress, varsFd >= 0);
   // 1.1.70: built before fork() — crated is threaded, and the child must
   // not allocate between fork and exec.
   std::vector<char*> cargv;
@@ -81,6 +94,7 @@ Spawned spawnCrateRun(const std::vector<std::string> &runArgs, bool logProgress)
   if (pid < 0) {
     ::close(pfd[0]);
     ::close(pfd[1]);
+    if (hiVars >= 0) ::close(hiVars);
     return s;
   }
   if (pid == 0) {
@@ -89,20 +103,18 @@ Spawned spawnCrateRun(const std::vector<std::string> &runArgs, bool logProgress)
     ::open("/dev/null", O_RDONLY);
     ::open("/dev/null", O_WRONLY);
     ::open("/dev/null", O_WRONLY);
-    // the write end becomes fd 3 (dup2 clears close-on-exec on the copy)
-    if (pfd[1] != 3) {
-      if (::dup2(pfd[1], 3) < 0) ::_exit(126);
-    } else {
-      int fl = ::fcntl(3, F_GETFD);
-      if (fl >= 0) ::fcntl(3, F_SETFD, fl & ~FD_CLOEXEC);
-    }
+    // the write end becomes fd 3, the variables fd 4 (dup2 clears
+    // close-on-exec on the copy; both sources are >= 10)
+    if (::dup2(pfd[1], 3) < 0) ::_exit(126);
+    if (hiVars >= 0 && ::dup2(hiVars, 4) < 0) ::_exit(126);
     // 1.1.70: the supervisor gets stdio and the status pipe, nothing else
     // of crated's (its sockets would reach the jail's processes).
-    ::closefrom(4);
+    ::closefrom(hiVars >= 0 ? 5 : 4);
     ::execv(CRATE_PATH_CRATE, cargv.data());
     ::_exit(127);
   }
   ::close(pfd[1]);
+  if (hiVars >= 0) ::close(hiVars);
   s.pid = pid;
   s.statusFd = pfd[0];
   return s;

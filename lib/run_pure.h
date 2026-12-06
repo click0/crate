@@ -158,6 +158,13 @@ struct ContainerChoice {
 // anyOwner: the container name counts among every tenant's jails — for
 // crated, which answers for its peers (euid 0 is not the caller there;
 // the pool ACL judges the jail that was found).
+// 1.1.103: `j` is container `name` of `ownerUid`: a crate jail of that
+// owner (RuntimePathsPure::crateJailOwnerUid) whose container name is
+// `name` (containerNameOfJail: the kernel name "<name>_pid<N>", or the
+// jail directory for a jail named by its jid — root's runs without
+// crated). `crate stack` matched "<name>_pid<N>" only: on such a host it
+// found no member, and it matched every user's jails of that name.
+bool jailIsContainer(const JailRef &j, const std::string &name, uint32_t ownerUid);
 ContainerChoice chooseContainer(const std::vector<JailRef> &jails, const std::string &target,
                                 uint32_t callerUid, bool anyOwner = false);
 

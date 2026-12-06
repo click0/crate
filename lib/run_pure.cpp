@@ -192,6 +192,12 @@ std::string containerNameOfJail(const std::string &jailName, const std::string &
   return jailName;
 }
 
+bool jailIsContainer(const JailRef &j, const std::string &name, uint32_t ownerUid) {
+  if (name.empty() || !RuntimePathsPure::isCrateJailPath(j.path)) return false;
+  if (RuntimePathsPure::crateJailOwnerUid(j.path) != (int64_t)ownerUid) return false;
+  return containerNameOfJail(j.name, j.path) == name;
+}
+
 ContainerChoice chooseContainer(const std::vector<JailRef> &jails, const std::string &target,
                                 uint32_t callerUid, bool anyOwner) {
   ContainerChoice c;
