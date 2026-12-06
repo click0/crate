@@ -311,6 +311,14 @@ void setIfaceOwnerRegistry(::IfaceOwnerRegistry *registry);
 // 503 and rootless NAT / bridge forwarding is unavailable.
 void setFwLeaseRegistry(::FwLeaseRegistry *registry);
 
+// 1.1.98: load the devfs ruleset claims kept at `path` (the table crated
+// keeps of the private sets it filled through apply_devfs_rules, and for
+// whom), drop the ones whose jail is gone — deleting those sets — and keep
+// writing the table there. Returns how many were dropped. Without it the
+// claims lived in memory only: after a crated restart every earlier set
+// read as root's until reboot.
+size_t loadDevfsClaims(const std::string &path);
+
 // 1.1.42: a `crate run` the daemon spawned as root (control-socket /
 // HTTP `start` and `restart`) creates its jail with jail_setv directly,
 // so it never passed through create_jail and the jid→owner registry did

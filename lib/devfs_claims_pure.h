@@ -76,4 +76,19 @@ std::vector<unsigned> commit(Table &t, unsigned ruleset,
 // Live claims held by `uid` (claims whose mount is gone don't count).
 unsigned liveClaimsOf(const Table &t, uint32_t uid, const LiveFn &live);
 
+// 1.1.98: drop every claim whose mount is gone and return its number —
+// the caller deletes those sets (`devfs rule -s N delset`). A tenant has
+// no verb to delete its set when its jail ends, so before this every
+// tenant set stayed (holding rules, so counted as taken) until reboot.
+// Only sets crated itself filled are ever in the table.
+std::vector<unsigned> sweepDead(Table &t, const LiveFn &live);
+
+// 1.1.98: the table on disk (/var/db/crate/devfs_claims.tsv), so a crated
+// restart no longer forgets whose sets are whose. One claim per line:
+// "<ruleset>\t<uid>\t<mount path>\n", by ruleset. parse() skips lines
+// that do not have that shape (and a path with a tab or newline cannot be
+// written, so serialize() leaves such a claim out).
+std::string serialize(const Table &t);
+Table parse(const std::string &text);
+
 } // namespace DevfsClaimsPure

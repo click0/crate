@@ -54,6 +54,8 @@ extern "C" {
 #include <unistd.h>
 #endif
 #include <cstdio>
+#include <fstream>    // 1.1.98: devfs claims file
+#include <iterator>
 #include <cstdlib>
 #include <cstring>
 #include <errno.h>
@@ -1170,6 +1172,9 @@ PerUserEnvPure::Config g_perUserAuthzCfg;
 // this file supplies the mutex, the live-mount probe and the delset.
 std::mutex                g_devfsClaimsMu;
 DevfsClaimsPure::Table    g_devfsClaims;
+// 1.1.98: where the table is kept across crated restarts ("" = memory
+// only, as before; set by loadDevfsClaims at start-up).
+std::string               g_devfsClaimsPath;
 // Live private rulesets one gated (per-user) uid may hold: one per jail
 // it runs, so this is also a cap on how many numbers a tenant can keep
 // from the others.
@@ -1180,6 +1185,42 @@ bool devfsMountLive(const std::string &path) {
   struct statfs sf;
   if (::statfs(path.c_str(), &sf) != 0) return false;
   return std::strcmp(sf.f_fstypename, "devfs") == 0 && path == sf.f_mntonname;
+}
+
+// 1.1.98: write the table out (caller holds g_devfsClaimsMu). Best-effort
+// like the other registries: a failed write is logged, never fails a verb.
+void persistDevfsClaimsLocked() {
+  if (g_devfsClaimsPath.empty()) return;
+  const std::string tmp = g_devfsClaimsPath + ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f.is_open()) {
+      std::cerr << "privops: devfs claims: cannot write " << tmp << std::endl;
+      return;
+    }
+    f << DevfsClaimsPure::serialize(g_devfsClaims);
+    f.flush();
+    if (!f.good()) {
+      std::cerr << "privops: devfs claims: short write to " << tmp << std::endl;
+      ::unlink(tmp.c_str());
+      return;
+    }
+  }
+  if (std::rename(tmp.c_str(), g_devfsClaimsPath.c_str()) != 0) {
+    std::cerr << "privops: devfs claims: rename " << tmp << ": " << std::strerror(errno) << std::endl;
+    ::unlink(tmp.c_str());
+  }
+}
+
+// 1.1.98: delete sets crated filled whose jail is gone (caller holds the
+// lock, so nobody claims a number between its release and its delset).
+void deleteDevfsSetsLocked(const std::vector<unsigned> &sets) {
+  for (unsigned n : sets) {
+    try {
+      Util::execCommand({CRATE_PATH_DEVFS, "rule", "-s", std::to_string(n), "delset"},
+                        "privops devfs: delete a ruleset whose jail is gone");
+    } catch (...) {}
+  }
 }
 
 // An unclaimed set is free only while it holds no rules: a non-empty one
@@ -1206,7 +1247,12 @@ PrivOpsAuthzPure::Owner devfsRulesetOwner(unsigned ruleset) {
       // That jail is gone, and anyone who refilled the number since did
       // it through here and would hold the claim: its leftovers are free
       // (the caller's handler deletes the set before filling it).
+      // 1.1.98: delete them here too — if this caller does not go on to
+      // fill the number, the set would otherwise read as root's (non-empty,
+      // unclaimed) until reboot.
+      deleteDevfsSetsLocked({ruleset});
       g_devfsClaims.erase(it);
+      persistDevfsClaimsLocked();
       return {};
     }
   }
@@ -1224,8 +1270,10 @@ DevfsClaimsPure::Reserve reserveDevfsRuleset(unsigned ruleset, uint32_t uid,
                                              bool unlimited,
                                              DevfsClaimsPure::Undo &undo) {
   std::lock_guard<std::mutex> g(g_devfsClaimsMu);
-  return DevfsClaimsPure::reserve(g_devfsClaims, ruleset, uid, mountPath, unlimited,
-                                  kMaxDevfsClaimsPerUid, devfsMountLive, undo);
+  auto r = DevfsClaimsPure::reserve(g_devfsClaims, ruleset, uid, mountPath, unlimited,
+                                    kMaxDevfsClaimsPerUid, devfsMountLive, undo);
+  if (r == DevfsClaimsPure::Reserve::Ok) persistDevfsClaimsLocked();   // 1.1.98
+  return r;
 }
 
 // 1.1.93: after the handler. Failure: undo the reservation (a 400 no
@@ -1237,14 +1285,15 @@ void settleDevfsRuleset(unsigned ruleset, uint32_t uid, const std::string &mount
   std::lock_guard<std::mutex> g(g_devfsClaimsMu);
   if (!ok) {
     DevfsClaimsPure::rollback(g_devfsClaims, ruleset, uid, mountPath, undo);
+    persistDevfsClaimsLocked();   // 1.1.98
     return;
   }
-  for (unsigned old : DevfsClaimsPure::commit(g_devfsClaims, ruleset, mountPath)) {
-    try {
-      Util::execCommand({CRATE_PATH_DEVFS, "rule", "-s", std::to_string(old), "delset"},
-                        "privops devfs: delete a ruleset its mount no longer uses");
-    } catch (...) {}
-  }
+  deleteDevfsSetsLocked(DevfsClaimsPure::commit(g_devfsClaims, ruleset, mountPath));
+  // 1.1.98: and the sets of jails that have ended since — a tenant has no
+  // verb to delete its own, so this is where they go (every `crate run`
+  // passes here).
+  deleteDevfsSetsLocked(DevfsClaimsPure::sweepDead(g_devfsClaims, devfsMountLive));
+  persistDevfsClaimsLocked();
 }
 
 // Update the jid->owner registry after a successful create_jail /
@@ -1361,6 +1410,21 @@ void maybeApplyUmbrella(Verb v, uint32_t uid, int status) {
 }
 
 } // anon
+
+// 1.1.98: see privops_handlers.h.
+size_t loadDevfsClaims(const std::string &path) {
+  std::lock_guard<std::mutex> g(g_devfsClaimsMu);
+  g_devfsClaimsPath = path;
+  std::ifstream f(path, std::ios::binary);
+  if (f.is_open()) {
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    g_devfsClaims = DevfsClaimsPure::parse(text);
+  }
+  auto dead = DevfsClaimsPure::sweepDead(g_devfsClaims, devfsMountLive);
+  deleteDevfsSetsLocked(dead);
+  persistDevfsClaimsLocked();
+  return dead.size();
+}
 
 DispatchResult dispatchPrivOp(Verb v, const std::string &body,
                               bool rootlessPerUser, uint32_t operatorUid) {

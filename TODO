@@ -168,21 +168,11 @@ The bhyve/VM track is in TODO2.
   wait/KILL child, but that changes the documented `stopped:true`
   contract. Decide API shape first, then do both ends.
 
-* (LOW, left open by 1.1.70) the devfs ruleset claims
-  (privops_handlers.cpp g_devfsClaims) live in crated's memory: after a
-  daemon restart every set left from before counts as taken while it
-  holds rules (a tenant's set is not deleted at teardown — there is no
-  verb for it; 1.1.97 made the root path delete its own), until reboot.
-  crate run steps to the next number, 32 times at most. A delete verb
-  for the caller's own claimed set, or crated deleting a set whose
-  claimed mount is gone, would close it.
 * (LOW, left open by 1.1.70) libifconfig's own sockets (ifconfig_open)
   have no close-on-exec. The exec paths into jails close everything
   above stderr now, but host-side children — Xephyr / x11vnc /
   websockify (run_gui.cpp), socat (run_services.cpp) — still inherit
   them.
-* (LOW) Registry write happens after `jail -c` returns (:663-671);
-  until then the new jid/path are unowned (bootstrap Allow).
 * (LOW, bug hunt 1.1.70, hardening) the ipfw verbs stay host-wide:
   delete_ipfw_nat / remove_ipfw_rule (privops_handlers.cpp:393-403,
   776-787) fall to authorize()'s default Allow like add_ipfw_rule /
