@@ -544,8 +544,30 @@ ATF_TEST_CASE_BODY(jail_limits)
 	ATF_REQUIRE(RunPure::jailLimitParams(-1, 5) == (V{"children.max=5"}));
 }
 
+// 1.1.101: `crate console NAME cmd arg...` — one argv element per word;
+// the words were joined with spaces into one, which jexec(8) and
+// exec_in_jail took as a single program path.
+ATF_TEST_CASE_WITHOUT_HEAD(console_argv);
+ATF_TEST_CASE_BODY(console_argv)
+{
+	using V = std::vector<std::string>;
+	// no command: a login shell of the user
+	ATF_REQUIRE(RunPure::consoleArgv({}, {}, "alice") == (V{"/usr/bin/login", "-f", "alice"}));
+	// a command with its arguments
+	ATF_REQUIRE(RunPure::consoleArgv({"/bin/ls", "/etc"}, {}, "alice") == (V{"/bin/ls", "/etc"}));
+	// a word with a space stays one word
+	ATF_REQUIRE(RunPure::consoleArgv({"/bin/echo", "a b"}, {}, "root") == (V{"/bin/echo", "a b"}));
+	// after `--`: appended verbatim, dashes included
+	ATF_REQUIRE(RunPure::consoleArgv({"/sbin/sysctl"}, {"-n", "kern.securelevel"}, "root")
+	            == (V{"/sbin/sysctl", "-n", "kern.securelevel"}));
+	// a command given only after `--` is the command, not login's arguments
+	ATF_REQUIRE(RunPure::consoleArgv({}, {"/sbin/sysctl", "-n", "kern.hostname"}, "root")
+	            == (V{"/sbin/sysctl", "-n", "kern.hostname"}));
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+	ATF_ADD_TEST_CASE(tcs, console_argv);
 	ATF_ADD_TEST_CASE(tcs, jail_limits);
 	ATF_ADD_TEST_CASE(tcs, argsToString_empty);
 	ATF_ADD_TEST_CASE(tcs, argsToString_basic);

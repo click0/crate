@@ -4,6 +4,8 @@
 
 #include <atf-c++.hpp>
 
+#include <cerrno>
+
 #include <string>
 
 using namespace PrivOpsPure;
@@ -1316,7 +1318,19 @@ ATF_TEST_CASE_BODY(fw_lease_and_inet6_validation) {
   i.addr = "10.0.0.1"; ATF_REQUIRE_EQ(validateSetIfaceInetAddr(i), std::string());
 }
 
+// 1.1.101: the exec_in_jail child's message when execve(2) fails
+ATF_TEST_CASE_WITHOUT_HEAD(exec_failure_text);
+ATF_TEST_CASE_BODY(exec_failure_text) {
+  ATF_REQUIRE_EQ(std::string(PrivOpsPure::execFailureText(ENOENT)), "No such file or directory");
+  ATF_REQUIRE_EQ(std::string(PrivOpsPure::execFailureText(EACCES)), "Permission denied");
+  ATF_REQUIRE_EQ(std::string(PrivOpsPure::execFailureText(ENOEXEC)), "Exec format error");
+  ATF_REQUIRE_EQ(std::string(PrivOpsPure::execFailureText(0)), "cannot execute");
+  ATF_REQUIRE_EQ(std::string(PrivOpsPure::execFailureText(-1)), "cannot execute");
+  ATF_REQUIRE_EQ(PrivOpsPure::execFailurePrefix("/bin/nosuch"), "crate: /bin/nosuch: ");
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, exec_failure_text);
   ATF_ADD_TEST_CASE(tcs, apply_devfs_rules_validation);
   ATF_ADD_TEST_CASE(tcs, mount_tmpfs_validation);
   ATF_ADD_TEST_CASE(tcs, mount_devfs_validation);

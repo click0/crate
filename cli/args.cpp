@@ -239,10 +239,12 @@ static void usageClean() {
 }
 
 static void usageConsole() {
-  std::cout << "usage: crate console [-h|--help] [-u <user>|--user <user>] <name|JID> [command]" << std::endl;
+  std::cout << "usage: crate console [-h|--help] [-u <user>|--user <user>] <name|JID> [command [arg ...]]" << std::endl;
   std::cout << "" << std::endl;
   std::cout << "Open an interactive shell or run a command in a running crate container." << std::endl;
-  std::cout << "The target can be a jail name, JID, or hostname." << std::endl;
+  std::cout << "The target can be a jail name, JID, or hostname. The command runs as given," << std::endl;
+  std::cout << "without a shell: an absolute path, then its arguments; after `--` they may" << std::endl;
+  std::cout << "start with a dash." << std::endl;
   std::cout << "" << std::endl;
   std::cout << "Options:" << std::endl;
   std::cout << "  -u, --user <user>                  login as the specified user (default: invoking user)" << std::endl;
@@ -252,6 +254,9 @@ static void usageConsole() {
   std::cout << "  crate console myapp                open a shell in 'myapp'" << std::endl;
   std::cout << "  crate console 5                    open a shell in jail with JID 5" << std::endl;
   std::cout << "  crate console myapp /bin/sh        run /bin/sh in 'myapp'" << std::endl;
+  std::cout << "  crate console myapp /bin/ls /etc   run a command with arguments" << std::endl;
+  std::cout << "  crate console myapp -- /sbin/sysctl -n kern.securelevel" << std::endl;
+  std::cout << "                                     arguments that start with a dash" << std::endl;
   std::cout << "  crate console -u root myapp        open a root shell in 'myapp'" << std::endl;
   std::cout << "" << std::endl;
 }
@@ -1248,12 +1253,10 @@ Args parseArguments(int argc, char** argv, unsigned &processed) {
           }
         } else if (args.consoleTarget.empty()) {
           args.consoleTarget = argv[a];
-        } else if (args.consoleCmd.empty()) {
-          args.consoleCmd = argv[a];
         } else {
-          // Append extra args to consoleCmd
-          args.consoleCmd += " ";
-          args.consoleCmd += argv[a];
+          // 1.1.101: each word is its own argv element (they were joined
+          // with spaces into one, which nothing splits again)
+          args.consoleCmd.push_back(argv[a]);
         }
         break;
       case CmdStack:

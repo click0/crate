@@ -11,6 +11,7 @@
 #include "devices_pure.h"  // 1.1.86: apply_devfs_rules glob allow-list
 
 #include <cctype>
+#include <cerrno>   // 1.1.101: execFailureText
 #include <cstdlib>
 #include <sstream>
 
@@ -795,6 +796,24 @@ std::string validateReclaimIfaceFromVnet(const ReclaimIfaceFromVnetReq &r) {
   if (auto e = validateIfaceName(r.ifname);   !e.empty()) return "ifname: " + e;
   if (auto e = validateJailName(r.jailName);  !e.empty()) return "jail_name: " + e;
   return "";
+}
+
+const char *execFailureText(int err) {
+  switch (err) {
+  case ENOENT:  return "No such file or directory";
+  case EACCES:  return "Permission denied";
+  case ENOEXEC: return "Exec format error";
+  case ENOTDIR: return "Not a directory";
+  case ELOOP:   return "Too many levels of symbolic links";
+  case E2BIG:   return "Argument list too long";
+  case ENOMEM:  return "Cannot allocate memory";
+  case ETXTBSY: return "Text file busy";
+  default:      return "cannot execute";
+  }
+}
+
+std::string execFailurePrefix(const std::string &argv0) {
+  return "crate: " + argv0 + ": ";
 }
 
 std::string validateJid(unsigned jid) {

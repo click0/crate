@@ -6,6 +6,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.101] — 2026-12-06
+
+**`crate console NAME command arg ...` ran nothing: the parser joined the
+command and its arguments with spaces into one string, and jexec(8) on
+root's path and crated's exec_in_jail under rootless both execute that
+string as ONE program path — `crate console web /bin/ls /etc` looked for
+a file called "/bin/ls /etc". Each word is its own argument now. And
+under rootless a command that could not be executed failed silently
+(exit status 1, nothing on the terminal); crated now writes the reason
+to the caller's stderr, as jexec does for root.**
+
+#### Fixed
+
+- `crate console`: `Args::consoleCmd` is a word list
+  (`cli/args.cpp`), and `RunPure::consoleArgv` builds what runs in the
+  jail: the command's words, then the ones after `--` verbatim (they
+  may start with a dash, which the option parser would take for its own:
+  `crate console web -- /sbin/sysctl -n kern.securelevel`); with
+  neither, `/usr/bin/login -f <user>` as before. A command given only
+  after `--` is now the command — it used to be appended to
+  `login -f <user>`. Usage text, `crate.5` and the README pair show the
+  argument forms.
+- crated's exec_in_jail child said nothing when it could not go on: it
+  now writes `crate: <path>: <reason>` when execve(2) fails
+  (`PrivOpsPure::execFailureText` — one string literal per errno, so the
+  child of the multi-threaded daemon needs no allocation or locale),
+  `crate: cannot enter jail <jid>` and `crate: cannot switch to user
+  <name> in the jail` before the exit codes it already had (127, 126,
+  124). The messages are built before the fork; the child only
+  write(2)s them.
+- Checked on FreeBSD 14.5: as root, `crate console <jid> /bin/ls /etc`
+  and `-- /bin/ls -d /etc` run (1.1.100: "jexec: execvp: /bin/ls /etc:
+  No such file or directory"); as a rootless user, `/bin/ls /` and
+  `-- /bin/ls -d /etc /bin` run, `/bin/nosuch arg` prints
+  "crate: /bin/nosuch: No such file or directory" and `/etc` "crate:
+  /etc: Permission denied" (both exit 1 with nothing printed before).
+
+---
+
 ## [1.1.100] — 2026-12-06
 
 **Two fixes for jails created through crated's privops socket. FreeBSD

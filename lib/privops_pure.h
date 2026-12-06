@@ -660,6 +660,16 @@ std::string validateApplyDevfsRuleset(const ApplyDevfsRulesetReq &r);
 std::string validateAddDevfsUnhideRule(const AddDevfsUnhideRuleReq &r);
 std::string validateSignalJail(const SignalJailReq &r);
 std::string validateExecInJail(const ExecInJailReq &r);
+
+// 1.1.101: what the exec_in_jail child writes to the caller's stderr
+// when execve(2) fails, as jexec(8) does on root's path — the child used
+// to _exit(127) silently, so `crate console web /bin/nosuch` under
+// rootless just returned 1. A string literal per errno, so the child
+// (forked from the multi-threaded crated) needs no allocation or locale
+// to print it; other values give "cannot execute".
+const char *execFailureText(int err);
+// "crate: <argv0>: " — built by the parent before the fork.
+std::string execFailurePrefix(const std::string &argv0);
 std::string validateSetIfaceMac(const SetIfaceMacReq &r);
 std::string validateDeleteIpfwNat(const DeleteIpfwNatReq &r);
 std::string validateCreateBridge(const CreateBridgeReq &r);

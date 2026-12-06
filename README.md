@@ -93,7 +93,7 @@ Crate containers contain everything needed to run the containerized software —
 | `crate snapshot create\|list\|restore\|delete\|diff` | Manage ZFS snapshots |
 | `crate list [-j]` | List running containers (table or JSON) |
 | `crate info TARGET` | Detailed container information |
-| `crate console TARGET [-u USER]` | Interactive shell in a container |
+| `crate console TARGET [-u USER] [CMD [ARG...]]` | Interactive shell in a container, or one command with its arguments (no shell; arguments that start with a dash go after `--`) |
 | `crate clean [-n]` | Clean up orphaned resources (dry-run supported) |
 | `crate export TARGET [-o FILE] [-P PASSFILE] [-K SIGNKEY]` | Export running container to .crate (optional encryption + ed25519 signature) |
 | `crate import FILE [-o FILE] [--force] [-P PASSFILE] [-V PUBKEY]` | Import .crate with validation (auto-decrypts, verifies signature) |

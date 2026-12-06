@@ -417,6 +417,16 @@ int effectiveJailLimit(int specValue, int configValue) {
   return configValue >= 0 ? configValue : -1;
 }
 
+std::vector<std::string> consoleArgv(const std::vector<std::string> &cmd,
+                                     const std::vector<std::string> &rest,
+                                     const std::string &user) {
+  std::vector<std::string> out(cmd);
+  out.insert(out.end(), rest.begin(), rest.end());
+  if (out.empty())
+    out = {"/usr/bin/login", "-f", user};
+  return out;
+}
+
 std::vector<std::string> jailLimitParams(int securelevel, int childrenMax) {
   std::vector<std::string> out;
   if (securelevel >= 0) out.push_back("securelevel=" + std::to_string(securelevel));

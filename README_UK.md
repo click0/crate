@@ -92,7 +92,7 @@ Crate — контейнеризатор для FreeBSD. Пакує застос
 | `crate snapshot create\|list\|restore\|delete\|diff` | Керування ZFS-знімками |
 | `crate list [-j]` | Перелік запущених контейнерів (таблиця або JSON) |
 | `crate info TARGET` | Детальна інформація про контейнер |
-| `crate console TARGET [-u USER]` | Інтерактивна оболонка в контейнері |
+| `crate console TARGET [-u USER] [CMD [ARG...]]` | Інтерактивна оболонка в контейнері або одна команда з аргументами (без оболонки; аргументи, що починаються з дефіса, — після `--`) |
 | `crate clean [-n]` | Очищення ресурсів (підтримує dry-run) |
 | `crate export TARGET [-o FILE] [-P PASSFILE] [-K SIGNKEY]` | Експорт запущеного контейнера в .crate (опціональне шифрування + ed25519-підпис) |
 | `crate import FILE [-o FILE] [--force] [-P PASSFILE] [-V PUBKEY]` | Імпорт .crate з валідацією (авто-розшифрування, перевірка підпису) |

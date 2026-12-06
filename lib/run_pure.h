@@ -257,4 +257,14 @@ int effectiveJailLimit(int specValue, int configValue);
 // which used to see the crate.yml defaults on the direct path only.
 std::vector<std::string> jailLimitParams(int securelevel, int childrenMax);
 
+// 1.1.101: what `crate console` runs in the jail. `cmd` are the words
+// after the target, `rest` those after `--` (appended verbatim — they may
+// start with a dash); with neither, a login shell of `user`
+// (/usr/bin/login -f <user>). One argv element per word: nothing between
+// crate and the jail splits a string again (jexec(8) execvp()s, crated's
+// exec_in_jail execve()s).
+std::vector<std::string> consoleArgv(const std::vector<std::string> &cmd,
+                                     const std::vector<std::string> &rest,
+                                     const std::string &user);
+
 }
