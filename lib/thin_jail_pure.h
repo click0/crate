@@ -50,10 +50,22 @@ std::string validateHostDir(const std::string &dir);
 // another (the inner mount would be shadowed). "" when acceptable.
 std::string validateHostDirs(const std::vector<std::string> &dirs);
 
-// Members of base.txz that make up the writable layer; the rest of the
-// archive is never extracted for a thin crate. All four are present in
-// every release's base.txz ("./etc" "./var" "./root" "./tmp").
-const std::vector<std::string> &baseArchiveSkeletonMembers();
+// 1.1.112: the members of base.txz a thin crate leaves out — the
+// userland the host lends it ("./bin" "./boot" "./lib" "./lib32"
+// "./libexec" "./rescue" "./sbin" "./usr", and the "./sys" link into
+// /usr/src); `tar --exclude` each. Everything else is the writable layer:
+// /etc /var /root /tmp, and the root's own files. The list of what to
+// take ("./etc" "./var" "./root" "./tmp") broke on FreeBSD 14.5, whose
+// /root/.profile and /root/.cshrc are hard links to /.profile and
+// /.cshrc: tar refused the links ("Hard-link target './.profile' does
+// not exist") and `crate create` of every thin jail failed. A member
+// named but missing from some release's archive fails tar the same way;
+// one excluded but missing does not.
+const std::vector<std::string> &baseArchiveUserlandMembers();
+
+// `tar -xf - --uname "" --gname "" -C <jailPath> --exclude <each>` — the
+// writable layer out of base.txz on stdin.
+std::vector<std::string> writableLayerTarArgv(const std::string &tarPath, const std::string &jailPath);
 
 // Directories `crate create` makes in the (empty) writable layer so the
 // mount targets, devfs and pkg have somewhere to land: /dev /proc /media

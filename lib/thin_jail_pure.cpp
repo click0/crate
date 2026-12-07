@@ -75,9 +75,19 @@ std::string validateHostDirs(const std::vector<std::string> &dirs) {
   return "";
 }
 
-const std::vector<std::string> &baseArchiveSkeletonMembers() {
-  static const std::vector<std::string> members = {"./etc", "./var", "./root", "./tmp"};
+const std::vector<std::string> &baseArchiveUserlandMembers() {
+  static const std::vector<std::string> members = {"./bin", "./boot", "./lib", "./lib32", "./libexec",
+                                                   "./rescue", "./sbin", "./usr", "./sys"};
   return members;
+}
+
+std::vector<std::string> writableLayerTarArgv(const std::string &tarPath, const std::string &jailPath) {
+  std::vector<std::string> argv = {tarPath, "-xf", "-", "--uname", "", "--gname", "", "-C", jailPath};
+  for (auto &m : baseArchiveUserlandMembers()) {
+    argv.push_back("--exclude");
+    argv.push_back(m);
+  }
+  return argv;
 }
 
 std::vector<std::string> directoriesToCreate(const std::vector<std::string> &hostDirs) {

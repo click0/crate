@@ -505,7 +505,23 @@ With
 .Pq thin jail, 1.1.58
 the container carries only the writable layer
 .Pq Pa /etc /var /root /tmp /home /usr/local
-extracted from the base archive of the host's release, and
+extracted from the base archive of the host's release
+.Po
+everything but the userland the host lends:
+.Pa /bin /boot /lib /lib32 /libexec /rescue /sbin /usr ,
+so the root's own
+.Pa /.profile
+and
+.Pa /.cshrc
+come along \(em FreeBSD 14.5's
+.Pa /root/.profile
+and
+.Pa /root/.cshrc
+are hard links to them, and before 1.1.112
+.Cm create
+of a thin jail failed there
+.Pc ,
+and
 .Cm run
 nullfs-mounts the host's own userland directories read-only into the jail
 before it starts:

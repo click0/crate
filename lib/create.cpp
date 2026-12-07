@@ -575,12 +575,12 @@ bool createCrate(const Args &args, const Spec &spec) {
       // Only the writable layer (/etc /var /root /tmp) comes out of
       // base.txz — a pristine /etc of this very release, no host secrets
       // copied. Everything else is a mount point.
+      // 1.1.112: by leaving the userland out rather than naming the layer
+      // (ThinJailPure::baseArchiveUserlandMembers) — 14.5's /root dot
+      // files are hard links to the root's.
       LOG("thin jail: unpacking the writable layer from the base archive")
-      std::vector<std::string> tarArgv = {CRATE_PATH_TAR, "-xf", "-", "--uname", "", "--gname", "", "-C", jailPath};
-      for (auto &m : ThinJailPure::baseArchiveSkeletonMembers())
-        tarArgv.push_back(m);
       Util::execPipeline(
-        {{CRATE_PATH_XZ, Cmd::xzThreadsArg, "--decompress"}, tarArgv},
+        {{CRATE_PATH_XZ, Cmd::xzThreadsArg, "--decompress"}, ThinJailPure::writableLayerTarArgv(CRATE_PATH_TAR, jailPath)},
         "unpack the writable layer into the jail directory", archivePath);
       for (auto &d : ThinJailPure::directoriesToCreate(hostDirs))
         std::filesystem::create_directories(jailPath + d);

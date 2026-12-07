@@ -77,9 +77,27 @@ ATF_TEST_CASE_BODY(directories_and_mount_plan) {
   ATF_REQUIRE_EQ(plan[0].second, "/bin");
   ATF_REQUIRE_EQ(plan[1].second, "/usr/lib");
   ATF_REQUIRE_EQ(plan[2].second, "/usr/lib32");
-  // skeleton members are the ./-prefixed tar member names
-  for (auto &m : baseArchiveSkeletonMembers())
+  // 1.1.112: the userland members are ./-prefixed tar member names, and
+  // the writable layer's are not among them
+  for (auto &m : baseArchiveUserlandMembers())
     ATF_REQUIRE_EQ(m.substr(0, 2), "./");
+  for (const char *keep : {"./etc", "./var", "./root", "./tmp", "./.profile", "./.cshrc"})
+    ATF_REQUIRE(std::find(baseArchiveUserlandMembers().begin(), baseArchiveUserlandMembers().end(),
+                          std::string(keep)) == baseArchiveUserlandMembers().end());
+  // every directory the host lends is left out (its top-level component)
+  for (auto &d : defaultHostDirs()) {
+    auto top = "." + d.substr(0, d.find('/', 1));
+    ATF_REQUIRE(std::find(baseArchiveUserlandMembers().begin(), baseArchiveUserlandMembers().end(), top)
+                != baseArchiveUserlandMembers().end());
+  }
+  auto argv = writableLayerTarArgv("/usr/bin/tar", "/j");
+  std::vector<std::string> head = {"/usr/bin/tar", "-xf", "-", "--uname", "", "--gname", "", "-C", "/j"};
+  ATF_REQUIRE(std::vector<std::string>(argv.begin(), argv.begin() + 9) == head);
+  ATF_REQUIRE_EQ(argv.size(), head.size() + 2 * baseArchiveUserlandMembers().size());
+  for (size_t i = 9; i < argv.size(); i += 2) {
+    ATF_REQUIRE_EQ(argv[i], std::string("--exclude"));
+    ATF_REQUIRE_EQ(argv[i + 1].substr(0, 2), std::string("./"));
+  }
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(manifest_round_trip);
