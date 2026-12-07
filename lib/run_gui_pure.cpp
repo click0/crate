@@ -2,6 +2,7 @@
 
 #include "run_gui_pure.h"
 #include "spec.h"
+#include "run_pure.h"   // 1.1.107: containerNameOf
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -437,6 +438,52 @@ SharedDisplayWarnings sharedDisplayWarnings(bool isAutoFlow, bool isWaylandFlow,
   // dir to locate it.
   w.wayland = (isAutoFlow || isWaylandFlow) && waylandSet && xdgRuntimeSet;
   return w;
+}
+
+// --- 1.1.107: the session a `crate gui` target names ---
+
+int guiTargetJid(const std::string &target) {
+  if (target.empty() || target.size() > 9 || target.find_first_not_of("0123456789") != std::string::npos)
+    return 0;
+  return std::stoi(target);
+}
+
+std::string xephyrWindowNamePattern(unsigned displayNum) {
+  return "^Xephyr on :" + std::to_string(displayNum) + "\\.0( |$)";
+}
+
+GuiTargetMatch findGuiTarget(const std::vector<Ctx::GuiEntry> &entries, const std::string &target,
+                             const std::string &jidJailPath) {
+  GuiTargetMatch m;
+  if (target.empty()) return m;
+  // a level decides when it matches anything: one match is the answer,
+  // several are ambiguous
+  auto level = [&](auto pred) -> bool {
+    unsigned n = 0;
+    int idx = -1;
+    for (size_t i = 0; i < entries.size(); i++)
+      if (pred(entries[i])) { n++; if (idx < 0) idx = (int)i; }
+    if (n == 0) return false;
+    m.matches = n;
+    m.index = n == 1 ? idx : -1;
+    return true;
+  };
+  if (level([&](const Ctx::GuiEntry &e) { return e.jailName == target; })) return m;
+  if (level([&](const Ctx::GuiEntry &e) { return RunPure::containerNameOf(e.jailName) == target; })) return m;
+  if (target[0] == ':') {
+    const int disp = guiTargetJid(target.substr(1));
+    if (disp > 0 || target == ":0")
+      level([&](const Ctx::GuiEntry &e) { return e.displayNum == (unsigned)disp && e.mode != "shared"; });
+    return m;
+  }
+  const int num = guiTargetJid(target);
+  if (num <= 0) return m;
+  if (!jidJailPath.empty()
+      && level([&](const Ctx::GuiEntry &e) { return !e.jailPath.empty() && e.jailPath == jidJailPath; }))
+    return m;
+  if (level([&](const Ctx::GuiEntry &e) { return e.displayNum == (unsigned)num && e.mode != "shared"; })) return m;
+  level([&](const Ctx::GuiEntry &e) { return e.ownerPid == (pid_t)num; });
+  return m;
 }
 
 }

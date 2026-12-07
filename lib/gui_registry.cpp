@@ -15,7 +15,8 @@
 #include "err.h"
 #include <rang.hpp>
 #include "locs.h"
-#include "run_pure.h"   // 1.1.80: containerNameOf
+#include "run_gui_pure.h"   // 1.1.107: findGuiTarget
+#include "jail_query.h"     // 1.1.107: a jid target
 #include "runtime_paths_pure.h"   // 1.1.80: guiRegistryFile
 #include <sys/stat.h>
 
@@ -99,33 +100,23 @@ std::vector<GuiEntry> GuiRegistry::getEntries() {
   return result;
 }
 
-const GuiEntry* GuiRegistry::findByTarget(const std::string &target) const {
-  // Priority: exact jail name > partial jail name > display number > owner PID.
-  // Multi-pass to avoid numeric ambiguity (a PID could collide with a display number).
-  for (auto &kv : entries)
-    if (kv.second.jailName == target)
-      return &kv.second;
-  // 1.1.80: the container name. The registry holds the jail's name,
-  // "<name>_pid<N>" since 1.1.70, so `crate gui url firefox` — what the
-  // README shows — matched nothing: the pass below still looked for the
-  // older "jail-<name>-<hex>".
-  for (auto &kv : entries)
-    if (RunPure::containerNameOf(kv.second.jailName) == target)
-      return &kv.second;
-  for (auto &kv : entries)
-    if (kv.second.jailName.find("jail-" + target) == 0)
-      return &kv.second;
-  // Numeric lookup: try display number first, then PID
-  try {
-    int num = std::stoi(target);
-    for (auto &kv : entries)
-      if ((int)kv.second.displayNum == num)
-        return &kv.second;
-    for (auto &kv : entries)
-      if ((int)kv.second.ownerPid == num)
-        return &kv.second;
-  } catch (...) {}
-  return nullptr;
+const GuiEntry* GuiRegistry::findByTarget(const std::string &target, unsigned *matches) const {
+  // 1.1.107: RunGuiPure::findGuiTarget — a jid is a jid (it was taken
+  // for a display number or a pid), ":N" a display, and a container name
+  // that two sessions share is ambiguous instead of the first one found.
+  std::vector<GuiEntry> list;
+  std::vector<const GuiEntry*> ptrs;
+  for (auto &kv : entries) {
+    list.push_back(kv.second);
+    ptrs.push_back(&kv.second);
+  }
+  std::string jidPath;
+  if (auto jid = RunGuiPure::guiTargetJid(target); jid > 0)
+    if (auto j = JailQuery::getJailByJid(jid))
+      jidPath = j->path;
+  auto m = RunGuiPure::findGuiTarget(list, target, jidPath);
+  if (matches) *matches = m.matches;
+  return m.index < 0 ? nullptr : ptrs[(size_t)m.index];
 }
 
 std::string GuiRegistry::file() {
@@ -135,13 +126,15 @@ std::string GuiRegistry::file() {
 }
 
 void GuiRegistry::readIntoMemory() {
-  // format: "ownerPid displayNum xServerPid vncPort wsPort mode jailName\n"
+  // format: "ownerPid displayNum xServerPid vncPort wsPort mode jailName [xauthFile|- [jailPath]]\n"
   for (auto const &line : Util::Fs::readFileLines(fd)) {
     std::istringstream is(line);
     GuiEntry e;
     e.wsPort = 0;
     if (is >> e.ownerPid >> e.displayNum >> e.xServerPid >> e.vncPort >> e.wsPort >> e.mode >> e.jailName) {
       is >> e.xauthFile;   // 1.1.78: optional
+      if (e.xauthFile == "-") e.xauthFile.clear();   // 1.1.107: a placeholder before the jail path
+      is >> e.jailPath;    // 1.1.107: optional
       entries[e.ownerPid] = e;
     }
   }
@@ -154,8 +147,10 @@ void GuiRegistry::writeToFile() const {
     auto &e = kv.second;
     ss << e.ownerPid << " " << e.displayNum << " " << e.xServerPid
        << " " << e.vncPort << " " << e.wsPort << " " << e.mode << " " << e.jailName;
-    if (!e.xauthFile.empty())
-      ss << " " << e.xauthFile;
+    if (!e.xauthFile.empty() || !e.jailPath.empty())
+      ss << " " << (e.xauthFile.empty() ? std::string("-") : e.xauthFile);
+    if (!e.jailPath.empty())
+      ss << " " << e.jailPath;   // 1.1.107
     ss << std::endl;
   }
   if (::ftruncate(fd, 0) == -1)

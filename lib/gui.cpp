@@ -4,6 +4,8 @@
 #include "gui_registry.h"
 #include "json_pure.h"
 #include "pathnames.h"
+#include "run_pure.h"   // 1.1.107: containerNameOf
+#include "run_gui_pure.h"   // 1.1.107: xephyrWindowNamePattern
 #include "util.h"
 #include "x11_ops.h"
 #include "err.h"
@@ -26,6 +28,34 @@
 
 #define ERR(msg...) \
   ERR2("gui", msg)
+
+// --- 1.1.107: the session a target names ---
+
+// One lookup for every subcommand (RunGuiPure::findGuiTarget): the jail
+// name, the container name, a jid, ":N" for a display, a display number,
+// the owning `crate run`'s pid. A container name two sessions share is
+// refused with both, instead of the first one the registry held.
+static Ctx::GuiEntry findSession(const std::string &target) {
+  auto reg = Ctx::GuiRegistry::lock();
+  auto entries = reg->getEntries();   // (drops the sessions of exited runs)
+  unsigned matches = 0;
+  auto *entry = reg->findByTarget(target, &matches);
+  if (!entry) {
+    reg->unlock();
+    if (matches > 1) {
+      std::string names;
+      for (const auto &x : entries)
+        if (RunPure::containerNameOf(x.jailName) == target)
+          names += (names.empty() ? "" : ", ") + x.jailName;
+      ERR("'" << target << "' names " << matches << " GUI sessions (" << names
+          << "); give the jail's name or its jid")
+    }
+    ERR("GUI session not found for target '" << target << "' (`crate gui list` shows them)")
+  }
+  auto e = *entry;   // copy before unlock
+  reg->unlock();
+  return e;
+}
 
 // --- gui list ---
 
@@ -110,40 +140,53 @@ static bool guiList(const Args &args) {
 
 // --- gui focus ---
 
+// 1.1.107: the window of a nested session's Xephyr on the host display.
+// Xephyr sets no _NET_WM_PID, so `xdotool search --pid` never found it and
+// `gui focus`, `tile` and `resize` failed on every nested session; the
+// window is found by its name, "Xephyr on :<display>.0 …"
+// (RunGuiPure::xephyrWindowNamePattern), when the pid finds nothing.
+// "" when neither does.
+static std::string xephyrWindow(const Ctx::GuiEntry &e) {
+  auto firstWindow = [](const std::vector<std::string> &argv) -> std::string {
+    try {
+      std::istringstream is(Util::execCommandGetOutput(argv, "find the Xephyr window"));
+      std::string wid;
+      std::getline(is, wid);
+      return Util::stripTrailingSpace(wid);
+    } catch (const std::exception &) {
+      return "";   // xdotool search exits 1 when nothing matches
+    }
+  };
+  auto wid = firstWindow({CRATE_PATH_XDOTOOL, "search", "--pid", std::to_string(e.xServerPid)});
+  if (wid.empty())
+    wid = firstWindow({CRATE_PATH_XDOTOOL, "search", "--name", RunGuiPure::xephyrWindowNamePattern(e.displayNum)});
+  return wid;
+}
+
 static bool guiFocus(const Args &args) {
-  auto reg = Ctx::GuiRegistry::lock();
-  auto entries = reg->getEntries();
-  auto *entry = reg->findByTarget(args.guiTarget);
-  if (!entry) {
-    reg->unlock();
-    ERR("GUI session not found for target '" << args.guiTarget << "'")
-  }
-  auto e = *entry; // copy before unlock
-  reg->unlock();
+  const auto e = findSession(args.guiTarget);   // 1.1.107
 
   if (e.mode != "nested") {
     ERR("'gui focus' is only supported for nested (Xephyr) sessions, but '" << e.jailName << "' uses mode '" << e.mode << "'")
   }
 
-  // Use xdotool to find and activate the Xephyr window by PID
+  const auto wid = xephyrWindow(e);   // 1.1.107
+  if (wid.empty())
+    ERR("could not find the window of Xephyr :" << e.displayNum << " (pid " << e.xServerPid << ") on DISPLAY="
+        << (::getenv("DISPLAY") ? ::getenv("DISPLAY") : "(unset)"))
+  // 1.1.107: windowactivate needs a window manager with _NET_ACTIVE_WINDOW;
+  // without one, raise the window and give it the input focus
   try {
-    auto windowId = Util::execCommandGetOutput(
-      {CRATE_PATH_XDOTOOL, "search", "--pid", std::to_string(e.xServerPid)},
-      "find Xephyr window");
-    // windowId may have multiple lines; activate the first one
-    std::istringstream is(windowId);
-    std::string wid;
-    if (std::getline(is, wid) && !wid.empty()) {
-      Util::execCommand(
-        {CRATE_PATH_XDOTOOL, "windowactivate", "--sync", wid},
-        "activate window");
-      std::cout << "Focused: " << e.jailName << " (display :" << e.displayNum << ")" << std::endl;
-    } else {
-      ERR("could not find X window for Xephyr PID " << e.xServerPid)
+    Util::execCommand({CRATE_PATH_XDOTOOL, "windowactivate", "--sync", wid}, "activate window");
+  } catch (const std::exception &) {
+    try {
+      Util::execCommand({CRATE_PATH_XDOTOOL, "windowraise", wid}, "raise window");
+      Util::execCommand({CRATE_PATH_XDOTOOL, "windowfocus", "--sync", wid}, "focus window");
+    } catch (const std::exception &ex) {
+      ERR("failed to focus window " << wid << ": " << ex.what())
     }
-  } catch (const Exception &ex) {
-    ERR("failed to focus window: " << ex.what())
   }
+  std::cout << "Focused: " << e.jailName << " (display :" << e.displayNum << ")" << std::endl;
 
   return true;
 }
@@ -151,15 +194,7 @@ static bool guiFocus(const Args &args) {
 // --- gui attach ---
 
 static bool guiAttach(const Args &args) {
-  auto reg = Ctx::GuiRegistry::lock();
-  auto entries = reg->getEntries();
-  auto *entry = reg->findByTarget(args.guiTarget);
-  if (!entry) {
-    reg->unlock();
-    ERR("GUI session not found for target '" << args.guiTarget << "'")
-  }
-  auto e = *entry;
-  reg->unlock();
+  const auto e = findSession(args.guiTarget);   // 1.1.107
 
   if (e.vncPort == 0) {
     ERR("no VNC server running for '" << e.jailName << "' (mode=" << e.mode << ")")
@@ -192,15 +227,7 @@ static bool guiAttach(const Args &args) {
 // --- gui url ---
 
 static bool guiUrl(const Args &args) {
-  auto reg = Ctx::GuiRegistry::lock();
-  auto entries = reg->getEntries();
-  auto *entry = reg->findByTarget(args.guiTarget);
-  if (!entry) {
-    reg->unlock();
-    ERR("GUI session not found for target '" << args.guiTarget << "'")
-  }
-  auto e = *entry;
-  reg->unlock();
+  const auto e = findSession(args.guiTarget);   // 1.1.107
 
   if (e.vncPort == 0)
     ERR("no VNC server running for '" << e.jailName << "'")
@@ -263,12 +290,8 @@ static bool guiTile(const Args &) {
     unsigned y = row * tileH;
 
     try {
-      auto windowId = Util::execCommandGetOutput(
-        {CRATE_PATH_XDOTOOL, "search", "--pid", std::to_string(e.xServerPid)},
-        "find Xephyr window");
-      std::istringstream is(windowId);
-      std::string wid;
-      if (std::getline(is, wid) && !wid.empty()) {
+      const auto wid = xephyrWindow(e);   // 1.1.107
+      if (!wid.empty()) {
         Util::execCommand(
           {CRATE_PATH_XDOTOOL, "windowsize", wid,
            std::to_string(tileW), std::to_string(tileH)},
@@ -294,15 +317,7 @@ static bool guiTile(const Args &) {
 // --- gui screenshot ---
 
 static bool guiScreenshot(const Args &args) {
-  auto reg = Ctx::GuiRegistry::lock();
-  auto entries = reg->getEntries();
-  auto *entry = reg->findByTarget(args.guiTarget);
-  if (!entry) {
-    reg->unlock();
-    ERR("GUI session not found for target '" << args.guiTarget << "'")
-  }
-  auto e = *entry;
-  reg->unlock();
+  const auto e = findSession(args.guiTarget);   // 1.1.107
 
   auto dispStr = STR(":" << e.displayNum);
   // 1.1.78: the X servers crate starts want their cookie; this process
@@ -408,15 +423,7 @@ static bool guiScreenshot(const Args &args) {
 // --- gui resize ---
 
 static bool guiResize(const Args &args) {
-  auto reg = Ctx::GuiRegistry::lock();
-  auto entries = reg->getEntries();
-  auto *entry = reg->findByTarget(args.guiTarget);
-  if (!entry) {
-    reg->unlock();
-    ERR("GUI session not found for target '" << args.guiTarget << "'")
-  }
-  auto e = *entry;
-  reg->unlock();
+  const auto e = findSession(args.guiTarget);   // 1.1.107
 
   if (e.mode != "nested") {
     ERR("'gui resize' is only supported for nested (Xephyr) sessions")
@@ -431,19 +438,15 @@ static bool guiResize(const Args &args) {
   auto hStr = args.guiResolution.substr(xpos + 1);
 
   try {
-    auto windowId = Util::execCommandGetOutput(
-      {CRATE_PATH_XDOTOOL, "search", "--pid", std::to_string(e.xServerPid)},
-      "find Xephyr window");
-    std::istringstream is(windowId);
-    std::string wid;
-    if (std::getline(is, wid) && !wid.empty()) {
+    const auto wid = xephyrWindow(e);   // 1.1.107
+    if (!wid.empty()) {
       Util::execCommand(
         {CRATE_PATH_XDOTOOL, "windowsize", wid, wStr, hStr},
         "resize Xephyr window");
       std::cout << "Resized " << e.jailName << " (display :" << e.displayNum
                 << ") to " << args.guiResolution << std::endl;
     } else {
-      ERR("could not find X window for Xephyr PID " << e.xServerPid)
+      ERR("could not find the window of Xephyr :" << e.displayNum << " (pid " << e.xServerPid << ")")
     }
   } catch (const Exception &ex) {
     ERR("resize failed: " << ex.what())

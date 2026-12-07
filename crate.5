@@ -128,9 +128,30 @@ are mounted filesystems and stay out (since 1.1.48).
 Import a
 .Pa .crate
 archive with integrity validation.
-.It Cm gui Ar subcommand
+.It Cm gui Ar subcommand Op Ar target
 GUI session manager:
 .Cm list , focus , attach , url , tile , screenshot , resize .
+The target is the container name
+.Pq refused when two sessions of it run ,
+the jail's name
+.Pq Cm gui list ,
+a jid,
+.Li \&: Ns Ar N
+for display
+.Ar N ,
+or a number no jail has as its jid: a display number, then the pid of the
+.Cm crate run
+that owns the session (1.1.107; a jid used to be taken for a display or
+a pid).
+.Cm focus , tile
+and
+.Cm resize
+find a nested session's window by its name,
+.Dq Xephyr on \&: Ns Ar N Ns .0 ,
+since Xephyr does not tell its pid
+.Pq before 1.1.107 they failed on every nested session ;
+.Cm focus
+raises and focuses the window where no window manager can activate it.
 .It Cm stack Ar subcommand Ar stack.yml
 Multi-container stacks:
 .Cm up , down , status , exec .

@@ -609,10 +609,6 @@ The bhyve/VM track is in TODO2.
   writer in lib/ or daemon/; GET /logs looks for them too), so it always
   falls back to the jail's /var/log/messages (read through FsBeneath
   since 1.1.77 — a planted symlink or FIFO no longer gets followed).
-* (MED, bug hunt 1.1.71) `crate gui`: the registry stores web_pid4242
-  and the jail- prefix never matches (gui_registry.cpp:91-111), so the
-  example at args.cpp:277-283, `crate gui focus firefox`, fails; a jid
-  is taken for a display number or a pid.
 * (LOW, bug hunt 1.1.71) a jail leaks on an ERR between run.cpp:1165 and
   :1274 (acquire_fw_lease 409/503), and rmdirHier then removes the root
   of the live jail — reachable once §1's privops blockers are fixed.

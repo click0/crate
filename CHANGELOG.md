@@ -6,6 +6,36 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.107] — 2026-12-07
+
+**`crate gui focus` works (TODO §7), and `tile` / `resize` with it.
+They looked the Xephyr window up with `xdotool search --pid`, and
+Xephyr sets no `_NET_WM_PID`: every nested session failed with "find
+Xephyr window failed", whatever the target. And a jid — what the usage
+text offers as a target — was taken for a display number or the pid of
+the owning `crate run`, so it found nothing or another session.**
+
+#### Fixed
+
+- `gui focus`, `tile` and `resize` find a nested session's window by
+  its name, "Xephyr on :N.0" (`RunGuiPure::xephyrWindowNamePattern`,
+  anchored so :1 is not :14), when the pid finds nothing. `focus` raises
+  the window and gives it the input focus where no window manager
+  supports `_NET_ACTIVE_WINDOW` (xdotool's `windowactivate` refuses
+  then).
+- One target lookup for every `crate gui` subcommand
+  (`RunGuiPure::findGuiTarget`): the jail's name, the container name, a
+  jid, `:N` for display N, then — for a number no jail has as its jid —
+  the display number and the owning `crate run`'s pid. A container name
+  that two sessions share is refused with both jail names instead of
+  the first one the registry held (crated's `GET
+  /api/v1/containers/{name}/gui` answers 409 then); the "jail-<name>"
+  pass, dead since 1.1.70, is gone.
+- The GUI registry keeps the jail's directory (an optional 9th field;
+  the 8th is "-" when there is no X authority file), which is how a jid
+  finds the session of a root-path jail the kernel names by its jid.
+- crate.5 (`gui` targets and the window lookup), `crate gui --help`.
+
 ## [1.1.106] — 2026-12-06
 
 **A `--warm-base` run no longer leaves its ZFS clone behind, and the

@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include "gui_registry.h"   // 1.1.107: Ctx::GuiEntry
+
 #include <string>
 #include <vector>
 
@@ -313,5 +315,31 @@ struct SharedDisplayWarnings {
 SharedDisplayWarnings sharedDisplayWarnings(bool isAutoFlow, bool isWaylandFlow,
                                             bool displaySet, bool waylandSet,
                                             bool xdgRuntimeSet);
+
+// 1.1.107: which GUI session `crate gui <subcommand> <target>` means.
+//   1. the jail's name ("web_pid4242"), exactly;
+//   2. the container name ("web", RunPure::containerNameOf) — two
+//      running sessions of one container are ambiguous;
+//   3. ":N" — display N;
+//   4. a number N — the session of the running jail with jid N (the
+//      caller passes that jail's path in `jidJailPath`, "" when no jail
+//      has jid N), then display N, then the pid of the owning `crate run`.
+// The jid used to be taken for a display number or a pid, and a
+// "jail-<name>" pass matched the directory naming nothing has used since
+// 1.1.70. index is -1 when nothing or more than one session matches;
+// `matches` says how many did at the level that decided.
+struct GuiTargetMatch {
+  int index = -1;
+  unsigned matches = 0;
+};
+GuiTargetMatch findGuiTarget(const std::vector<Ctx::GuiEntry> &entries, const std::string &target,
+                             const std::string &jidJailPath);
+// The jid `target` names when it is a plain decimal number, else 0.
+int guiTargetJid(const std::string &target);
+
+// 1.1.107: an extended regex (xdotool search --name) for the window of the
+// Xephyr on display N: its WM_NAME is "Xephyr on :N.0" followed by a
+// space and a hint, or nothing — so :1 does not match :14's window.
+std::string xephyrWindowNamePattern(unsigned displayNum);
 
 }

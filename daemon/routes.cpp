@@ -259,10 +259,17 @@ static void handleContainerGui(const httplib::Request &req, httplib::Response &r
   auto name = req.path_params.at("name");
   try {
     auto reg = Ctx::GuiRegistry::lock();
-    auto *entry = reg->findByTarget(name);
+    unsigned matches = 0;
+    auto *entry = reg->findByTarget(name, &matches);
     if (!entry) {
       reg->unlock();
-      jsonError(res, 404, "no GUI session for container '" + name + "'");
+      // 1.1.107: two sessions of one container are ambiguous (the first
+      // one the registry held was answered)
+      if (matches > 1)
+        jsonError(res, 409, "'" + name + "' names " + std::to_string(matches)
+                  + " GUI sessions; give the jail's name or its jid");
+      else
+        jsonError(res, 404, "no GUI session for container '" + name + "'");
       return;
     }
     auto e = *entry;
