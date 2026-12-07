@@ -6,6 +6,56 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.113] — 2026-12-07
+
+**crate-snmpd serves what CRATE-MIB.txt describes — the scalars, a row
+per crate jail and start / stop notifications — and serves at all: its
+Register PDU carried a context field the default context does not have,
+net-snmp could not parse it ("agentx: Incomplete Object ID") and never
+answered, and the agent waited for that answer forever before its main
+loop. The MIB file and the agent disagreed on every number. The counts
+— here and in crated's /metrics — took every jail of the host and never
+a dying one, so "running" always equalled the total (TODO §9).**
+
+#### Fixed
+
+- The Register PDU (RFC 2741 §6.2.3) has no context in the default
+  context (`MibView::registerPayload`); a master that does not answer
+  an Open or Register within 5 s drops the connection, and the main
+  loop reconnects and registers again — the result was ignored.
+- `CRATE-MIB.txt` and the agent agree: enterprises 59999 (still a
+  placeholder PEN), crateSystem .1 (count, running, version,
+  hostname), crateContainerTable .2.1, crateNotifications .3.0. The
+  file said 60117, with the scalars in another order and the table
+  under .1.10; `CRATE-MIB::crateContainerRunning.0` named an OID nothing
+  served. It gains conformance groups; `crateContainerMemKB` is a
+  Gauge32; `crateContainerOOM` is gone (nothing detected it).
+- The counts are of crate jails (the kernel's list, dying ones
+  included): `crateContainerCount` and `crate_containers_total` all of
+  them, `crateContainerRunning` and `crate_containers_running` those
+  not dying. A foreign jail no longer counts; a dying one shows.
+- crated's per-container series carry a `container` label (the
+  container name) beside `name` (the kernel's jail name), for crate
+  jails only; rctl and jls by their `CRATE_PATH_*` paths.
+
+#### Added
+
+- crateContainerTable: a row per crate jail, indexed by its jid — the
+  container name, jid, state (running, dying), CPU % x 100 (it was the
+  raw percent), memory in KB, the bytes a vnet jail's interfaces
+  received and sent (read inside its network stack by a child attached
+  to the jail: getifaddrs(3), no program in the jail needed), the time
+  since its oldest process started, VNC / noVNC ports, GUI mode. Get,
+  GetNext and GetBulk walk it (`MibView::build`: one sorted view).
+- crateContainerStarted / crateContainerStopped as AgentX Notify PDUs
+  (sysUpTime.0, snmpTrapOID.0, the name and jid); the master forwards
+  them to its trap sinks. They were only logged. A jail that turns dying
+  is stopped; the first collection after the agent starts sends none
+  (a restart announced every running container).
+- crate-snmpd(8): net-snmp as the master (base bsnmpd has no AgentX
+  master; the `snmp_agentx.so` of the old example does not exist), the
+  tree, a trap sink example.
+
 ## [1.1.112] — 2026-12-07
 
 **`crate create` of a thin jail (`base/mode: host-ro`) works on FreeBSD

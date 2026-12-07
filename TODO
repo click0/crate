@@ -508,10 +508,10 @@ The bhyve/VM track is in TODO2.
   ImportPure::archiveHasTraversal (import_pure.cpp:21) rejects any
   entry containing `..` (e.g. foo..bar); import re-runs the full
   decrypt+decompress pipeline 3x.
-* (LOW) snmpd/collector.cpp:66 and stack.cpp (section 4) still match
-  jails by the "jail-<target>-" prefix / a substring, the bug
-  export.cpp (1.1.48) and console.cpp / info.cpp (1.1.77) no longer
-  have.
+* (LOW) stack.cpp (section 4) still matches jails by the
+  "jail-<target>-" prefix / a substring, the bug export.cpp (1.1.48) and
+  console.cpp / info.cpp (1.1.77) no longer have (crate-snmpd's
+  collector matches the GUI registry by the jail's path since 1.1.113).
 * (LOW) zfs_ops.cpp:362 ::write return ignored; mount.cpp:61 strdup
   NULL unchecked; create.cpp:50-59 guessCrateName derefs
   *runServices.rbegin() when both cmd and services are empty
@@ -675,40 +675,19 @@ The bhyve/VM track is in TODO2.
 
 === 9. crate-snmpd ===
 
-* (MED) CRATE-MIB table and traps are not implemented but documented
-  as the product: mib.cpp answers noSuchInstance for every non-scalar
-  OID; resolveGetNext walks only 4 scalars; sendTrap only logs.
-  snmpd/CRATE-MIB.txt:65-165 defines an 11-column table plus
-  NOTIFICATION-TYPEs; README.md:761-763 says the agent "exposes
-  container metrics". collector.h:20 says "CPU% x 100" but
-  collector.cpp:52 stores raw percent; netRx/netTx/uptimeTicks never
-  populated. Either implement the table + Notify PDUs or trim the MIB
-  and README to the four scalars.
-* (MED, bug hunt 1.1.71) CRATE-MIB.txt and the agent disagree: the MIB
-  is enterprises 60117 with version .1.1, hostname .1.2, count .1.3,
-  running .1.4 (CRATE-MIB.txt:24,33-59); the agent registers 59999 with
-  count .1.1, running .1.2, version .1.3, hostname .1.4 (mib.cpp:70-76).
-  CRATE-MIB::crateContainerRunning.0 from the man page resolves to an
-  OID the agent does not serve. Separate from the table / traps item
-  above.
-* (MED, bug hunt 1.1.71) the running count is always 0:
-  collector.cpp:26-35 compares jls' `dying` with "0", but jls prints
-  booleans as false/true; without -d jls does not list dying jails
-  anyway, and the count covers every host jail while the man page says
-  crate jails. daemon/metrics.cpp:35-41 has the same parse, so
-  crate_containers_running is always 0 too. Fix: false/true as in
-  jail_query.cpp:126, crate jails only.
-* (LOW, bug hunt 1.1.71) crate-snmpd.8 and mib.cpp:9 describe a bsnmpd
-  setup, but base bsnmpd has no snmp_agentx.so — only net-snmp works
-  (plausible for third-party ports); the man page's "collector thread"
-  is the main loop (main.cpp:111-116), which blocks AgentX while it
-  collects; main.cpp:5 promises the table and traps; registerMib's
-  result is ignored (main.cpp:70,98), with no retry.
-* (LOW, left open by 1.1.72) AgentX: 1.1.72 answers Get, GetNext
-  (include bit, range end) and GetBulk, and refuses TestSet with
-  notWritable; the container table and the traps are still the MED item
-  above. Nothing exercises the agent against a real net-snmp master in
-  CI.
+* (LOW, left open by 1.1.113) the enterprise number 59999 in
+  CRATE-MIB.txt and the agent (snmpd/mib_view_pure.cpp) is a
+  placeholder: crate has no IANA PEN. Getting one is the project's
+  application (https://pen.iana.org/pen/PenApplication.page); then both
+  change together. crateContainerOOM (in the MIB before 1.1.113) was
+  dropped: nothing detects an rctl memoryuse hit; a rule with
+  action=devctl and a devd(8) hook could.
+* (LOW) nothing exercises crate-snmpd against a real net-snmp master in
+  CI (1.1.113 was checked by hand in the FreeBSD VM: the Register PDU
+  had never parsed there). And the collection runs in the main loop
+  between AgentX PDUs: rctl per jail and a fork per vnet jail delay the
+  answers while it lasts (a thread with the view swapped under the
+  mutex would not).
 
 === 10. Carried over from the previous TODO ===
 
@@ -754,8 +733,7 @@ The bhyve/VM track is in TODO2.
   (clean.cpp:233,244,283; doctor.cpp:446,453,652; throttle_pure.cpp:166,
   187-205), pfctl (doctor.cpp:614), route (net_detect.cpp:26), chroot
   (create.cpp:86,216,640; run.cpp:976,2357), rctl (retune_pure.cpp:168-
-  178; daemon/metrics.cpp:86; snmpd/collector.cpp:43), jls
-  (daemon/metrics.cpp:78; snmpd/collector.cpp:27), tar (cli/main.cpp:205),
+  178), tar (cli/main.cpp:205),
   service (inter_dns.cpp:67), crate (hub/main.cpp:141); without one yet —
   kldstat, sha256, mount, ps, mkdir (create.cpp:515), openssl,
   ssh, curl, tail, unbound-control, ipsec, wg-quick, vncviewer. A
