@@ -6,6 +6,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.112] — 2026-12-07
+
+**`crate create` of a thin jail (`base/mode: host-ro`) works on FreeBSD
+14.5. It extracted only `./etc ./var ./root ./tmp` from base.txz, and
+14.5's `/root/.profile` and `/root/.cshrc` are hard links to `/.profile`
+and `/.cshrc`, outside those: tar refused the links ("Hard-link target
+'./.profile' does not exist") and every thin create — `examples/fetch-thin.yml`
+among them — stopped at "unpack the writable layer into the jail
+directory".**
+
+#### Fixed
+
+- The writable layer is extracted by leaving the host's userland out
+  (`--exclude` of `./bin ./boot ./lib ./lib32 ./libexec ./rescue ./sbin
+  ./usr ./sys`, `ThinJailPure::writableLayerTarArgv`) instead of naming
+  the directories to take: the targets of such links come along (the
+  root's dot files, COPYRIGHT, the empty mount points), and a directory
+  some release's archive lacks cannot fail tar — one named but missing
+  does, one excluded but missing does not.
+
 ## [1.1.111] — 2026-12-07
 
 **Console logs (TODO §7): `/var/log/crate/<container>/console.log` per

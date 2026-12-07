@@ -590,13 +590,6 @@ The bhyve/VM track is in TODO2.
   (or `rm -rf /var/db/crate/cow/<name>` for unionfs). A `crate cow list
   / reset <name>` command, and `crate clean` dropping images of names no
   .crate is run as any more, would save the reading of crate.5.
-* (MED, seen while verifying 1.1.110) `crate create` of a thin jail
-  (`base/mode: host-ro`) fails on FreeBSD 14.5's base.txz: /root/.profile
-  and /root/.cshrc are hard links to /.profile and /.cshrc, which the
-  writable-layer extraction leaves out — "Hard-link target './.profile'
-  does not exist", and the create stops ("unpack the writable layer into
-  the jail directory"). Same on 1.1.108. Extract the link targets too, or
-  extract the writable layer with hard links resolved.
 * (LOW, left open by 1.1.105) `crate throttle` shapes a vnet jail on the
   host half of its epair, found from the jail's own `ifconfig -l`
   ("epair<N>b" there, "epair<N>a" on the host, both checked on the

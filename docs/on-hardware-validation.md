@@ -1241,6 +1241,12 @@ logrotate -f -v -s /tmp/st /usr/local/etc/logrotate.d/crate   # the same (create
 #   same inode, the writer goes on at the new end, no NUL gap
 service crated onerestart; service crated onereload   # both append to /var/log/crate/console.log
 # 1.1.110 for comparison: no console.log at all ("no logs found"), and crated started by rc.d died on SIGHUP
+
+# 1.1.112: a thin crate on FreeBSD 14.5
+crate create -s examples/fetch-thin.yml -o ft.crate   # gets past "unpack the writable layer" (1.1.111:
+#   "./root/.profile: Hard-link target './.profile' does not exist"); with no network it stops at pkg
+crate create -s thin.yml -o thin.crate                # base/mode: host-ro, no packages
+crate run -f thin.crate                               # /.profile and /root/.profile one file (2 links); /usr/bin from the host
 ```
 
 Pass criteria: root runs work next to the privops socket; crated
