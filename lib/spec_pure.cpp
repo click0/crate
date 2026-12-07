@@ -7,6 +7,7 @@
 
 #include "spec_pure.h"
 #include "retune_pure.h"   // 1.1.102: limits keys and values
+#include "dns_filter_pure.h"   // 1.1.108
 #include "spec.h"
 #include "config.h"
 #include "wireguard_runtime_pure.h"
@@ -482,6 +483,16 @@ void Spec::validate() const {
   for (auto &ms : managedServices)
     if (ms.name.empty())
       ERR("managed service entry missing name")
+
+  // 1.1.108: dns_filter patterns end up between quotes in unbound.conf
+  if (dnsFilter) {
+    for (auto *list : {&dnsFilter->allow, &dnsFilter->block})
+      for (auto &p : *list)
+        if (auto e = DnsFilterPure::validatePattern(p); !e.empty())
+          ERR("dns_filter: " << e)
+    if (auto e = DnsFilterPure::validateRedirect(dnsFilter->redirectBlocked); !e.empty())
+      ERR("dns_filter/redirect_blocked: " << e)
+  }
 
   // socket proxy validation
   if (socketProxy) {

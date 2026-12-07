@@ -6,6 +6,42 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.108] — 2026-12-07
+
+**`dns_filter` works (TODO §7). It wrote an unbound.conf and pointed the
+jail's resolv.conf at 127.0.0.1, but nothing installed or started
+unbound: a container with `dns_filter` — `examples/chromium-privacy.yml`
+among them — had no DNS at all. And `dns_filter/allow` was parsed and
+never used.**
+
+#### Fixed
+
+- `crate create` installs the `unbound` package for a spec with
+  `dns_filter` and `options/net` (`Spec::preprocess`), unless
+  `pkg/install` or `pkg/add` already has it
+  (`DnsFilterPure::specInstallsUnbound` — an offline build adds the
+  package file itself).
+- `crate run` starts unbound in the jail before the services, and only
+  then points resolv.conf at 127.0.0.1. It is started directly, not
+  through its rc script, which first runs `unbound-anchor` as `su -m
+  unbound` — a DNSSEC trust anchor fetched over the DNS the jail does
+  not have yet, and su, PAM and ps in a trimmed jail; forwarding needs
+  none of it. A crate made before 1.1.108 has no unbound: `crate run`
+  says so and stops instead of leaving the jail without DNS.
+- unbound forwards to the resolver the network set-up gave the jail
+  (its resolv.conf at that point: the host's, the local_unbound
+  forwarder of 1.1.83, or DHCP's), never to a loopback address. It
+  forwarded to the host's first nameserver, which on a host with
+  local_unbound is 127.0.0.1 — unbound itself, inside the jail.
+- `dns_filter/allow` names are `transparent` zones, so they resolve
+  under a blocked domain; an allow of the very domain a block names
+  wins (unbound refuses a duplicate zone). `redirect_blocked` with an
+  IPv6 address answers AAAA.
+- Patterns are validated (`DnsFilterPure::validatePattern`: a domain or
+  `*.domain`, nothing that could leave the quotes of unbound.conf), and
+  so is `redirect_blocked`.
+- crate.5 (DNS filtering).
+
 ## [1.1.107] — 2026-12-07
 
 **`crate gui focus` works (TODO §7), and `tile` / `resize` with it.

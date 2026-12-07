@@ -880,14 +880,42 @@ A rootless run refuses
 its overlay is mounted directly and needs root.
 .El
 .Ss DNS filtering
+With
+.Sy options/net ,
+.Cm crate create
+installs the
+.Li unbound
+package
+.Pq unless Sy pkg/install No or Sy pkg/add No already has it ,
+and
+.Cm crate run
+starts unbound in the jail on 127.0.0.1, before the services, and then
+points the jail's
+.Pa /etc/resolv.conf
+at it.
+Unbound forwards to the resolver the network set-up gave the jail
+.Pq never a loopback one: that would be unbound itself, or the host's own resolver .
+Before 1.1.108 nothing installed or started unbound and the jail had no
+DNS at all; a crate made before needs
+.Cm crate create
+again.
+Patterns are domains or
+.Li *. Ns Ar domain ;
+a pattern covers the domain and every name under it.
 .Bl -tag -width "redirect_blocked"
 .It Sy dns_filter/allow
-Whitelist patterns.
+Names resolved normally even under a blocked domain
+.Pq an unbound Li transparent No zone ;
+an allow of the very domain a block names wins.
+Unused before 1.1.108.
 .It Sy dns_filter/block
-Blacklist patterns (wildcard).
+Names answered with NXDOMAIN, or with
+.Sy redirect_blocked .
 .It Sy dns_filter/redirect_blocked
-IP address or
-.Dq nxdomain .
+.Dq nxdomain
+.Pq the default
+or an IPv4 / IPv6 address, returned as an A / AAAA record for every
+blocked name.
 .El
 .Ss Firewall policy
 .Bl -tag -width "default"

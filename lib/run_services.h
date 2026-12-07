@@ -12,8 +12,11 @@
 
 namespace RunServices {
 
-// Set up DNS filtering via unbound (§4)
-void setupDnsFilter(const Spec &spec, const std::string &jailPath, bool logProgress);
+// Set up DNS filtering via unbound (§4). 1.1.108: starts unbound in the
+// jail (execInJail), forwarding to the jail's resolver.
+void setupDnsFilter(const Spec &spec, const std::string &jailPath,
+                    const std::function<void(const std::vector<std::string>&, const std::string&)> &execInJail,
+                    bool logProgress);
 
 // Set up socket proxy via socat (§15), returns cleanup callback
 RunAtEnd setupSocketProxy(const Spec &spec, const std::string &jailPath, bool logProgress);
