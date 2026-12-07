@@ -29,8 +29,9 @@ std::string datasetForJail(const std::string &name,
   auto ds = Util::Fs::getZfsDatasetMountedAt(j->path);
   if (ds.empty())
     ERR("jail '" << name << "' has no ZFS dataset of its own: " << j->path << " is a directory in "
-        << Util::Fs::getZfsDataset(j->path) << ", and " << what << " would take all of that (a "
-        "--warm-base run has its own clone; a plain `crate run` does not get a dataset yet)")
+        << Util::Fs::getZfsDataset(j->path) << ", and " << what << " would take all of that (1.1.109: "
+        "a `crate run` as root gets a dataset of its own when the jails directory is on ZFS and "
+        "crate.yml does not say zfs_enable: false; a --warm-base run has its own clone)")
   return ds;
 }
 

@@ -27,6 +27,7 @@
 #include "scripts_pure.h"     // 1.1.75: where a hook runs
 #include "warm_trust.h"       // 1.1.75: a warm template's trusted spec
 #include "warm_run.h"         // 1.1.106: the run clone's teardown
+#include "run_dataset_pure.h"  // 1.1.109: a plain run's own ZFS dataset
 #include "ctx.h"
 #include "jail_query.h"
 #include "zfs_ops.h"
@@ -57,6 +58,8 @@
 #include <rang.hpp>
 
 #include <unistd.h>
+#include <errno.h>    // 1.1.109
+#include <string.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <sys/param.h>
@@ -473,10 +476,66 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // exactly that: a tree being extracted, with no jail yet. The guard
   // is declared before the RunAtEnds so it outlives the rmdirHier.
   DirLock::Guard jailDirLock;
+  // 1.1.109: root's plain run gets a ZFS dataset of its own —
+  // <dataset of the jails directory>/jail-<name>-<hex>, the name a
+  // --warm-base run gives its clone, mounted on the jail directory — so
+  // that backup, replicate, snapshot, `template warm` and disk_quota have
+  // the jail's dataset to work on (since 1.1.72 they refused a jail
+  // without one; before, they took the host's root). zfs_enable: false in
+  // crate.yml, a rootless run or a jails directory off ZFS keep the plain
+  // directory; so does a failed `zfs create`, with a warning.
+  std::string runDataset;
   if (!warmBase) {
-    Util::Fs::mkdir(jailPath, S_IRUSR|S_IWUSR|S_IXUSR);
-    jailDirLock.acquire(jailPath);
+    const auto parentDs = Util::Fs::isOnZfs(jailBaseDir) ? Util::Fs::getZfsDataset(jailBaseDir) : std::string();
+    const auto why = RunDatasetPure::whyNoDataset(Config::get().zfsEnable, ::geteuid() == 0, parentDs);
+    if (why.empty()) {
+      const auto ds = WarmPure::warmRunCloneName(parentDs, nameComponent, runHex);
+      std::vector<std::string> options;
+      try { options = RunDatasetPure::parseZfsOptions(Config::get().zfsOptions); }
+      catch (const std::runtime_error &e) { ERR("crate.yml: " << e.what()) }   // before anything is made
+      try {
+        Util::execCommand(RunDatasetPure::buildCreateArgv(ds, jailPath, options), "zfs create");
+        runDataset = ds;
+        LOG("the jail's ZFS dataset " << ds << " (mounted at " << jailPath << ")")
+      } catch (const std::exception &e) {
+        WARN("could not create the jail's ZFS dataset " << ds << " (" << e.what()
+             << ") — the jail runs from a plain directory, which backup, replicate, snapshot, "
+                "`template warm` and disk_quota refuse")
+      }
+    } else {
+      LOG("no ZFS dataset for the jail: " << why)
+    }
+    if (runDataset.empty())
+      Util::Fs::mkdir(jailPath, S_IRUSR|S_IWUSR|S_IXUSR);
+    else if (::chmod(jailPath.c_str(), S_IRUSR|S_IWUSR|S_IXUSR) != 0)   // as the mkdir: the tar sets its own
+      WARN("chmod " << jailPath << ": " << strerror(errno))
   }
+
+  // The cold path uses Util::Fs::rmdirHier to clean up the extracted
+  // tree on teardown. The warm path uses `zfs destroy <clone>` instead
+  // (registered below as destroyWarmClone) — recursive rmdir on a
+  // mounted clone would either fail or wipe through the mount.
+  // 1.1.109: registered right after the directory is made (an ERR before
+  // the registration left it), and a run's own dataset is destroyed the
+  // way a warm clone is: the lock is dropped first — its descriptor on
+  // the dataset's root made the unmount EBUSY (1.1.70) — and a template
+  // warmed from the running jail is promoted, so that it outlives it.
+  RunAtEnd destroyJailDir;
+  if (!warmBase && runDataset.empty()) {
+    destroyJailDir.reset([&jailPath, &args]() {
+      LOG("removing the jail directory " << jailPath << " ...")
+      Util::Fs::rmdirHier(jailPath);
+      LOG("removing the jail directory " << jailPath << " done")
+    });
+  } else if (!warmBase) {
+    destroyJailDir.reset([runDataset, &jailPath, &jailDirLock, &args]() {
+      jailDirLock.release();
+      if (WarmRun::destroyClone(runDataset, "", args.logProgress))
+        ::rmdir(jailPath.c_str());   // the mount point, empty now
+    });
+  }
+  if (!warmBase)
+    jailDirLock.acquire(jailPath);
 
   // Warm-base prep: validate inputs, snapshot the warm template, clone
   // it under the jails parent dataset. 1.1.73: with mountpoint=jailPath
@@ -534,9 +593,10 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     // the clone failed once it had a snapshot (backup, replicate,
     // snapshot create, template warm of the running jail): it now goes
     // with -r, and a template cloned from it is promoted first.
-    destroyWarmClone.reset([warmCloneName, warmSnapName, &jailDirLock, &args]() {
+    destroyWarmClone.reset([warmCloneName, warmSnapName, &jailPath, &jailDirLock, &args]() {
       jailDirLock.release();
-      WarmRun::destroyClone(warmCloneName, warmSnapName, args.logProgress);
+      if (WarmRun::destroyClone(warmCloneName, warmSnapName, args.logProgress))
+        ::rmdir(jailPath.c_str());   // 1.1.109: the mount point, empty now (it stayed behind)
     });
   }
 
@@ -554,19 +614,6 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   auto J = [&jailPath](auto subdir) {
     return STR(jailPath << subdir);
   };
-
-  // The cold path uses Util::Fs::rmdirHier to clean up the extracted
-  // tree on teardown. The warm path uses `zfs destroy <clone>` instead
-  // (registered above as destroyWarmClone) — recursive rmdir on a
-  // mounted clone would either fail or wipe through the mount.
-  RunAtEnd destroyJailDir;
-  if (!warmBase) {
-    destroyJailDir.reset([&jailPath, &args]() {
-      LOG("removing the jail directory " << jailPath << " ...")
-      Util::Fs::rmdirHier(jailPath);
-      LOG("removing the jail directory " << jailPath << " done")
-    });
-  }
 
   // mounts
   std::list<std::unique_ptr<Mount>> mounts;

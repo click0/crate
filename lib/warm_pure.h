@@ -28,6 +28,7 @@
 
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace WarmPure {
@@ -132,6 +133,8 @@ std::string warmRunCloneName(const std::string &parentDataset,
 // the mount point. Now a dataset cloned from one of the clone's
 // snapshots (a `template warm` without --promote) is promoted first, so
 // it outlives the run, and the clone goes with `zfs destroy -r`.
+// 1.1.109: a plain run's own dataset goes the same way (it is no clone:
+// there is no @warmrun-* snapshot to drop after it).
 
 // `zfs list -H -o name,clones -t snapshot -s createtxg -d 1 <clone>`
 std::vector<std::string> buildRunCloneSnapshotsArgv(const std::string &clone);
@@ -141,28 +144,53 @@ std::vector<std::string> buildRunCloneSnapshotsArgv(const std::string &clone);
 // snapshot and every older one to it, so the clones of older snapshots
 // follow. "" when no snapshot of `clone` has a clone. `listing` is the
 // output of buildRunCloneSnapshotsArgv; lines of other datasets and names
-// that are not plain dataset names are skipped.
+// that are not plain dataset names are skipped, and so (1.1.109) are
+// clones under `clone` itself, which `zfs destroy -r` takes along.
 std::string runCloneHeir(const std::string &listing, const std::string &clone);
 
 // The snapshots of `clone` in `listing` ("<clone>@<name>"), oldest first.
 std::vector<std::string> runCloneSnapshots(const std::string &listing, const std::string &clone);
 
 // `zfs destroy -r <clone>` — the clone and the snapshots it still has.
-std::vector<std::string> buildDestroyRunCloneArgv(const std::string &clone);
+// 1.1.109: with `forceUnmount`, `zfs destroy -r -f` (see
+// heldOnlyByDyingJail).
+std::vector<std::string> buildDestroyRunCloneArgv(const std::string &clone, bool forceUnmount = false);
 
-// `zfs list -H -o name,origin -t filesystem -d 1 <parent>` — the run clones
-// a jails directory's dataset can hold, for `crate clean`; and its parser:
-// name -> origin ("-" when not a clone), other lines skipped.
-std::vector<std::string> buildChildOriginsArgv(const std::string &parent);
-std::map<std::string, std::string> parseNameOrigin(const std::string &listing);
+// 1.1.109: whether the jail rooted at `mountpoint` is gone but still
+// dying — removed, its TCP connections lingering in TIME_WAIT (2*MSL, a
+// minute by default) — and no live jail is rooted there. The dying jail
+// keeps its root vnode, so the unmount of `zfs destroy` was EBUSY and
+// every networked run left its dataset (a --warm-base clone since
+// 1.1.73) mounted. Then, and only then, the unmount is forced. `jails`
+// is {path, dying} of every jail, dying ones included.
+bool heldOnlyByDyingJail(const std::vector<std::pair<std::string, bool>> &jails,
+                         const std::string &mountpoint);
 
-// For `crate clean`: whether `dataset`, mounted on the jail directory
-// named `dirName`, is a run clone a killed `crate run --warm-base` left:
-// its name is "<parent>/<dirName>" with dirName "jail-<name>-<hex>"
-// (warmRunCloneName), and its origin is a "<template>@warmrun-…"
-// snapshot (warmRunSnapshotSuffix).
-bool isRunClone(const std::string &dataset, const std::string &dirName,
-                const std::string &origin);
+// 1.1.109: `zfs list -H -o name,origin,mountpoint -t filesystem -d 1
+// <parent>` — the run datasets a jails directory's dataset can hold, for
+// `crate clean`; and its parser: name -> {origin ("-" when not a clone),
+// mountpoint}, other lines skipped.
+struct ChildDataset {
+  std::string origin;
+  std::string mountpoint;
+};
+std::vector<std::string> buildChildDatasetsArgv(const std::string &parent);
+std::map<std::string, ChildDataset> parseChildDatasets(const std::string &listing);
+
+// For `crate clean`: whether `dataset` is the one a killed `crate run`
+// left on the jail directory `dirPath` (named `dirName`): its name is
+// "<parent>/<dirName>" with dirName "jail-<name>-<hex>"
+// (warmRunCloneName), and its mountpoint is `dirPath` — set by the run
+// (`zfs create` of a plain run since 1.1.109, `zfs clone` of a
+// --warm-base run since 1.1.73). 1.1.106 asked for a @warmrun-* origin
+// instead, which a plain run's dataset does not have.
+bool isRunDataset(const std::string &dataset, const std::string &dirName,
+                  const std::string &mountpoint, const std::string &dirPath);
+
+// `origin` when it is a --warm-base run's "<template>@warmrun-…" snapshot
+// (destroyed with the clone); "" otherwise — a plain run's dataset ("-"),
+// or one whose origin a `template warm --promote` moved.
+std::string runOriginSnapshot(const std::string &origin);
 
 // --- 1.1.75: the trusted spec of a warm template ---
 //

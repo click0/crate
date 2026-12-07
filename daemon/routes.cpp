@@ -822,10 +822,14 @@ static void handleContainerRestart(const httplib::Request &req, httplib::Respons
 // endpoints can operate on raw datasets (mirroring the CLI's
 // `crate snapshot` subcommand). Different semantics, different
 // function — kept separate by design.
+// 1.1.109: a running jail's OWN dataset — "" (404) when it has none.
+// getZfsDataset named the dataset its directory lies in, the host's root
+// on a default install: POST snapshotted the host and DELETE destroyed
+// the host's snapshots, as `crate backup` did until 1.1.72.
 static std::string datasetForJail(const std::string &name) {
   auto jail = JailQuery::getJailByName(name);
   if (jail)
-    return Util::Fs::getZfsDataset(jail->path);
+    return Util::Fs::getZfsDatasetMountedAt(jail->path);
   return name;
 }
 
@@ -840,7 +844,7 @@ static void handleListSnapshots(const httplib::Request &req, httplib::Response &
   }
   auto ds = datasetForJail(name);
   if (ds.empty()) {
-    jsonError(res, 404, "container or dataset not found");
+    jsonError(res, 404, "container or dataset not found (a jail without a ZFS dataset of its own has no snapshots)");
     return;
   }
   try {
@@ -879,7 +883,7 @@ static void handleCreateSnapshot(const httplib::Request &req, httplib::Response 
   }
   auto ds = datasetForJail(name);
   if (ds.empty()) {
-    jsonError(res, 404, "container or dataset not found");
+    jsonError(res, 404, "container or dataset not found (a jail without a ZFS dataset of its own has no snapshots)");
     return;
   }
 
@@ -928,7 +932,7 @@ static void handleDeleteSnapshot(const httplib::Request &req, httplib::Response 
   }
   auto ds = datasetForJail(name);
   if (ds.empty()) {
-    jsonError(res, 404, "container or dataset not found");
+    jsonError(res, 404, "container or dataset not found (a jail without a ZFS dataset of its own has no snapshots)");
     return;
   }
 

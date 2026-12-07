@@ -3,6 +3,7 @@
 // 1.1.106: the teardown of a `crate run --warm-base` clone, shared by the
 // run's own teardown and `crate clean` (a run that was killed before it).
 // See WarmPure's "the run clone's teardown" for why it promotes.
+// 1.1.109: also of a plain run's own dataset (no clone, originSnap "").
 
 #pragma once
 

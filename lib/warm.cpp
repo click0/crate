@@ -165,7 +165,7 @@ namespace WarmRun {
 bool destroyClone(const std::string &clone, const std::string &originSnap, bool logProgress) {
   auto log = [logProgress](const std::string &m) {
     if (logProgress)
-      std::cerr << rang::fg::gray << Util::tmSecMs() << ": warm-base: " << m << rang::style::reset << std::endl;
+      std::cerr << rang::fg::gray << Util::tmSecMs() << ": " << m << rang::style::reset << std::endl;
   };
   // A dataset cloned from a snapshot of the clone (`template warm` without
   // --promote) would go with -R and stops -r: promote it, so the
@@ -177,21 +177,21 @@ bool destroyClone(const std::string &clone, const std::string &originSnap, bool 
     std::string listing;
     try {
       listing = Util::execCommandGetOutput(WarmPure::buildRunCloneSnapshotsArgv(clone),
-                                           "list the snapshots of the run's clone");
+                                           "list the snapshots of the jail's dataset");
     } catch (const std::exception &e) {
-      WARN("warm-base: " << e.what())
+      WARN(e.what())
       break;
     }
     snapshots = WarmPure::runCloneSnapshots(listing, clone);
     auto heir = WarmPure::runCloneHeir(listing, clone);
     if (heir.empty()) break;
-    std::cerr << rang::fg::cyan << "warm-base: " << heir << " was cloned from this run's " << clone
+    std::cerr << rang::fg::cyan << heir << " was cloned from this run's " << clone
               << "; promoting it so that it outlives the run" << rang::style::reset << std::endl;
     try {
       Util::execCommand(WarmPure::buildPromoteArgv(heir), "zfs promote");
       promoted = heir;
     } catch (const std::exception &e) {
-      WARN("warm-base: " << e.what() << " — " << clone << " stays (" << heir << " depends on it)")
+      WARN(e.what() << " — " << clone << " stays (" << heir << " depends on it)")
       return false;
     }
   }
@@ -207,8 +207,27 @@ bool destroyClone(const std::string &clone, const std::string &originSnap, bool 
   try {
     Util::execCommand(WarmPure::buildDestroyRunCloneArgv(clone), "zfs destroy -r");
   } catch (const std::exception &e) {
-    WARN("warm-base: could not destroy the clone " << clone << ": " << e.what())
-    return false;
+    // 1.1.109: a removed jail that is still dying (TIME_WAIT) holds the
+    // root vnode of the dataset: force the unmount — only then.
+    std::string mountpoint;
+    try { mountpoint = ZfsOps::getMountpoint(clone); } catch (...) {}
+    std::vector<std::pair<std::string, bool>> jails;
+    for (const auto &j : JailQuery::getAllJails())
+      jails.emplace_back(j.path, j.dying);
+    bool inner = false;   // a file system mounted inside stays the operator's: never forced away
+    for (const auto &m : Util::Fs::mountsUnder(mountpoint))
+      if (m != mountpoint) inner = true;
+    if (inner || !WarmPure::heldOnlyByDyingJail(jails, mountpoint)) {
+      WARN("could not destroy the jail's dataset " << clone << ": " << e.what())
+      return false;
+    }
+    log(clone + " is busy: the removed jail is still dying (its TCP connections linger) — forcing the unmount");
+    try {
+      Util::execCommand(WarmPure::buildDestroyRunCloneArgv(clone, true), "zfs destroy -r -f");
+    } catch (const std::exception &e2) {
+      WARN("could not destroy the jail's dataset " << clone << ": " << e2.what())
+      return false;
+    }
   }
   if (originSnap.empty()) return true;
   if (!promoted.empty()) {
@@ -220,7 +239,7 @@ bool destroyClone(const std::string &clone, const std::string &originSnap, bool 
   log("destroying " + originSnap);
   try { ZfsOps::destroy(originSnap); }
   catch (const std::exception &e) {
-    WARN("warm-base: could not destroy the snapshot " << originSnap << ": " << e.what())
+    WARN("could not destroy the snapshot " << originSnap << ": " << e.what())
   }
   return true;
 }
@@ -266,8 +285,9 @@ bool templateWarmCommand(const Args &args) {
   if (sourceDataset.empty())
     ERR("jail '" << args.warmTarget << "' has no ZFS dataset of its own: " << jail->path
         << " is a directory in " << Util::Fs::getZfsDataset(jail->path)
-        << " — a warm template needs a jail that runs from a dataset of its own (a plain "
-        "`crate run` does not get one yet)")
+        << " — a warm template needs a jail that runs from a dataset of its own (1.1.109: a "
+        "`crate run` as root gets one when the jails directory is on ZFS and crate.yml does not say "
+        "zfs_enable: false)")
 
   // 1.1.75: the spec the template will run with, from outside the jail's
   // tree, before anything is snapshotted: --spec, else the .crate the

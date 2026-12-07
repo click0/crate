@@ -63,6 +63,35 @@ otherwise
 .Cm run
 refuses the file before creating anything
 .Pq e.g.\& rename Pa my app.crate No to Pa my-app.crate .
+.Pp
+Since 1.1.109 the jail gets a ZFS dataset of its own when
+.Cm run
+is root and the jails directory
+.Pq Pa /var/run/crate/0
+is on ZFS:
+.Ar dataset Ns Li /jail- Ns Ar name Ns Li - Ns Ar hex ,
+where
+.Ar dataset
+is the one that directory lies in, mounted on the jail directory, made
+with the
+.Sy zfs_options
+of
+.Pa crate.yml
+and destroyed when the run ends
+.Pq with its snapshots; a template warmed from it without Fl -promote No is promoted first, as for a Fl -warm-base No clone .
+.Cm backup ,
+.Cm replicate ,
+.Cm template warm ,
+.Sy limits/disk_quota
+and the snapshot endpoints of
+.Xr crated 8
+work on that dataset
+.Pq and Cm snapshot No can be given its name .
+.Sy zfs_enable : No false ,
+a rootless run, a jails directory that is not on ZFS or a failed
+.Ql zfs create
+.Pq a warning
+keep the plain directory of earlier releases, which those refuse.
 .It Cm validate Fl s Ar spec.yml
 Validate a specification file for syntax and logical consistency.
 .It Cm snapshot Ar subcommand
@@ -111,7 +140,12 @@ The ZFS clone of a
 .Cm run Fl -warm-base
 that was killed before its teardown is destroyed the way the run would
 have done it (1.1.106), once nothing is mounted inside it any more
-.Pq the killed run's devfs and shares are reported, not unmounted .
+.Pq the killed run's devfs and shares are reported, not unmounted ;
+so is the dataset of a plain
+.Cm run
+.Pq 1.1.109 .
+Either is recognised by its name and its mountpoint, the jail
+directory.
 Use
 .Fl n
 for dry-run.
@@ -203,7 +237,11 @@ ZFS send stream of the jail dataset
 A failed send leaves no snapshot behind.
 The jail must run from a dataset of its own (a
 .Fl -warm-base
-clone); since 1.1.72 a jail directory inside another dataset is
+clone, or since 1.1.109 the dataset a plain
+.Cm run
+gets, see
+.Cm run ) ;
+since 1.1.72 a jail directory inside another dataset is
 refused, where before that whole dataset \(em usually the host's root
 \(em was sent.
 .Cm backup ,
@@ -835,8 +873,12 @@ for the container dataset: an integer followed by
 or
 .Cm T
 .Pq e.g.\& 10G .
-Requires
-.Sy zfs_enable .
+It needs the jail's own dataset
+.Pq see Cm run and Sy zfs_enable ;
+without one it is ignored with a warning.
+Before 1.1.109 it was set on the dataset the jail directory lay in
+\(em the host's root on a default install \(em and stayed there after
+the run.
 .El
 .Ss IPC
 .Bl -tag -width "raw_sockets"
@@ -1663,8 +1705,6 @@ The container needs
 or
 .Sy security_advanced
 privileges as appropriate to manage them from inside.
-Requires
-.Sy zfs_enable .
 .El
 .Sh NETWORKING
 .Nm
@@ -2171,12 +2211,26 @@ Log directory.
 Default:
 .Pa /var/log/crate .
 .It Sy zfs_enable
-Enable ZFS integration.
-Default: false.
+Whether a plain
+.Cm run
+as root gives its jail a ZFS dataset of its own when the jails
+directory is on ZFS
+.Pq see Cm run .
+Default: true
+.Pq since 1.1.109; the setting had no effect before .
 .It Sy zfs_zpool
 ZFS pool name.
 .It Sy zfs_options
-ZFS dataset creation options.
+Properties of the dataset a
+.Cm run
+creates for its jail: only
+.Fl o Ar property Ns = Ns Ar value
+pairs;
+.Sy mountpoint
+and
+.Sy canmount
+are crate's own.
+Anything else stops the run before it creates anything.
 Default:
 .Dq -o compress=lz4 -o atime=off .
 .It Sy network_interface

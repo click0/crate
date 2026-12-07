@@ -77,21 +77,23 @@ bool cleanCrates(const Args &args) {
   for (const auto &jailDir : jailDirs) {
     // 1.1.106: the datasets directly under the one holding this directory,
     // with their origins — where a --warm-base run's clone lives (one quiet
-    // `zfs list` per directory, asked only when an orphan needs it)
+    // `zfs list` per directory, asked only when an orphan needs it).
+    // 1.1.109: and their mountpoints; a plain run's own dataset lives there
+    // too.
     std::string parentDs;
-    std::map<std::string, std::string> childOrigins;
-    bool childOriginsRead = false;
-    auto originOf = [&](const std::string &ds) -> std::string {
-      if (!childOriginsRead) {
-        childOriginsRead = true;
+    std::map<std::string, WarmPure::ChildDataset> children;
+    bool childrenRead = false;
+    auto childOf = [&](const std::string &ds) -> const WarmPure::ChildDataset * {
+      if (!childrenRead) {
+        childrenRead = true;
         if (!parentDs.empty())
           try {
-            childOrigins = WarmPure::parseNameOrigin(Util::execCommandGetOutput(
-              WarmPure::buildChildOriginsArgv(parentDs), "list the datasets of the jails directory"));
+            children = WarmPure::parseChildDatasets(Util::execCommandGetOutput(
+              WarmPure::buildChildDatasetsArgv(parentDs), "list the datasets of the jails directory"));
           } catch (...) {}
       }
-      auto it = childOrigins.find(ds);
-      return it == childOrigins.end() ? std::string() : it->second;
+      auto it = children.find(ds);
+      return it == children.end() ? nullptr : &it->second;
     };
     if (Util::Fs::isOnZfs(jailDir))
       parentDs = Util::Fs::getZfsDataset(jailDir);
@@ -125,29 +127,34 @@ bool cleanCrates(const Args &args) {
         // destroy it the way the run's own teardown does. A clone that is
         // no longer mounted there (unmounted by hand) is found by its name,
         // <dataset of the jails directory>/<directory name>.
+        // 1.1.109: a plain run's own dataset the same way. Either is
+        // recognised by its name and its mountpoint (this directory), no
+        // longer by a @warmrun-* origin — so a jail-* directory a rootless
+        // user makes in their own root does not name root's run dataset.
         std::string ds = Util::Fs::getZfsDatasetMountedAt(fullPath);
         if (ds.empty() && !parentDs.empty() && name.compare(0, 5, "jail-") == 0)
           ds = parentDs + "/" + name;
-        if (!ds.empty()) {
-          const std::string origin = originOf(ds);
-          if (WarmPure::isRunClone(ds, name, origin)) {
+        const WarmPure::ChildDataset *child = ds.empty() ? nullptr : childOf(ds);
+        if (child) {
+          const std::string origin = child->origin;
+          if (WarmPure::isRunDataset(ds, name, child->mountpoint, fullPath)) {
             // what the killed run mounted inside (devfs, shares) stays the
             // operator's to unmount, as for rmdirHier
             std::vector<std::string> inner;
             for (const auto &m : Util::Fs::mountsUnder(fullPath))
               if (m != fullPath) inner.push_back(m);
             if (!inner.empty()) {
-              std::cerr << rang::fg::yellow << "  warning: the warm-base clone " << ds << " on " << fullPath
+              std::cerr << rang::fg::yellow << "  warning: the run's dataset " << ds << " on " << fullPath
                         << " still has file systems mounted under it (" << inner[0] << (inner.size() > 1 ? ", …" : "")
                         << ") — not destroyed; unmount them and run again" << rang::style::reset << std::endl;
               continue;
             }
             if (dryRun) {
-              std::cout << "  [dry-run] would destroy the warm-base clone " << ds << " (on " << fullPath
+              std::cout << "  [dry-run] would destroy the run's dataset " << ds << " (on " << fullPath
                         << ")" << std::endl;
             } else {
-              std::cout << "  destroying the warm-base clone " << ds << " (on " << fullPath << ")" << std::endl;
-              if (WarmRun::destroyClone(ds, origin, true)) {
+              std::cout << "  destroying the run's dataset " << ds << " (on " << fullPath << ")" << std::endl;
+              if (WarmRun::destroyClone(ds, WarmPure::runOriginSnapshot(origin), true)) {
                 cleaned++;
                 ::rmdir(fullPath.c_str());   // the mount point, empty now (a non-empty one stays)
               }
