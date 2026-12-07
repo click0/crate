@@ -1247,6 +1247,15 @@ crate create -s examples/fetch-thin.yml -o ft.crate   # gets past "unpack the wr
 #   "./root/.profile: Hard-link target './.profile' does not exist"); with no network it stops at pkg
 crate create -s thin.yml -o thin.crate                # base/mode: host-ro, no packages
 crate run -f thin.crate                               # /.profile and /root/.profile one file (2 links); /usr/bin from the host
+
+# 1.1.113: crate-snmpd under net-snmp (pkg add perl5 net-snmp; snmpd -C -c conf: master agentx,
+# agentXSocket /var/agentx/master, trap2sink 127.0.0.1:1162; snmptrapd on 1162)
+crate-snmpd -f -i 5                                   # "registered CRATE-MIB root" (1.1.112: hung after the Open)
+snmpwalk -v2c -c public -On localhost .1.3.6.1.4.1.59999   # 4 scalars + 11 columns per crate jail
+snmptable -v2c -c public -m +CRATE-MIB localhost CRATE-MIB::crateContainerTable
+crate run -f echo.crate & …; crate stop <jid>         # snmptrapd: .59999.3.0.1 / .3.0.2 with name and jid
+# a NAT jail: columns 7/8 non-zero; stopped with TIME_WAIT: count N+1, running N, state 3, a stopped trap
+# a `jail -c name=foreign path=/ persist`: counted neither by crate-snmpd nor by crated's /metrics
 ```
 
 Pass criteria: root runs work next to the privops socket; crated

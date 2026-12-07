@@ -6,33 +6,17 @@
 // NOTE: PEN 59999 is a placeholder. A real PEN must be registered with IANA
 // at https://www.iana.org/assignments/enterprise-numbers/ before production use.
 //
-// Uses bsnmpd AgentX on FreeBSD, or net-snmp AgentX as fallback.
-//
 // Implements the AgentX wire protocol (RFC 2741) for communicating
-// with a master SNMP agent (bsnmpd or snmpd).
+// with a master SNMP agent (net-snmp's snmpd with `master agentx`;
+// FreeBSD's bsnmpd has no AgentX master).
 //
-// MIB tree structure:
-//   .1.3.6.1.4.1.59999           — CRATE-MIB root
-//   .1.3.6.1.4.1.59999.1         — crateSystem (scalars)
-//   .1.3.6.1.4.1.59999.1.1.0     — crateContainerTotal   (Integer32) total containers
-//   .1.3.6.1.4.1.59999.1.2.0     — crateContainerRunning (Integer32) running containers
-//   .1.3.6.1.4.1.59999.1.3.0     — crateVersion          (OctetString)
-//   .1.3.6.1.4.1.59999.1.4.0     — crateHostname         (OctetString)
-//   .1.3.6.1.4.1.59999.2         — crateContainers (table)
-//   .1.3.6.1.4.1.59999.2.1       — crateContainerTable   (SEQUENCE OF CrateContainerEntry)
-//   .1.3.6.1.4.1.59999.2.1.1.X   — crateContainerEntry
-//     .2.1.1.1.X — crateContainerIndex  (Integer32) row index
-//     .2.1.1.2.X — crateContainerName   (OctetString)
-//     .2.1.1.3.X — crateContainerJid    (Integer32)
-//     .2.1.1.4.X — crateContainerState  (Integer32) 0=stopped,1=running,2=starting,3=dying
-//     .2.1.1.5.X — crateContainerCpu    (Integer32) CPU% × 100
-//     .2.1.1.6.X — crateContainerMemKB  (Counter64) RSS in KB
-//     .2.1.1.7.X — crateContainerNetRx  (Counter64) bytes received
-//     .2.1.1.8.X — crateContainerNetTx  (Counter64) bytes transmitted
-//     .2.1.1.9.X — crateContainerUptime (TimeTicks) hundredths of a second
+// 1.1.113: the tree is MibView's (snmpd/mib_view_pure.h) — the scalars,
+// crateContainerTable and the notifications; CRATE-MIB.txt has the same
+// numbers.
 
 #include "mib.h"
 #include "mib_pure.h"
+#include "mib_view_pure.h"   // 1.1.113: what is served
 #include "collector.h"
 #include "version.h"
 
@@ -40,6 +24,7 @@
 
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <poll.h>     // 1.1.113: a bounded wait for the master
 #include <unistd.h>
 #include <string.h>
 #include <arpa/inet.h>
@@ -68,16 +53,7 @@ static constexpr uint16_t AGENTX_NO_ERROR = 0;
 
 // OID: .1.3.6.1.4.1.59999 (enterprises.59999 — placeholder PEN)
 // NOTE: Replace 59999 with the actual IANA-assigned PEN before production deployment.
-static const std::vector<uint32_t> CRATE_BASE_OID = {1, 3, 6, 1, 4, 1, 59999};
-
-// Scalar OIDs under crateSystem (.1.3.6.1.4.1.59999.1)
-static const std::vector<uint32_t> OID_CONTAINER_TOTAL   = {1, 3, 6, 1, 4, 1, 59999, 1, 1, 0};
-static const std::vector<uint32_t> OID_CONTAINER_RUNNING = {1, 3, 6, 1, 4, 1, 59999, 1, 2, 0};
-static const std::vector<uint32_t> OID_VERSION           = {1, 3, 6, 1, 4, 1, 59999, 1, 3, 0};
-static const std::vector<uint32_t> OID_HOSTNAME          = {1, 3, 6, 1, 4, 1, 59999, 1, 4, 0};
-
-// Container table OID: .1.3.6.1.4.1.59999.2.1
-static const std::vector<uint32_t> OID_CONTAINER_TABLE   = {1, 3, 6, 1, 4, 1, 59999, 2, 1};
+static const std::vector<uint32_t> &CRATE_BASE_OID = MibView::baseOid();
 
 // --- AgentX connection state ---
 
@@ -85,22 +61,17 @@ static int g_agentxFd = -1;
 static uint32_t g_sessionId = 0;
 static uint32_t g_transactionId = 0;
 
-// Cached MIB data (updated by collector, read by AgentX handler)
+// Cached MIB data (updated by collector, read by AgentX handler).
+// 1.1.113: the whole served view, sorted (MibView::build).
 static std::mutex g_mibMutex;
-static std::vector<ContainerMetrics> g_containers;
-static unsigned g_totalCount = 0;
-static unsigned g_runningCount = 0;
+static std::vector<MibView::Entry> g_view;
 // 1.1.52: from the generated lib/version.h (one VERSION file for crate,
 // crated, crate-snmpd, crate-hub and the port).
 static std::string g_version = CRATE_VERSION;
 static std::string g_hostname;
+static time_t g_startTime = ::time(nullptr);   // 1.1.113: sysUpTime of the notifications
 
 // --- AgentX PDU helpers ---
-
-// Encode a 4-byte network-order integer (forward to MibPure)
-static inline void encodeUint32(std::vector<uint8_t> &buf, uint32_t val) {
-  MibPure::encodeUint32(buf, val);
-}
 
 // Encode AgentX header (20 bytes) — thin wrapper over MibPure.
 static void encodeHeader(std::vector<uint8_t> &buf, uint8_t type,
@@ -170,6 +141,11 @@ static bool sendPdu(const std::vector<uint8_t> &pdu) {
 // the master assigned — it used to be ignored).
 static bool readResponse(MibPure::Header *hdrOut = nullptr) {
   if (g_agentxFd < 0)
+    return false;
+  // 1.1.113: a master that does not answer (a PDU it could not parse)
+  // held crate-snmpd here forever, before its main loop
+  struct pollfd pfd{g_agentxFd, POLLIN, 0};
+  if (::poll(&pfd, 1, 5000) <= 0)
     return false;
 
   uint8_t hdr[20];
@@ -279,19 +255,9 @@ static bool registerSubtree(const std::vector<uint32_t> &oid, const std::string 
   if (g_agentxFd < 0)
     return false;
 
-  std::vector<uint8_t> payload;
-
-  // Context (empty)
-  encodeUint32(payload, 0);
-
-  // Timeout, priority, range_subid
-  payload.push_back(5);   // timeout
-  payload.push_back(127); // priority (default)
-  payload.push_back(0);   // range_subid
-  payload.push_back(0);   // reserved
-
-  // Subtree OID
-  encodeOid(payload, oid);
+  // 1.1.113: RFC 2741 §6.2.3 — no context field in the default context
+  // (MibView::registerPayload)
+  std::vector<uint8_t> payload = MibView::registerPayload(oid, 5, 127);
 
   std::vector<uint8_t> pdu;
   encodeHeader(pdu, AGENTX_REGISTER_PDU, g_sessionId,
@@ -300,6 +266,7 @@ static bool registerSubtree(const std::vector<uint32_t> &oid, const std::string 
 
   if (!sendPdu(pdu) || !readResponse()) {
     std::cerr << "crate-snmpd: failed to register " << desc << std::endl;
+    dropConnection("registration failed");   // 1.1.113: reconnect and try again
     return false;
   }
 
@@ -333,10 +300,32 @@ void registerMib() {
 }
 
 void updateMibData(const Collector &collector) {
+  // 1.1.113: the table too — one sorted view
+  MibView::Scalars sc;
+  sc.count = (int32_t)collector.totalCount();
+  sc.running = (int32_t)collector.runningCount();
+  sc.version = g_version;
+  sc.hostname = g_hostname;
+  std::vector<MibView::Row> rows;
+  for (const auto &c : collector.containers()) {
+    MibView::Row r;
+    r.index = c.jid;
+    r.name = c.name;
+    r.jid = c.jid;
+    r.state = c.state;
+    r.cpuPct100 = c.cpuPct;
+    r.memKB = (uint32_t)std::min<uint64_t>(c.memKB, 0xffffffffu);
+    r.netRx = c.netRx;
+    r.netTx = c.netTx;
+    r.uptimeTicks = (uint32_t)std::min<uint64_t>(c.uptimeTicks, 0xffffffffu);
+    r.vncPort = c.vncPort;
+    r.wsPort = c.wsPort;
+    r.guiMode = c.guiMode;
+    rows.push_back(r);
+  }
+  auto view = MibView::build(sc, rows);
   std::lock_guard<std::mutex> lock(g_mibMutex);
-  g_containers = collector.containers();
-  g_totalCount = collector.totalCount();
-  g_runningCount = collector.runningCount();
+  g_view.swap(view);
 }
 
 void sendTrap(TrapType type, const std::string &containerName, int jid) {
@@ -351,13 +340,24 @@ void sendTrap(TrapType type, const std::string &containerName, int jid) {
   std::cerr << "crate-snmpd: trap " << typeName
             << " container=" << containerName << " jid=" << jid << std::endl;
 
-  if (g_agentxFd < 0)
+  if (g_agentxFd < 0 || type == TrapType::ContainerOOM)
     return;
 
-  // AgentX Notify PDU would go here
-  // For now, the trap is logged but not sent over SNMP
-  // Full implementation requires encoding VarBindList with:
-  //   sysUpTime.0, snmpTrapOID.0, and trap-specific varbinds
+  // 1.1.113: an AgentX Notify PDU (RFC 2741 §6.2.10) — sysUpTime.0,
+  // snmpTrapOID.0 and the notification's objects; the master turns it
+  // into a trap / inform to its trap sinks. Its Response is read (and
+  // dropped) by dispatchOnce. It was only logged.
+  auto n = type == TrapType::ContainerStarted ? MibView::Notification::Started
+                                              : MibView::Notification::Stopped;
+  const uint32_t up = (uint32_t)((::time(nullptr) - g_startTime) * 100);
+  std::vector<uint8_t> payload;
+  for (const auto &vb : MibView::notificationVarBinds(n, up, jid, containerName, jid))
+    MibView::encode(payload, vb);
+  std::vector<uint8_t> pdu;
+  encodeHeader(pdu, MibPure::PDU_NOTIFY, g_sessionId, ++g_transactionId, (uint32_t)payload.size());
+  pdu.insert(pdu.end(), payload.begin(), payload.end());
+  if (!sendPdu(pdu))
+    dropConnection("write error (Notify)");
 }
 
 // --- AgentX resolver: look up an OID in our MIB and append the
@@ -365,73 +365,39 @@ void sendTrap(TrapType type, const std::string &containerName, int jid) {
 
 namespace {
 
-// All supported scalar OIDs in lexicographic order so GetNext walks
-// produce the right next-OID. Values come from the cached g_*
-// state under g_mibMutex.
-struct ScalarOid {
-  std::vector<uint32_t> oid;
-  uint16_t type;     // VarBind type tag (Integer32 / OctetString)
-};
-
-// Scalars under .1.3.6.1.4.1.59999.1.*
-const std::vector<ScalarOid> &scalarTable() {
-  static const std::vector<ScalarOid> t = {
-    {{1, 3, 6, 1, 4, 1, 59999, 1, 1, 0}, MibPure::VB_INTEGER},
-    {{1, 3, 6, 1, 4, 1, 59999, 1, 2, 0}, MibPure::VB_INTEGER},
-    {{1, 3, 6, 1, 4, 1, 59999, 1, 3, 0}, MibPure::VB_OCTETSTRING},
-    {{1, 3, 6, 1, 4, 1, 59999, 1, 4, 0}, MibPure::VB_OCTETSTRING},
-  };
-  return t;
-}
-
-// Append the value of a known scalar OID to `out` as a VarBind.
-// Caller already holds g_mibMutex.
-void encodeScalarValue(std::vector<uint8_t> &out, const ScalarOid &s) {
-  if (s.oid.size() == 10 && s.oid[7] == 1 && s.oid[8] == 1) {
-    MibPure::encodeVarBindInteger(out, s.oid, (int32_t)g_totalCount);
-  } else if (s.oid.size() == 10 && s.oid[7] == 1 && s.oid[8] == 2) {
-    MibPure::encodeVarBindInteger(out, s.oid, (int32_t)g_runningCount);
-  } else if (s.oid.size() == 10 && s.oid[7] == 1 && s.oid[8] == 3) {
-    MibPure::encodeVarBindOctetString(out, s.oid, g_version);
-  } else if (s.oid.size() == 10 && s.oid[7] == 1 && s.oid[8] == 4) {
-    MibPure::encodeVarBindOctetString(out, s.oid, g_hostname);
-  } else {
-    MibPure::encodeVarBindNoSuchObject(out, s.oid);
-  }
-}
-
-// --- Get-resolver: exact-match lookup. ---
+// --- Get-resolver: exact-match lookup (1.1.113: the scalars and the
+// table cells of MibView). An OID under crate's subtree that names no
+// value is noSuchInstance, anything else noSuchObject.
 void resolveGet(const std::vector<uint32_t> &oid, std::vector<uint8_t> &out) {
   std::lock_guard<std::mutex> lock(g_mibMutex);
-  for (auto &s : scalarTable()) {
-    if (MibPure::oidEquals(oid, s.oid)) {
-      encodeScalarValue(out, s);
-      return;
-    }
+  int i = MibView::find(g_view, oid);
+  if (i >= 0) {
+    MibView::encode(out, g_view[(size_t)i]);
+    return;
   }
-  // Container table is not yet exposed through Get/GetNext (would need
-  // per-row resolution). Reply with noSuchInstance for table queries
-  // so the master agent reports the gap cleanly to the SNMP client.
-  MibPure::encodeVarBindNoSuchInstance(out, oid);
+  if (MibPure::oidIsChildOf(oid, CRATE_BASE_OID))
+    MibPure::encodeVarBindNoSuchInstance(out, oid);
+  else
+    MibPure::encodeVarBindNoSuchObject(out, oid);
 }
 
 // --- GetNext-resolver: lexicographic next OID. ---
 // 1.1.72: honours the SearchRange — the include bit (the start itself
-// qualifies) and the end bound. Returns the OID it answered with (the
-// start again for endOfMibView), so GetBulk can chain repetitions.
+// qualifies) and the end bound. Returns the OID it answered with (empty
+// for endOfMibView), so GetBulk can chain repetitions.
 std::vector<uint32_t> resolveGetNext(const MibPure::SearchRange &r, std::vector<uint8_t> &out) {
   std::lock_guard<std::mutex> lock(g_mibMutex);
-  const auto &table = scalarTable();
   std::vector<std::vector<uint32_t>> oids;
-  for (auto &s : table) oids.push_back(s.oid);
+  oids.reserve(g_view.size());
+  for (auto &e : g_view) oids.push_back(e.oid);
   int i = MibPure::pickNext(oids, r);
   if (i < 0) {
     // Walked off the end of our subtree (or of the requested range).
     MibPure::encodeVarBindEndOfMibView(out, r.start);
     return {};
   }
-  encodeScalarValue(out, table[(size_t)i]);
-  return table[(size_t)i].oid;
+  MibView::encode(out, g_view[(size_t)i]);
+  return g_view[(size_t)i].oid;
 }
 
 } // anon
@@ -499,7 +465,7 @@ bool dispatchOnce(int timeoutMs) {
       size_t n = std::min<size_t>(nonRep, ranges.size());
       for (size_t i = 0; i < n; i++) resolveGetNext(ranges[i], respPayload);
       std::vector<MibPure::SearchRange> rep(ranges.begin() + (long)n, ranges.end());
-      const unsigned reps = std::min<unsigned>(maxRep, 64);   // bounded: four scalars
+      const unsigned reps = std::min<unsigned>(maxRep, 256);   // 1.1.113: a table now (was 64 for four scalars)
       for (unsigned k = 0; k < reps && !rep.empty(); k++) {
         bool any = false;
         for (auto &r : rep) {

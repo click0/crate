@@ -1100,7 +1100,7 @@ service crated status
 
 ## crate-snmpd — SNMP Monitoring Agent
 
-`crate-snmpd` is an AgentX subagent that exposes crate counters via SNMP under `.1.3.6.1.4.1.59999`. Today it serves four scalars — container count, running count, crate version and hostname; the per-container table that `CRATE-MIB.txt` (installed to `/usr/local/share/snmp/mibs/`) also defines is not implemented yet (use `crated`'s `/metrics` for per-container figures). See `crate-snmpd(8)`.
+`crate-snmpd` is an AgentX subagent that exposes crate via SNMP under `.1.3.6.1.4.1.59999` (a placeholder enterprise number): the count of crate jails and of the running ones, the crate version and hostname, `crateContainerTable` — a row per crate jail with its name, jid, state, CPU, memory, network bytes (vnet jails), uptime and GUI ports — and the `crateContainerStarted` / `crateContainerStopped` notifications (since 1.1.113; before, it served the scalars only, and its registration never got through to net-snmp). `CRATE-MIB.txt` (installed to `/usr/local/share/snmp/mibs/`) describes exactly that tree. The master agent is net-snmp's `snmpd` with `master agentx` — FreeBSD's `bsnmpd` has no AgentX master. See `crate-snmpd(8)`.
 
 ```sh
 make all-snmpd && sudo make install-snmpd

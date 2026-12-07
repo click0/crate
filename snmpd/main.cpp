@@ -1,8 +1,10 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 //
 // crate-snmpd — SNMP AgentX subagent for crate container monitoring.
-// Connects to bsnmpd (FreeBSD native) or net-snmp snmpd.
-// Exposes CRATE-MIB: container table, GUI sessions, traps.
+// Connects to net-snmp's snmpd (`master agentx`; FreeBSD's bsnmpd has no
+// AgentX master). Exposes CRATE-MIB: the scalars, the container table and
+// the started / stopped notifications (1.1.113: the table and the
+// notifications are served).
 
 #include "collector.h"
 #include "mib.h"

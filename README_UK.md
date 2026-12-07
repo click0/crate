@@ -1062,7 +1062,7 @@ service crated status
 
 ## crate-snmpd — SNMP-агент моніторингу
 
-`crate-snmpd` — AgentX-підагент, що надає метрики контейнерів через SNMP. Збирає дані з `jls`/`rctl` та реєструє `CRATE-MIB` (встановлюється до `/usr/local/share/snmp/mibs/`).
+`crate-snmpd` — AgentX-підагент, що віддає crate через SNMP під `.1.3.6.1.4.1.59999` (тимчасовий номер підприємства): кількість jail crate і запущених із них, версію crate і ім'я хоста, `crateContainerTable` — рядок на кожен jail crate з ім'ям, jid, станом, CPU, пам'яттю, мережевими байтами (vnet-jail), часом роботи й GUI-портами — і сповіщення `crateContainerStarted` / `crateContainerStopped` (з 1.1.113; раніше лише скаляри, а реєстрація в net-snmp взагалі не проходила). `CRATE-MIB.txt` (встановлюється до `/usr/local/share/snmp/mibs/`) описує саме це дерево. Майстер-агент — `snmpd` з net-snmp з `master agentx`: у `bsnmpd` з FreeBSD немає AgentX-майстра. Див. `crate-snmpd(8)`.
 
 ```sh
 make all-snmpd && sudo make install-snmpd

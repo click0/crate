@@ -7,6 +7,8 @@
 #include "metrics_pure.h"
 
 #include "gui_registry.h"
+#include "jail_query.h"   // 1.1.113: the crate jails, dying ones included
+#include "run_pure.h"     // 1.1.113: containerNameOfJail
 #include "pathnames.h"
 #include "util.h"
 
@@ -24,24 +26,24 @@ std::string collectPrometheusMetrics() {
   std::ostringstream ss;
 
   // --- Container count ---
+  // 1.1.113: the crate jails, from the kernel's list with the dying ones
+  // (JailQuery::getAllJails). `jls` without -d listed no dying jail, so
+  // running always equalled total, and it listed every jail of the host.
   unsigned total = 0, running = 0;
 
   struct JailInfo {
     std::string jid;
-    std::string name;
+    std::string name;        // the kernel's
+    std::string container;   // 1.1.113
   };
   std::vector<JailInfo> jails;
 
   try {
-    auto jlsOutput = Util::execCommandGetOutput(
-      {CRATE_PATH_JLS, "-q", "jid", "name", "dying"}, "list jails");
-    std::istringstream is(jlsOutput);
-    std::string jid, name, dying;
-    while (is >> jid >> name >> dying) {
+    for (const auto &j : JailQuery::getAllJails(/*crateOnly=*/true)) {
       total++;
-      if (MetricsPure::jlsFlagIsFalse(dying)) {   // 1.1.96: "false" on 14.x
+      if (!j.dying) {
         running++;
-        jails.push_back({jid, name});
+        jails.push_back({std::to_string(j.jid), j.name, RunPure::containerNameOfJail(j.name, j.path)});
       }
     }
   } catch (...) {}
@@ -74,18 +76,15 @@ std::string collectPrometheusMetrics() {
   } catch (...) {}
 
   // --- Per-container RCTL metrics ---
-  // Query rctl -u for each running jail to get resource usage
+  // Query rctl -u for each running crate jail to get resource usage
+  // (1.1.113: crate jails only, with a `container` label beside `name`)
   try {
-    auto jlsOutput2 = Util::execCommandGetOutput(
-      {"/usr/sbin/jls", "-q", "jid", "name"}, "list jails for rctl");
-    std::istringstream jlsIs(jlsOutput2);
-    std::string rjid, rname;
-
     bool headerWritten = false;
-    while (jlsIs >> rjid >> rname) {
+    for (const auto &j : jails) {
+      const auto &rname = j.name;
       try {
         auto rctlOutput = Util::execCommandGetOutput(
-          {"/usr/bin/rctl", "-u", "jail:" + rjid}, "query RCTL usage");
+          {CRATE_PATH_RCTL, "-u", "jail:" + j.name}, "query RCTL usage");
 
         if (!headerWritten) {
           ss << "# HELP crate_container_memory_bytes Container memory usage in bytes\n"
@@ -104,7 +103,7 @@ std::string collectPrometheusMetrics() {
         }
 
         auto rctlMap = parseRctlUsage(rctlOutput);
-        auto labels = "name=\"" + rname + "\"";
+        auto labels = "name=\"" + rname + "\",container=\"" + j.container + "\"";
 
         auto emit = [&](const char *rctlKey, const char *metricName) {
           auto it = rctlMap.find(rctlKey);

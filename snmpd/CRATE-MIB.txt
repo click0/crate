@@ -1,62 +1,75 @@
 CRATE-MIB DEFINITIONS ::= BEGIN
 
 IMPORTS
-    MODULE-IDENTITY, OBJECT-TYPE, Integer32, Counter64,
-    TimeTicks, enterprises
+    MODULE-IDENTITY, OBJECT-TYPE, NOTIFICATION-TYPE,
+    Integer32, Gauge32, Counter64, TimeTicks, enterprises
         FROM SNMPv2-SMI
     DisplayString
         FROM SNMPv2-TC
-    MODULE-COMPLIANCE, OBJECT-GROUP
-        FROM SNMPv2-CONF
-    NOTIFICATION-TYPE
-        FROM SNMPv2-SMI;
+    MODULE-COMPLIANCE, OBJECT-GROUP, NOTIFICATION-GROUP
+        FROM SNMPv2-CONF;
 
--- Private Enterprise Number: 60117 (crate project)
--- Register at: https://pen.iana.org/pen/PenApplication.page
+-- Private Enterprise Number 59999 is a PLACEHOLDER: crate has no
+-- IANA-assigned PEN yet (https://pen.iana.org/pen/PenApplication.page).
+-- crate-snmpd serves exactly this tree; replace the number in both
+-- (snmpd/mib_view_pure.cpp) once one is assigned.
+--
+-- 1.1.113: this file said enterprises 60117, with the scalars in
+-- another order and the table under crateObjects 10, while the agent
+-- served enterprises 59999: CRATE-MIB::crateContainerRunning.0 named an
+-- OID nothing answered.
 
 crate MODULE-IDENTITY
-    LAST-UPDATED "202603010000Z"
+    LAST-UPDATED "202612070000Z"
     ORGANIZATION "crate project"
     CONTACT-INFO "https://github.com/click0/crate"
-    DESCRIPTION  "MIB for crate FreeBSD container manager"
+    DESCRIPTION  "MIB for crate, the FreeBSD jail container manager:
+                  counters of the host's crate jails, a row per crate
+                  jail, and notifications of their start and stop.
+                  Served by the AgentX subagent crate-snmpd(8)."
+    REVISION     "202612070000Z"
+    DESCRIPTION  "1.1.113: the numbers crate-snmpd serves; the table
+                  and the notifications are served."
     REVISION     "202603010000Z"
     DESCRIPTION  "Initial version"
-    ::= { enterprises 60117 }
+    ::= { enterprises 59999 }
 
-crateObjects     OBJECT IDENTIFIER ::= { crate 1 }
-crateTraps       OBJECT IDENTIFIER ::= { crate 2 }
+crateSystem         OBJECT IDENTIFIER ::= { crate 1 }
+crateContainers     OBJECT IDENTIFIER ::= { crate 2 }
+crateNotifications  OBJECT IDENTIFIER ::= { crate 3 }
+crateConformance    OBJECT IDENTIFIER ::= { crate 4 }
 
 -- ====================================================================
 -- Scalar objects
 -- ====================================================================
+
+crateContainerCount OBJECT-TYPE
+    SYNTAX      Integer32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Number of crate jails on this host, dying ones included"
+    ::= { crateSystem 1 }
+
+crateContainerRunning OBJECT-TYPE
+    SYNTAX      Integer32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Number of crate jails that are not dying"
+    ::= { crateSystem 2 }
 
 crateVersion OBJECT-TYPE
     SYNTAX      DisplayString (SIZE(0..32))
     MAX-ACCESS  read-only
     STATUS      current
     DESCRIPTION "crate software version"
-    ::= { crateObjects 1 }
+    ::= { crateSystem 3 }
 
 crateHostname OBJECT-TYPE
     SYNTAX      DisplayString (SIZE(0..255))
     MAX-ACCESS  read-only
     STATUS      current
     DESCRIPTION "Host name running crate"
-    ::= { crateObjects 2 }
-
-crateContainerCount OBJECT-TYPE
-    SYNTAX      Integer32
-    MAX-ACCESS  read-only
-    STATUS      current
-    DESCRIPTION "Total number of crate containers (running + stopped)"
-    ::= { crateObjects 3 }
-
-crateContainerRunning OBJECT-TYPE
-    SYNTAX      Integer32
-    MAX-ACCESS  read-only
-    STATUS      current
-    DESCRIPTION "Number of currently running containers"
-    ::= { crateObjects 4 }
+    ::= { crateSystem 4 }
 
 -- ====================================================================
 -- Container table
@@ -66,14 +79,14 @@ crateContainerTable OBJECT-TYPE
     SYNTAX      SEQUENCE OF CrateContainerEntry
     MAX-ACCESS  not-accessible
     STATUS      current
-    DESCRIPTION "Table of crate containers"
-    ::= { crateObjects 10 }
+    DESCRIPTION "A row per crate jail of this host"
+    ::= { crateContainers 1 }
 
 crateContainerEntry OBJECT-TYPE
     SYNTAX      CrateContainerEntry
     MAX-ACCESS  not-accessible
     STATUS      current
-    DESCRIPTION "A single crate container"
+    DESCRIPTION "A single crate jail"
     INDEX       { crateContainerIndex }
     ::= { crateContainerTable 1 }
 
@@ -83,7 +96,7 @@ CrateContainerEntry ::= SEQUENCE {
     crateContainerJID       Integer32,
     crateContainerState     INTEGER,
     crateContainerCpuPct    Integer32,
-    crateContainerMemKB     Counter64,
+    crateContainerMemKB     Gauge32,
     crateContainerNetRx     Counter64,
     crateContainerNetTx     Counter64,
     crateContainerUptime    TimeTicks,
@@ -96,63 +109,71 @@ crateContainerIndex OBJECT-TYPE
     SYNTAX      Integer32 (1..2147483647)
     MAX-ACCESS  not-accessible
     STATUS      current
-    DESCRIPTION "Unique index for this container entry"
+    DESCRIPTION "The jail's jid: stable while the jail lives"
     ::= { crateContainerEntry 1 }
 
 crateContainerName OBJECT-TYPE
-    SYNTAX      DisplayString (SIZE(0..64))
+    SYNTAX      DisplayString (SIZE(0..128))
     MAX-ACCESS  read-only
     STATUS      current
-    DESCRIPTION "Container/jail name"
+    DESCRIPTION "The container name (the .crate file's, or --name of a
+                 --warm-base run), not the kernel's jail name"
     ::= { crateContainerEntry 2 }
 
 crateContainerJID OBJECT-TYPE
     SYNTAX      Integer32
     MAX-ACCESS  read-only
     STATUS      current
-    DESCRIPTION "FreeBSD jail ID (0 = not running)"
+    DESCRIPTION "FreeBSD jail ID"
     ::= { crateContainerEntry 3 }
 
 crateContainerState OBJECT-TYPE
     SYNTAX      INTEGER { stopped(0), running(1), starting(2), dying(3) }
     MAX-ACCESS  read-only
     STATUS      current
-    DESCRIPTION "Container operational state"
+    DESCRIPTION "running(1), or dying(3): removed, its network
+                 connections still lingering"
     ::= { crateContainerEntry 4 }
 
 crateContainerCpuPct OBJECT-TYPE
     SYNTAX      Integer32
     MAX-ACCESS  read-only
     STATUS      current
-    DESCRIPTION "CPU usage percentage times 100 (e.g. 1250 = 12.50%)"
+    DESCRIPTION "CPU usage percentage times 100 (e.g. 1200 = 12%), from
+                 rctl(8) pcpu; 0 without kern.racct.enable"
     ::= { crateContainerEntry 5 }
 
 crateContainerMemKB OBJECT-TYPE
-    SYNTAX      Counter64
+    SYNTAX      Gauge32
+    UNITS       "kilobytes"
     MAX-ACCESS  read-only
     STATUS      current
-    DESCRIPTION "Resident memory in kilobytes"
+    DESCRIPTION "Resident memory, from rctl(8) memoryuse; 0 without
+                 kern.racct.enable"
     ::= { crateContainerEntry 6 }
 
 crateContainerNetRx OBJECT-TYPE
     SYNTAX      Counter64
+    UNITS       "bytes"
     MAX-ACCESS  read-only
     STATUS      current
-    DESCRIPTION "Network bytes received"
+    DESCRIPTION "Bytes received by the jail's own interfaces (a vnet
+                 jail; 0 for one without its own network stack)"
     ::= { crateContainerEntry 7 }
 
 crateContainerNetTx OBJECT-TYPE
     SYNTAX      Counter64
+    UNITS       "bytes"
     MAX-ACCESS  read-only
     STATUS      current
-    DESCRIPTION "Network bytes transmitted"
+    DESCRIPTION "Bytes sent by the jail's own interfaces (a vnet jail)"
     ::= { crateContainerEntry 8 }
 
 crateContainerUptime OBJECT-TYPE
     SYNTAX      TimeTicks
     MAX-ACCESS  read-only
     STATUS      current
-    DESCRIPTION "Container uptime in hundredths of a second"
+    DESCRIPTION "Time since the jail's oldest process started"
     ::= { crateContainerEntry 9 }
 
 crateContainerVncPort OBJECT-TYPE
@@ -177,25 +198,61 @@ crateContainerGuiMode OBJECT-TYPE
     ::= { crateContainerEntry 12 }
 
 -- ====================================================================
--- Notifications (traps)
+-- Notifications
 -- ====================================================================
+
+crateNotificationPrefix OBJECT IDENTIFIER ::= { crateNotifications 0 }
 
 crateContainerStarted NOTIFICATION-TYPE
     OBJECTS { crateContainerName, crateContainerJID }
     STATUS  current
-    DESCRIPTION "A container has started"
-    ::= { crateTraps 1 }
+    DESCRIPTION "A crate jail has started (seen running by the agent's
+                 last collection, not by the one before)"
+    ::= { crateNotificationPrefix 1 }
 
 crateContainerStopped NOTIFICATION-TYPE
     OBJECTS { crateContainerName, crateContainerJID }
     STATUS  current
-    DESCRIPTION "A container has stopped"
-    ::= { crateTraps 2 }
+    DESCRIPTION "A crate jail has stopped (gone, or dying)"
+    ::= { crateNotificationPrefix 2 }
 
-crateContainerOOM NOTIFICATION-TYPE
-    OBJECTS { crateContainerName, crateContainerMemKB }
+-- ====================================================================
+-- Conformance
+-- ====================================================================
+
+crateCompliances OBJECT IDENTIFIER ::= { crateConformance 1 }
+crateGroups      OBJECT IDENTIFIER ::= { crateConformance 2 }
+
+crateCompliance MODULE-COMPLIANCE
+    STATUS      current
+    DESCRIPTION "What crate-snmpd implements"
+    MODULE
+        MANDATORY-GROUPS { crateSystemGroup, crateContainerGroup,
+                           crateNotificationGroup }
+    ::= { crateCompliances 1 }
+
+crateSystemGroup OBJECT-GROUP
+    OBJECTS { crateContainerCount, crateContainerRunning,
+              crateVersion, crateHostname }
     STATUS  current
-    DESCRIPTION "A container hit its memory limit"
-    ::= { crateTraps 3 }
+    DESCRIPTION "The scalars"
+    ::= { crateGroups 1 }
+
+crateContainerGroup OBJECT-GROUP
+    OBJECTS { crateContainerName, crateContainerJID,
+              crateContainerState, crateContainerCpuPct,
+              crateContainerMemKB, crateContainerNetRx,
+              crateContainerNetTx, crateContainerUptime,
+              crateContainerVncPort, crateContainerWsPort,
+              crateContainerGuiMode }
+    STATUS  current
+    DESCRIPTION "The container table"
+    ::= { crateGroups 2 }
+
+crateNotificationGroup NOTIFICATION-GROUP
+    NOTIFICATIONS { crateContainerStarted, crateContainerStopped }
+    STATUS  current
+    DESCRIPTION "The notifications"
+    ::= { crateGroups 3 }
 
 END

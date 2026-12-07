@@ -15,7 +15,7 @@
 .Os
 .Sh NAME
 .Nm crate-snmpd
-.Nd AgentX subagent exposing crate container counters over SNMP
+.Nd AgentX subagent exposing crate containers over SNMP
 .Sh SYNOPSIS
 .Nm
 .Op Fl f
@@ -26,27 +26,24 @@
 is an AgentX
 .Pq RFC 2741
 subagent.
-It connects to the host's SNMP master agent
-.Po
-.Xr bsnmpd 1
-with
-.Pa snmp_agentx.so ,
-or net-snmp
+It connects to the host's SNMP master agent \(em net-snmp
 .Xr snmpd 8
 with
-.Ic master agentx
-.Pc
-over a Unix socket, registers the
+.Ic master agentx ;
+FreeBSD's
+.Xr bsnmpd 1
+has no AgentX master \(em over a Unix socket, registers the
 .Li crate
 enterprise subtree
 .Pq Li .1.3.6.1.4.1.59999
-and answers Get and GetNext requests for it from a cache that a
-collector thread refreshes every
+and answers Get, GetNext and GetBulk requests for it from a cache that
+the collector refreshes every
 .Ar seconds
-by running
-.Xr jls 8
-and
-.Xr rctl 8 .
+from the kernel's jail list,
+.Xr rctl 8 ,
+the jails' own network interfaces and the GUI registry.
+When a crate jail starts or stops between two collections it sends the
+master an AgentX Notify, which the master forwards to its trap sinks.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
@@ -59,7 +56,7 @@ Default
 .It Fl i Ar seconds
 Collector polling interval.
 Default 30; 0 is rejected
-.Pq it would run Xr jls 8 and Xr rctl 8 in a tight loop .
+.Pq it would run Xr rctl 8 in a tight loop .
 .El
 .Pp
 When the master agent closes the connection
@@ -67,35 +64,45 @@ When the master agent closes the connection
 the subagent drops its socket and reconnects with a backoff that
 grows from 1 to 30 seconds, re-registering the subtree on success
 .Pq since 1.1.50; earlier releases spun at 100 % CPU on the dead descriptor .
+A master that does not answer within 5 seconds is treated the same way
+.Pq since 1.1.113 .
 .Sh MIB
 The MIB module is installed as
-.Pa /usr/local/share/snmp/mibs/CRATE-MIB.txt .
-The scalars served today are:
-.Bl -column ".Li crateContainerRunning.0" ".Li .1.3.6.1.4.1.59999.1.2.0" -offset indent
+.Pa /usr/local/share/snmp/mibs/CRATE-MIB.txt
+and describes exactly the tree served.
+59999 is a placeholder enterprise number: crate has none assigned by
+IANA yet.
+.Bl -column ".Li crateContainerRunning.0" ".Li .1.3.6.1.4.1.59999.2.1.1.c.jid" -offset indent
 .It Sy Object Ta Sy OID Ta Sy Meaning
-.It Li crateContainerCount.0 Ta Li .1.3.6.1.4.1.59999.1.1.0 Ta number of crate jails seen by Xr jls 8
+.It Li crateContainerCount.0 Ta Li .1.3.6.1.4.1.59999.1.1.0 Ta crate jails, dying ones included
 .It Li crateContainerRunning.0 Ta Li .1.3.6.1.4.1.59999.1.2.0 Ta of which not dying
 .It Li crateVersion.0 Ta Li .1.3.6.1.4.1.59999.1.3.0 Ta the crate release
-.Pq same number as Xr crate 1 Fl -version
 .It Li crateHostname.0 Ta Li .1.3.6.1.4.1.59999.1.4.0 Ta host name
+.It Li crateContainerTable Ta Li .1.3.6.1.4.1.59999.2.1.1. Ns Ar c Ns Li \&. Ns Ar jid Ta a row per crate jail, indexed by its jid
+.It Li crateContainerStarted Ta Li .1.3.6.1.4.1.59999.3.0.1 Ta notification: name, jid
+.It Li crateContainerStopped Ta Li .1.3.6.1.4.1.59999.3.0.2 Ta notification: name, jid
 .El
 .Pp
-.Em Not yet served :
-the per-container table
-.Li crateContainerTable
-.Pq Li .1.3.6.1.4.1.59999.2.1
-and the
-.Li NOTIFICATION-TYPE
-traps that
-.Pa CRATE-MIB.txt
-also defines.
-A Get on a table column answers
-.Li noSuchInstance
-and no trap is ever sent; use
-.Xr crated 8 Ns 's
-.Pa /metrics
-Prometheus endpoint for per-container figures until the table is
-implemented.
+The table's columns
+.Ar c :
+2 the container name, 3 the jid, 4 the state
+.Pq running 1, dying 3 ,
+5 CPU % \(mu 100 and 6 resident memory in KB
+.Pq from Xr rctl 8 , 0 without Va kern.racct.enable ,
+7 and 8 the bytes received and sent by a vnet jail's interfaces
+.Pq read inside its network stack; 0 for a jail without one ,
+9 the time since the jail's oldest process started, 10 and 11 the
+VNC and noVNC ports, 12 the GUI mode.
+.Pp
+Since 1.1.113.
+Before, the agent served the four scalars only, in another order than
+.Pa CRATE-MIB.txt ,
+which said enterprises 60117; its Register PDU carried a context field
+the default context has not, net-snmp could not parse it and never
+answered, and the agent waited for that answer forever \(em nothing was
+served.
+The counts included every jail of the host and never a dying one.
+The first collection after a start sends no notifications.
 .Sh FILES
 .Bl -tag -width "/usr/local/share/snmp/mibs/CRATE-MIB.txt"
 .It Pa /var/agentx/master
@@ -105,24 +112,28 @@ MIB module
 .Pq installed by Ic make install-snmpd .
 .El
 .Sh EXAMPLES
-Enable the AgentX master in
-.Xr bsnmpd 1
-and start the subagent:
+net-snmp as the AgentX master, with a trap sink
+.Pq Pa net-mgmt/net-snmp :
 .Bd -literal -offset indent
-# /etc/snmpd.config
-begemotSnmpdModulePath."agentx" = "/usr/lib/snmp_agentx.so"
+# /usr/local/etc/snmp/snmpd.conf
+agentaddress udp:161
+rocommunity  public 127.0.0.1
+master       agentx
+agentXSocket /var/agentx/master
+trap2sink    nms.example.org public
 
 # /etc/rc.conf
-bsnmpd_enable="YES"
+snmpd_enable="YES"
 
-service bsnmpd restart
+service snmpd start
 crate-snmpd -i 15
 .Ed
 .Pp
-Query the counters from another host:
+Query it:
 .Bd -literal -offset indent
 snmpwalk -v2c -c public crate-host .1.3.6.1.4.1.59999
-snmpget  -v2c -c public crate-host CRATE-MIB::crateContainerRunning.0
+snmpget  -v2c -c public -m +CRATE-MIB crate-host CRATE-MIB::crateContainerRunning.0
+snmptable -v2c -c public -m +CRATE-MIB crate-host CRATE-MIB::crateContainerTable
 .Ed
 .Sh SEE ALSO
 .Xr bsnmpd 1 ,

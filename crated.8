@@ -134,6 +134,22 @@ Host-level info: kernel release, hostname, ncpu, physmem.
 Viewer token (1.1.36).
 .It GET Pa /metrics
 Prometheus exposition, rate-limited.
+Since 1.1.113
+.Li crate_containers_total
+counts the crate jails, dying ones included, and
+.Li crate_containers_running
+those that are not dying
+.Po
+both counted every jail of the host, and the dying ones were never
+listed, so the two were always equal
+.Pc ;
+the per-container series carry a
+.Li container
+label
+.Pq the container name
+beside
+.Li name
+.Pq the kernel's jail name .
 Open by default; with
 .Ar metrics.require_token
 a viewer token that is not pool-scoped (the data is host-wide) or a
