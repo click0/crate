@@ -101,8 +101,12 @@ listen:
 #     bind: 127.0.0.1
 #     tls: false
 
+## 1.1.111: the default is /var/log/crate/console.log (it was
+## /var/log/crated.log). crated reopens it on SIGHUP and when it is
+## rotated away — newsyslog(8) (/usr/local/etc/newsyslog.conf.d/crate.conf)
+## or logrotate (/usr/local/share/crate/logrotate.crate).
 log:
-    file: /var/log/crated.log
+    file: /var/log/crate/console.log
     level: info
 
 ## Control sockets (0.7.10) — bearer-token-less GUI/tray API.

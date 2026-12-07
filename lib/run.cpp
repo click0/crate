@@ -29,6 +29,8 @@
 #include "warm_run.h"         // 1.1.106: the run clone's teardown
 #include "run_dataset_pure.h"  // 1.1.109: a plain run's own ZFS dataset
 #include "cow.h"               // 1.1.110: cow: and base_container:
+#include "console_log.h"       // 1.1.111: the console log
+#include "console_log_pure.h"
 #include "cow_pure.h"
 #include "ctx.h"
 #include "jail_query.h"
@@ -2867,6 +2869,31 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   RunAtEnd killCompositorAtEnd =
     RunGui::setupCompositor(spec, jailPath, jailXname, jidStr, mounts, setJailEnv, args.logProgress);
 
+  // 1.1.111: the console log — <logs>/<container>/console.log (a rootless
+  // run: /var/run/crate/<uid>/logs/<container>/console.log). The
+  // command's output goes there on its way to the terminal (ConsoleLog::
+  // Capture); a detached run's went to /dev/null and nowhere else.
+  std::unique_ptr<ConsoleLog::Writer> consoleLog;
+  if (ConsoleLogPure::validateContainer(nameComponent).empty()) {
+    const auto logPath = ::geteuid() == 0
+      ? ConsoleLogPure::containerLogPath(Config::get().logs, nameComponent)
+      : ConsoleLogPure::rootlessLogPath((uint32_t)::getuid(), nameComponent);
+    consoleLog = std::make_unique<ConsoleLog::Writer>(logPath);
+    consoleLog->write(ConsoleLogPure::startMarker(::time(nullptr), nameComponent,
+                                                  warmBase ? "--warm-base " + args.runWarmBase : args.runCrateFile,
+                                                  jid, (long)::getpid()));
+    LOG("console log: " << logPath)
+  }
+  auto runInJailLogged = [&](const std::vector<std::string> &argv, const std::string &what) {
+    if (!consoleLog)
+      return JailExec::execInJail(jid, argv, runUser.name, what);
+    ConsoleLog::Capture capture(consoleLog.get());
+    int st = JailExec::execInJailStdio(jid, argv, runUser.name, what,
+                                       capture.in(), capture.out(), capture.err(), capture.pty());
+    capture.finish();
+    return st;
+  };
+
   // run the process
   runScript("run:before-execute");
   int returnCode = 0;
@@ -2881,7 +2908,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
                         << " " << Util::shellQuote(spec.runCmdExecutable) << spec.runCmdArgs << argsToString(argc, argv));
     status.emit(StatusPure::kExecStarted, {StatusPure::str("user", runUser.name),
                                            StatusPure::str("command", spec.runCmdExecutable)});
-    int st = JailExec::execInJail(jid, {"/bin/sh", "-c", innerCmd}, runUser.name, "run command in jail");
+    int st = runInJailLogged({"/bin/sh", "-c", innerCmd}, "run command in jail");
     returnCode = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
     timedOut = WIFEXITED(st) && RunPure::runTimedOut(spec.runTimeoutSec, returnCode);
     // 0.8.28: surface OOM / RCTL / signal context to the operator
@@ -2947,7 +2974,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       cmd.push_back(cmdFile);
       status.emit(StatusPure::kExecStarted, {StatusPure::str("user", runUser.name),
                                              StatusPure::str("command", cmdFile)});
-      int st = JailExec::execInJail(jid, cmd, runUser.name, "run service command in jail");
+      int st = runInJailLogged(cmd, "run service command in jail");
       returnCode = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
       timedOut = WIFEXITED(st) && RunPure::runTimedOut(spec.runTimeoutSec, returnCode);
       // 0.8.28: same OOM / RCTL diagnosis hook as the
@@ -2977,6 +3004,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     returnCode = 128 + g_signalReceived;
     exitReason = STR("interrupted by signal " << g_signalReceived);
   }
+  if (consoleLog)   // 1.1.111
+    consoleLog->write(ConsoleLogPure::endMarker(::time(nullptr), nameComponent, returnCode, exitReason));
   status.emit(StatusPure::kExited, {StatusPure::num("code", returnCode),
                                     StatusPure::str("reason", exitReason),
                                     StatusPure::boolean("timed_out", timedOut)});

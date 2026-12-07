@@ -38,6 +38,7 @@ LIB_SRCS = lib/spec.cpp lib/spec_pure.cpp lib/json_pure.cpp lib/netaddr_pure.cpp
            lib/audit_per_user_pure.cpp \
            lib/throttle_pure.cpp lib/throttle.cpp \
            lib/dns_filter_pure.cpp lib/run_dataset_pure.cpp lib/cow_pure.cpp lib/cow.cpp \
+           lib/console_log_pure.cpp lib/console_log.cpp \
            lib/doctor_pure.cpp lib/doctor.cpp \
            lib/vmwrap_pure.cpp lib/vmwrap.cpp \
            lib/ip_alloc_pure.cpp lib/network_lease.cpp \
@@ -101,7 +102,7 @@ HUB_OBJS = $(HUB_SRCS:.cpp=.o)
 PREFIX   ?= /usr/local
 CXXFLAGS += `pkg-config --cflags yaml-cpp`
 LDFLAGS  += `pkg-config --libs yaml-cpp`
-LIBS     += -ljail -lnetgraph -lmd -lpthread -lnv
+LIBS     += -ljail -lnetgraph -lmd -lpthread -lnv -lutil   # 1.1.111: -lutil for openpty (the console log)
 
 # Optional native API support (fallback to shell commands if not defined)
 ifdef HAVE_LIBZFS
@@ -207,6 +208,14 @@ install: crate
 	# rationale.
 	install -s -m 0755 crate $(DESTDIR)$(PREFIX)/bin
 	gzip -9 < crate.5 > $(DESTDIR)$(PREFIX)/man/man5/crate.5.gz
+	# 1.1.111: console log rotation — newsyslog(8) by default (the port's
+	# @sample makes the live .conf), logrotate as a file to copy
+	@mkdir -p $(DESTDIR)$(PREFIX)/etc/newsyslog.conf.d $(DESTDIR)$(PREFIX)/share/crate
+	install -m 0644 etc/newsyslog.conf.d/crate.conf.sample $(DESTDIR)$(PREFIX)/etc/newsyslog.conf.d/crate.conf.sample
+	@if [ -z "$(DESTDIR)" ] && [ ! -f $(PREFIX)/etc/newsyslog.conf.d/crate.conf ]; then \
+		install -m 0644 etc/newsyslog.conf.d/crate.conf.sample $(PREFIX)/etc/newsyslog.conf.d/crate.conf; \
+	fi
+	install -m 0644 etc/logrotate.d/crate $(DESTDIR)$(PREFIX)/share/crate/logrotate.crate
 
 install-daemon: crated
 	@mkdir -p $(DESTDIR)$(PREFIX)/sbin
@@ -292,7 +301,7 @@ UNIT_TESTS = util_test spec_test spec_netopt_test lifecycle_test \
              wireguard_runtime_pure_test migrate_pure_test \
              datacenter_pure_test backup_pure_test replicate_pure_test \
              ha_pure_test pool_pure_test warm_pure_test \
-             retune_pure_test throttle_pure_test dns_filter_pure_test run_dataset_pure_test cow_pure_test \
+             retune_pure_test throttle_pure_test dns_filter_pure_test run_dataset_pure_test cow_pure_test console_log_pure_test \
              privops_pure_test privops_wire_pure_test \
              privops_nv_pure_test privops_client_pure_test \
              privops_authz_pure_test \
@@ -388,7 +397,7 @@ TEST_LINK_SRCS = lib/util_pure.cpp lib/err.cpp lib/json_pure.cpp lib/netaddr_pur
                  lib/per_user_rctl_pure.cpp lib/per_user_env_pure.cpp \
                  lib/audit_per_user_pure.cpp \
                  lib/throttle_pure.cpp lib/doctor_pure.cpp lib/dns_filter_pure.cpp lib/run_dataset_pure.cpp lib/cow_pure.cpp \
-                 lib/vmwrap_pure.cpp \
+                 lib/console_log_pure.cpp lib/vmwrap_pure.cpp \
                  lib/ip_alloc_pure.cpp lib/ip6_alloc_pure.cpp \
                  lib/spec_registry_pure.cpp \
                  lib/zfs_dataset_pure.cpp \

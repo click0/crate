@@ -194,10 +194,39 @@ See
 .It Cm stats Op Fl j Ar target
 Resource usage of one container
 .Pq CPU%, memory, PIDs, I/O, network .
-.It Cm logs Ar target Op Fl f
+.It Cm logs Ar target Op Fl f Op Fl n Ar lines
 Show
-.Pq Fl f : follow
-the container console log.
+.Pq Fl f : follow , Fl n : the last lines
+the container console log:
+.Pa <logs>/<container>/console.log
+.Pq Sy logs No in Pa crate.yml , default Pa /var/log/crate ,
+for a rootless run
+.Pa /var/run/crate/<uid>/logs/<container>/console.log .
+Since 1.1.111
+.Cm run
+writes it: the command's standard output and error, on their way to the
+terminal, between a start line
+.Pq the time, the Pa .crate , jid
+and an exit line
+.Pq the code and why .
+A run on a terminal gives the command a pseudo-terminal of its own, so
+it still behaves as on one
+.Pq line editing, colours, the window size ;
+a detached run
+.Po
+.Xr crated 8 ,
+.Cm stack ,
+an output redirected
+.Pc
+logs what went nowhere before.
+A run appends: a restarted container's log goes on.
+The target may be a running jail's jid or kernel name;
+.Fl f
+follows the log across a rotation.
+With no console log,
+.Cm logs
+shows the jail's
+.Pa /var/log/messages .
 .It Cm stop Ar target
 Stop a running container
 .Pq SIGTERM, then the jail is removed .
@@ -2540,6 +2569,30 @@ chroots, mode 0700
 Cache directory.
 .It Pa /var/log/crate/
 Log directory.
+.It Pa /var/log/crate/<container>/console.log
+A container's console log
+.Pq see Cm logs .
+.It Pa /var/log/crate/console.log
+.Xr crated 8 Ns 's
+log.
+.It Pa /usr/local/etc/newsyslog.conf.d/crate.conf
+Rotation of both by
+.Xr newsyslog 8
+.Pq weekly in effect: 7 archives of 1 MB, bzip2 .
+Neither writer needs to be told: each sees the file renamed away
+before its next write and opens a new one at the path
+.Po
+.Xr crated 8
+also on the SIGHUP this entry sends it
+.Pc .
+.It Pa /usr/local/share/crate/logrotate.crate
+The same for logrotate: copy it to
+.Pa /usr/local/etc/logrotate.d/crate
+and remove the newsyslog entry.
+.Cm create
+and
+.Cm copytruncate
+both work.
 .El
 .Sh EXAMPLES
 Create and run a container:

@@ -73,7 +73,7 @@ struct Config {
   char poolSeparator = '-';
 
   // Logging
-  std::string logFile = "/var/log/crated.log";
+  std::string logFile = "/var/log/crate/console.log";   // 1.1.111: was /var/log/crated.log
   std::string logLevel = "info";
 
   // 1.1.91: GET /metrics. It used to run 2 x jls + one rctl per jail on

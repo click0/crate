@@ -1,0 +1,32 @@
+# crate(5) console logs — for logrotate (sysutils/logrotate). Copy to
+# /usr/local/etc/logrotate.d/crate and remove the newsyslog entry
+# (/usr/local/etc/newsyslog.conf.d/crate.conf): one tool per log.
+#
+# Neither writer needs a signal: crated and `crate run` see the file
+# renamed away (create) or truncated (copytruncate) and go on at the
+# path; the SIGHUP below only makes crated do it at once.
+
+/var/log/crate/console.log {
+    weekly
+    rotate 7
+    maxsize 1M
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 root wheel
+    postrotate
+        [ -s /var/run/crate/crated.pid ] && kill -HUP "$(cat /var/run/crate/crated.pid)" 2>/dev/null || true
+    endscript
+}
+
+/var/log/crate/*/console.log {
+    weekly
+    rotate 7
+    maxsize 1M
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 root wheel
+}

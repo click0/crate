@@ -64,6 +64,7 @@ tests/unit/throttle_pure_test
 tests/unit/dns_filter_pure_test
 tests/unit/run_dataset_pure_test
 tests/unit/cow_pure_test
+tests/unit/console_log_pure_test
 tests/unit/privops_pure_test
 tests/unit/privops_wire_pure_test
 tests/unit/privops_nv_pure_test
@@ -93,3 +94,5 @@ tests/unit/.test-objs/
 *.gcno
 coverage.info
 coverage-html/
+# 1.1.111: the logrotate snippet is named after the program
+!etc/logrotate.d/crate

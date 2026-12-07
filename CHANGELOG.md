@@ -6,6 +6,62 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.111] — 2026-12-07
+
+**Console logs (TODO §7): `/var/log/crate/<container>/console.log` per
+container and `/var/log/crate/console.log` for crated, rotated by
+newsyslog(8) or logrotate without a restart. `crate logs` and crated's
+GET /logs looked for the container file, which nothing wrote: a detached
+run (crated, `crate stack`, autostart) sent its command's output to
+/dev/null. And SIGHUP — what newsyslog sends to a pid file — killed
+crated started the rc.d way, leaving its pid file and sockets behind.**
+
+#### Added
+
+- `crate run` copies the command's stdout and stderr into
+  `<logs>/<container>/console.log` (crate.yml `logs`, default
+  /var/log/crate; directory 0750, file 0640) on their way to the
+  terminal, between a start line (time, `.crate` or template, jid, pid)
+  and an exit line (code, and why: a signal, a limit, run/timeout). A
+  rootless run writes `/var/run/crate/<uid>/logs/<container>/console.log`
+  in its per-user root. A restart appends. On a terminal the command
+  gets a pseudo-terminal of its own (`ConsoleLog::Capture`: raw input
+  relayed, the window size followed, ^C its own SIGINT) and still
+  behaves as on one; otherwise two pipes keep stdout and stderr apart
+  (`JailExec::execInJailStdio`; the privops path passes them to crated
+  as they are).
+- The writer follows a rotation by itself: before each write the path
+  is compared with the open file (`ConsoleLogPure::rotated`); a file
+  renamed away is replaced by a new one at the path (newsyslog,
+  logrotate `create`), one truncated in place goes on at its new end
+  (logrotate `copytruncate`). When a new file cannot be made the output
+  goes on into the old one.
+- `/usr/local/etc/newsyslog.conf.d/crate.conf` (from the `@sample`):
+  crated's log with its pid file and SIGHUP, the containers' with `GN`
+  (no signal needed); `/usr/local/share/crate/logrotate.crate` for
+  logrotate instead.
+
+#### Changed
+
+- crated's default `log.file` is `/var/log/crate/console.log` (was
+  /var/log/crated.log; an explicit setting is kept). Its directory is
+  made at start; a log that is not a regular file is refused.
+- crated reopens the log on SIGHUP (`service crated reload`; rc.d now
+  has `reload`) and within a second of it being rotated away.
+
+#### Fixed
+
+- SIGHUP killed a daemonized crated (the default action): a newsyslog
+  entry with its pid file, or `kill -HUP`, stopped the daemon.
+- crated's GET /api/v1/containers/:name/logs built the path from the
+  kernel's jail name (`web_pid4242`, or the jid for a root-path jail),
+  which never named a log; it uses the container name, and a rootless
+  jail's log in its owner's root.
+- `crate logs <jid or kernel name>` finds the container's log;
+  `crate logs -f` follows the log across a rotation (and a truncation)
+  instead of reading the renamed file forever. The never-written
+  stdout.log fallback is gone.
+
 ## [1.1.110] — 2026-12-07
 
 **`cow:` and `base_container:` work (TODO §7). Both were parsed,
