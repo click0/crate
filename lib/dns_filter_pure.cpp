@@ -111,7 +111,11 @@ std::string unboundConf(const std::vector<std::string> &allow,
        << "  port: 53\n"
        << "  access-control: 127.0.0.0/8 allow\n"
        << "  hide-identity: yes\n"
-       << "  hide-version: yes\n";
+       << "  hide-version: yes\n"
+       // the system's socket buffers: unbound asks for 4 MB and warns on
+       // every start in a jail, where it is not granted
+       << "  so-rcvbuf: 0\n"
+       << "  so-sndbuf: 0\n";
   std::set<std::string> allowed;
   for (const auto &p : allow) {
     auto z = zoneOf(p);

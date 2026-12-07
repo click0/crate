@@ -66,6 +66,7 @@ ATF_TEST_CASE_BODY(unbound_conf)
                        "", V{"10.0.3.3", "2001:db8::53"});
   ATF_REQUIRE(has(c, "  interface: 127.0.0.1\n"));
   ATF_REQUIRE(has(c, "  access-control: 127.0.0.0/8 allow\n"));
+  ATF_REQUIRE(has(c, "  so-sndbuf: 0\n"));
   // allow is used: transparent, and wins over a block of the very same zone
   ATF_REQUIRE(has(c, "  local-zone: \"maps.google.com\" transparent\n"));
   ATF_REQUIRE(has(c, "  local-zone: \"ok.example\" transparent\n"));
