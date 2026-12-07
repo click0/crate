@@ -18,4 +18,10 @@ namespace WarmRun {
 // lines go to stderr when `logProgress`. True when the clone is gone.
 bool destroyClone(const std::string &clone, const std::string &originSnap, bool logProgress);
 
+// 1.1.109: whether the file system mounted at `mountpoint` may be
+// unmounted by force — a removed jail that is still dying (TIME_WAIT)
+// holds it, no live jail is rooted there and nothing is mounted inside
+// (WarmPure::heldOnlyByDyingJail).
+bool mayForceUnmount(const std::string &mountpoint);
+
 }

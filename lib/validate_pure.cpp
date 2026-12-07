@@ -75,12 +75,19 @@ std::vector<std::string> gatherWarnings(const Spec &spec) {
     }
   }
 
+  // 1.1.110: what cow: does now
   if (spec.cowOptions) {
     if (spec.cowOptions->backend == "zfs")
-      w.push_back("cow/backend=zfs requires jail directory to be on a ZFS dataset");
+      w.push_back("cow/backend=zfs requires root, zfs_enable and the jails directory on ZFS; "
+                  "its images live in <pool>/crate/cow/<name>");
     if (spec.cowOptions->mode == "persistent")
-      w.push_back("cow/mode=persistent will accumulate clone datasets over time; clean up manually");
+      w.push_back("cow/mode=persistent keeps the container's changes between its runs "
+                  "(<pool>/crate/cow/<name>/state, or /var/db/crate/cow/<name> with unionfs) "
+                  "until you remove them; one run of it at a time");
   }
+  if (spec.baseContainer)
+    w.push_back("base_container: the jail runs a ZFS clone of the running jail '" + spec.baseContainer->name
+                + "' — the archive's files are not used, only its spec");
 
   if (spec.x11Options) {
     if (spec.x11Options->mode == "nested")

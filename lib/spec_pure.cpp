@@ -9,6 +9,7 @@
 #include "retune_pure.h"   // 1.1.102: limits keys and values
 #include "dns_filter_pure.h"   // 1.1.108
 #include "spec.h"
+#include "cow_pure.h"   // 1.1.110: base_container/name
 #include "config.h"
 #include "wireguard_runtime_pure.h"
 #include "ipsec_runtime_pure.h"
@@ -465,6 +466,14 @@ void Spec::validate() const {
       ERR("cow/mode must be 'ephemeral' or 'persistent'")
     if (cowOptions->backend != "zfs" && cowOptions->backend != "unionfs")
       ERR("cow/backend must be 'zfs' or 'unionfs'")
+  }
+  // 1.1.110: base_container is set up for real now
+  if (baseContainer) {
+    if (auto e = CowPure::validateBaseContainerName(baseContainer->name); !e.empty())
+      ERR(e)
+    if (cowOptions)
+      ERR("base_container and cow cannot be combined: a base_container run's root is a clone of "
+          "the other jail, discarded at the end")
   }
 
   // clipboard validation

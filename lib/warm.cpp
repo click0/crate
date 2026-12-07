@@ -16,6 +16,7 @@
 #include "warm_pure.h"
 #include "warm_trust.h"      // 1.1.75
 #include "warm_run.h"        // 1.1.106
+#include "cow.h"             // 1.1.110: Cow::exists
 #include "zfs_ops.h"
 #include "cmd.h"
 #include "crypto_pure.h"
@@ -162,6 +163,16 @@ void storePathsFor(const std::string &dataset, std::string &specPath, std::strin
 
 namespace WarmRun {
 
+bool mayForceUnmount(const std::string &mountpoint) {
+  std::vector<std::pair<std::string, bool>> jails;
+  for (const auto &j : JailQuery::getAllJails())
+    jails.emplace_back(j.path, j.dying);
+  // a file system mounted inside stays the operator's: never forced away
+  for (const auto &m : Util::Fs::mountsUnder(mountpoint))
+    if (m != mountpoint) return false;
+  return WarmPure::heldOnlyByDyingJail(jails, mountpoint);
+}
+
 bool destroyClone(const std::string &clone, const std::string &originSnap, bool logProgress) {
   auto log = [logProgress](const std::string &m) {
     if (logProgress)
@@ -211,13 +222,7 @@ bool destroyClone(const std::string &clone, const std::string &originSnap, bool 
     // root vnode of the dataset: force the unmount — only then.
     std::string mountpoint;
     try { mountpoint = ZfsOps::getMountpoint(clone); } catch (...) {}
-    std::vector<std::pair<std::string, bool>> jails;
-    for (const auto &j : JailQuery::getAllJails())
-      jails.emplace_back(j.path, j.dying);
-    bool inner = false;   // a file system mounted inside stays the operator's: never forced away
-    for (const auto &m : Util::Fs::mountsUnder(mountpoint))
-      if (m != mountpoint) inner = true;
-    if (inner || !WarmPure::heldOnlyByDyingJail(jails, mountpoint)) {
+    if (!mayForceUnmount(mountpoint)) {
       WARN("could not destroy the jail's dataset " << clone << ": " << e.what())
       return false;
     }
@@ -236,6 +241,9 @@ bool destroyClone(const std::string &clone, const std::string &originSnap, bool 
     log("keeping " + originSnap + " — " + promoted + " is cloned from it");
     return true;
   }
+  // 1.1.110: gone already — a base_container run's clone that its source
+  // promoted at its own end took that snapshot along
+  if (!Cow::exists(originSnap)) return true;
   log("destroying " + originSnap);
   try { ZfsOps::destroy(originSnap); }
   catch (const std::exception &e) {

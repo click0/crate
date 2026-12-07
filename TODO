@@ -91,10 +91,12 @@ The bhyve/VM track is in TODO2.
       in-jail, bypassing the nosuid crate puts on privops mounts. Check
       on 14.5 whether such a mountpoint is reachable from the host and,
       if so, pin it nosuid or refuse in-jail zfs mounts under per-user.
-* (LOW, left open by 1.1.76) `cow:` with backend unionfs is refused
-  under rootless up front: its overlay is nmount(2) and there is no
-  privops verb for unionfs. Worth a verb once `cow:` does something
-  (the MED item on `cow:` / `base_container:` below).
+* (LOW, left open by 1.1.76 and 1.1.110) `cow:` and `base_container:`
+  are refused under rootless up front: the unionfs overlay is nmount(2)
+  and the zfs backend / base_container are zfs snapshot / clone / mount,
+  with no privops verb for either. They work since 1.1.110, so the verbs
+  are worth it now (path-gated like mount_nullfs; datasets under a
+  per-user parent).
 * (LOW, left open by 1.1.75) scripts/run:begin, run:before-create-jail
   and run:after-remove-jail run in a throw-away jail(8) (ScriptsPure::
   hookPlace), which needs root: a rootless run refuses a spec that has
@@ -582,15 +584,19 @@ The bhyve/VM track is in TODO2.
   template started in the same second — an autostart of several, a
   script — collide on `zfs snapshot`, and the second run fails. Add the
   run's hex (it is in the clone name already).
-* (MED, bug hunt 1.1.71) `cow:` and `base_container:` do nothing
-  (run.cpp, "Base container cloning" and "Copy-on-Write setup"): the ZFS
-  clone is made but the jail does not use it, and the unionfs
-  …-cow-writable directory is neither reused nor removed. Since 1.1.109
-  the clone is a child of the jail's own dataset (it was one of the
-  host's root, with a snapshot of it, mounted at /cow-<hex> of the host,
-  on every run) — so it is mounted inside the jail tree, /cow-<hex> in
-  the jail — and goes with it, so `persistent` keeps nothing. crate.5
-  (Copy-on-Write, Base container) describes them as working.
+* (LOW, left open by 1.1.110) cow images and states are managed with
+  zfs(8) only: an image stays until a newer archive replaces it, a
+  persistent state until `zfs destroy -r <pool>/crate/cow/<name>/state`
+  (or `rm -rf /var/db/crate/cow/<name>` for unionfs). A `crate cow list
+  / reset <name>` command, and `crate clean` dropping images of names no
+  .crate is run as any more, would save the reading of crate.5.
+* (MED, seen while verifying 1.1.110) `crate create` of a thin jail
+  (`base/mode: host-ro`) fails on FreeBSD 14.5's base.txz: /root/.profile
+  and /root/.cshrc are hard links to /.profile and /.cshrc, which the
+  writable-layer extraction leaves out — "Hard-link target './.profile'
+  does not exist", and the create stops ("unpack the writable layer into
+  the jail directory"). Same on 1.1.108. Extract the link targets too, or
+  extract the writable layer with hard links resolved.
 * (LOW, left open by 1.1.105) `crate throttle` shapes a vnet jail on the
   host half of its epair, found from the jail's own `ifconfig -l`
   ("epair<N>b" there, "epair<N>a" on the host, both checked on the

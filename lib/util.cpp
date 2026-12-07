@@ -262,6 +262,35 @@ int execCommandGetStatus(const std::vector<std::string> &argv, const std::string
   return status;
 }
 
+// 1.1.110: a probe (`zfs list <name>`): stdout and stderr to /dev/null,
+// the raw wait status back — "does not exist" is an answer, not an error
+// to print.
+int execCommandQuietStatus(const std::vector<std::string> &argv, const std::string &what) {
+  if (argv.empty())
+    ERR2("exec command", "empty argv for: " << what)
+  auto cargv = toExecArgv(argv);
+  pid_t pid = ::fork();
+  if (pid == -1)
+    ERR2("exec command", "fork failed for '" << what << "': " << strerror(errno))
+  if (pid == 0) {
+    int null = ::open("/dev/null", O_RDWR);
+    if (null >= 0) {
+      ::dup2(null, STDOUT_FILENO);
+      ::dup2(null, STDERR_FILENO);
+      if (null > STDERR_FILENO) ::close(null);
+    }
+    closeInheritedFds();
+    ::execv(cargv[0], cargv.data());
+    ::_exit(127);
+  }
+  int status;
+  while (::waitpid(pid, &status, 0) == -1) {
+    if (errno != EINTR)
+      ERR2("exec command", "waitpid failed for '" << what << "': " << strerror(errno))
+  }
+  return status;
+}
+
 std::string execCommandGetOutput(const std::vector<std::string> &argv, const std::string &what) {
   if (argv.empty())
     ERR2("exec command", "empty argv for: " << what)

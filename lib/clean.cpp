@@ -15,6 +15,8 @@
 #include "spec_registry.h"
 #include "dir_lock.h"   // 1.1.69: skip directories a run/create holds
 #include "run_pure.h"   // 1.1.72: jailXnamePid
+#include "cow.h"        // 1.1.110: a killed run's persistent cow state
+#include "cow_pure.h"
 #include "runtime_paths_pure.h"   // 1.1.73: rootJailsRoot
 #include "util.h"
 #include "warm_pure.h"   // 1.1.106: a killed warm-base run's clone
@@ -131,7 +133,39 @@ bool cleanCrates(const Args &args) {
         // recognised by its name and its mountpoint (this directory), no
         // longer by a @warmrun-* origin — so a jail-* directory a rootless
         // user makes in their own root does not name root's run dataset.
+        // 1.1.110: an ephemeral unionfs cow's upper layer (<jail dir>.cow)
+        // stays while the overlay of a killed run is still mounted on its
+        // jail directory — it goes with the next clean, after that one.
+        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".cow") == 0) {
+          const auto jailOf = fullPath.substr(0, fullPath.size() - 4);
+          if (!Util::Fs::mountsUnder(jailOf).empty()) {
+            std::cout << "  " << fullPath << ": the cow layer of " << jailOf
+                      << ", which still has file systems mounted — skipped" << std::endl;
+            continue;
+          }
+        }
         std::string ds = Util::Fs::getZfsDatasetMountedAt(fullPath);
+        // 1.1.110: a persistent cow state a killed run left mounted is
+        // unmounted, never destroyed — it is the container's data
+        if (!ds.empty() && CowPure::isStateDataset(ds)) {
+          std::vector<std::string> inner;
+          for (const auto &m : Util::Fs::mountsUnder(fullPath))
+            if (m != fullPath) inner.push_back(m);
+          if (!inner.empty()) {
+            std::cerr << rang::fg::yellow << "  warning: the persistent cow state " << ds << " on " << fullPath
+                      << " still has file systems mounted under it (" << inner[0] << (inner.size() > 1 ? ", …" : "")
+                      << ") — not unmounted; unmount them and run again" << rang::style::reset << std::endl;
+          } else if (dryRun) {
+            std::cout << "  [dry-run] would unmount the persistent cow state " << ds << " (on " << fullPath << ")" << std::endl;
+          } else {
+            std::cout << "  unmounting the persistent cow state " << ds << " (on " << fullPath << "; it is kept)" << std::endl;
+            if (Cow::unmountState(ds, fullPath, [](const std::string &m) { std::cout << "  " << m << std::endl; })) {
+              cleaned++;
+              ::rmdir(fullPath.c_str());
+            }
+          }
+          continue;
+        }
         if (ds.empty() && !parentDs.empty() && name.compare(0, 5, "jail-") == 0)
           ds = parentDs + "/" + name;
         const WarmPure::ChildDataset *child = ds.empty() ? nullptr : childOf(ds);
@@ -141,8 +175,10 @@ bool cleanCrates(const Args &args) {
             // what the killed run mounted inside (devfs, shares) stays the
             // operator's to unmount, as for rmdirHier
             std::vector<std::string> inner;
+            unsigned atDir = 0;
             for (const auto &m : Util::Fs::mountsUnder(fullPath))
               if (m != fullPath) inner.push_back(m);
+              else if (++atDir > 1) inner.push_back(m);   // 1.1.110: a unionfs cow overlay on top of it
             if (!inner.empty()) {
               std::cerr << rang::fg::yellow << "  warning: the run's dataset " << ds << " on " << fullPath
                         << " still has file systems mounted under it (" << inner[0] << (inner.size() > 1 ? ", …" : "")

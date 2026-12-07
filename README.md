@@ -867,7 +867,8 @@ Top-level keys supported in `.crate` / `.yml` spec files:
 | `ipc` | `sysvipc`, `mqueue`, `raw_sockets` |
 | `zfs` | `datasets` — additional ZFS datasets to attach |
 | `encrypted` | ZFS encryption (method, keyformat, cipher) |
-| `cow` | Copy-on-Write (mode: ephemeral/persistent, backend: zfs/unionfs) |
+| `cow` | Copy-on-Write (mode: ephemeral/persistent, backend: zfs/unionfs): zfs runs a clone of an image extracted once per archive, persistent keeps the container's changes between runs (1.1.110) |
+| `base_container` | The jail's root is a ZFS clone of a running jail; only the archive's spec is used (1.1.110) |
 | `dns_filter` | DNS filtering (allow, block, redirect_blocked) |
 | `firewall` | Per-container pf policy (block_ip, allow_tcp/udp, default) |
 | `x11` | X11 display (mode: nested/shared/none, resolution, clipboard) |

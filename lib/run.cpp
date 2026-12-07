@@ -28,6 +28,8 @@
 #include "warm_trust.h"       // 1.1.75: a warm template's trusted spec
 #include "warm_run.h"         // 1.1.106: the run clone's teardown
 #include "run_dataset_pure.h"  // 1.1.109: a plain run's own ZFS dataset
+#include "cow.h"               // 1.1.110: cow: and base_container:
+#include "cow_pure.h"
 #include "ctx.h"
 #include "jail_query.h"
 #include "zfs_ops.h"
@@ -82,6 +84,7 @@ extern "C" {
 #include <fstream>    // 1.1.58: +CRATE.THIN
 #include <sstream>
 #include <memory>
+#include <optional>   // 1.1.110
 #include <limits>
 #include <filesystem>
 #include <thread>
@@ -466,6 +469,73 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   }
   auto jailPath = STR(jailBaseDir << "/jail-" << nameComponent << "-" << runHex);
 
+  // validate the crate archive — no '..' path components (directory
+  // traversal) — and extract it into `dir`. 1.1.110: a function, as the
+  // tree goes into the jail directory, or into a cow image once.
+  auto extractCrateInto = [&args](const std::string &dir) {
+    LOG("validating the crate file " << args.runCrateFile)
+    {
+      auto listing = Util::execPipelineGetOutput(
+        {{CRATE_PATH_XZ, Cmd::xzThreadsArg, "--decompress"}, {CRATE_PATH_TAR, "tf", "-"}},
+        "list crate archive contents", args.runCrateFile);
+      std::istringstream is(listing);
+      std::string entry;
+      while (std::getline(is, entry)) {
+        if (entry.find("..") != std::string::npos)
+          ERR("crate archive contains path with '..' component: " << entry << " — refusing to extract (directory traversal)")
+      }
+    }
+    LOG("extracting the crate file " << args.runCrateFile << " into " << dir)
+    Util::execPipeline(
+      {{CRATE_PATH_XZ, Cmd::xzThreadsArg, "--decompress"}, {CRATE_PATH_TAR, "xf", "-", "-C", dir}},
+      "extract the crate file into the jail directory", args.runCrateFile);
+  };
+
+  // 1.1.110: the cold path reads +CRATE.SPEC from the archive FIRST, into
+  // a private directory (removed right after): `cow:` and `base_container:` decide what the
+  // jail's root file system is — an extracted tree, a clone of a cow
+  // image, a persistent cow state, a clone of a running jail — so the
+  // spec cannot come from that tree. A persistent state or another jail's
+  // clone is a tree the jail's root could have written, so its
+  // +CRATE.SPEC and +CRATE.THIN are never read (as for a warm template,
+  // 1.1.75); the archive is the operator's.
+  std::optional<Spec> coldSpec;
+  std::optional<std::string> coldThinManifest;
+  std::string peekDir;
+  RunAtEnd removePeekDir;
+  auto peekMember = [&args, &peekDir](const char *member) {
+    Util::execCommand(CowPure::peekArgv(args.runCrateFile, peekDir, STR("./" << member)),
+                      STR("read " << member << " from the crate file"));
+    auto path = STR(peekDir << "/" << member);
+    struct stat st;
+    if (::lstat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+      ERR("the crate file's " << member << " is not a regular file")
+    return path;
+  };
+  if (!warmBase) {
+    peekDir = STR(jailBaseDir << "/.peek-" << nameComponent << "-" << runHex);
+    Util::Fs::mkdir(peekDir, S_IRUSR|S_IWUSR|S_IXUSR);
+    removePeekDir.reset([peekDir]() { try { Util::Fs::rmdirHier(peekDir); } catch (...) {} });
+    coldSpec.emplace(parseSpecWithVars(peekMember("+CRATE.SPEC"), args.vars).preprocess());
+    if (coldSpec->baseHostRo) {   // a thin jail's manifest, only when the spec says host-ro
+      try {
+        std::ifstream f(peekMember(ThinJailPure::kManifestFile), std::ios::binary);
+        std::ostringstream ss;
+        ss << f.rdbuf();
+        coldThinManifest = ss.str();
+      } catch (const std::exception &) {}   // refused with the other thin-jail checks
+    }
+    removePeekDir.doNow();
+  }
+  const Spec *cs = coldSpec ? &*coldSpec : nullptr;
+  const bool cowZfs = cs && cs->cowOptions && cs->cowOptions->backend == "zfs";
+  const bool cowUnion = cs && cs->cowOptions && cs->cowOptions->backend == "unionfs";
+  const bool cowPersistent = cs && cs->cowOptions && cs->cowOptions->mode == "persistent";
+  const bool baseContainer = cs && cs->baseContainer;
+  if (baseContainer && cs->cowOptions)
+    ERR("base_container and cow: cannot be combined — the root of a base_container run is a clone of "
+        "the other jail, discarded at the end")
+
   // For warm-base we let ZFS create + mount the directory by setting
   // mountpoint inheritance on the clone. For the cold path we mkdir
   // up front so tar can extract into it.
@@ -484,31 +554,121 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // without one; before, they took the host's root). zfs_enable: false in
   // crate.yml, a rootless run or a jails directory off ZFS keep the plain
   // directory; so does a failed `zfs create`, with a warning.
-  std::string runDataset;
+  // 1.1.110: cow/backend: zfs and base_container clone their root instead
+  // (CowPure), and cow persistent mounts a state dataset that it keeps.
+  std::string runDataset;      // destroyed at the end
+  std::string runOriginSnap;   // base_container: the source jail's snapshot, destroyed after the clone
+  std::string cowState;        // cow persistent (zfs): unmounted at the end, kept
+  bool extractArchive = !warmBase;
+  std::unique_ptr<Cow::FileLock> cowStateLock;
   if (!warmBase) {
     const auto parentDs = Util::Fs::isOnZfs(jailBaseDir) ? Util::Fs::getZfsDataset(jailBaseDir) : std::string();
-    const auto why = RunDatasetPure::whyNoDataset(Config::get().zfsEnable, ::geteuid() == 0, parentDs);
-    if (why.empty()) {
-      const auto ds = WarmPure::warmRunCloneName(parentDs, nameComponent, runHex);
-      std::vector<std::string> options;
-      try { options = RunDatasetPure::parseZfsOptions(Config::get().zfsOptions); }
-      catch (const std::runtime_error &e) { ERR("crate.yml: " << e.what()) }   // before anything is made
-      try {
-        Util::execCommand(RunDatasetPure::buildCreateArgv(ds, jailPath, options), "zfs create");
-        runDataset = ds;
-        LOG("the jail's ZFS dataset " << ds << " (mounted at " << jailPath << ")")
-      } catch (const std::exception &e) {
-        WARN("could not create the jail's ZFS dataset " << ds << " (" << e.what()
-             << ") — the jail runs from a plain directory, which backup, replicate, snapshot, "
-                "`template warm` and disk_quota refuse")
-      }
-    } else {
-      LOG("no ZFS dataset for the jail: " << why)
+    std::vector<std::string> options;
+    try { options = RunDatasetPure::parseZfsOptions(Config::get().zfsOptions); }
+    catch (const std::runtime_error &e) { ERR("crate.yml: " << e.what()) }   // before anything is made
+    auto log = [&args](const std::string &m) { LOG(m) };
+    if (cowUnion && ::geteuid() != 0)
+      // 1.1.76: the unionfs overlay is nmount(2) and has no privops verb
+      ERR("cow/backend: unionfs mounts a unionfs overlay, which needs root; there is no privops verb for it")
+    if (cowZfs || baseContainer) {
+      if (auto why = CowPure::whyNoZfsRootfs(cowZfs ? "cow/backend: zfs" : "base_container", false,
+                                             Config::get().zfsEnable, ::geteuid() == 0, parentDs); !why.empty())
+        ERR(why)
     }
-    if (runDataset.empty())
-      Util::Fs::mkdir(jailPath, S_IRUSR|S_IWUSR|S_IXUSR);
-    else if (::chmod(jailPath.c_str(), S_IRUSR|S_IWUSR|S_IXUSR) != 0)   // as the mkdir: the tar sets its own
-      WARN("chmod " << jailPath << ": " << strerror(errno))
+    if (cowZfs) {
+      const auto root = CowPure::cowRoot(CowPure::poolOf(parentDs));
+      const auto sha = Cow::sha256File(args.runCrateFile);
+      if (cowPersistent) {
+        // one run of a persistent container at a time: its state is one
+        // file system, mounted on one jail directory
+        cowStateLock = std::make_unique<Cow::FileLock>(STR(jailBaseDir << "/.cow-" << nameComponent << ".state.lock"), false);
+        if (!cowStateLock->held())
+          ERR("the persistent state of '" << nameComponent << "' is in use by another run of it")
+        const auto state = CowPure::stateDataset(root, nameComponent);
+        std::vector<std::string> mp{"-o", "canmount=noauto", "-o", STR("mountpoint=" << jailPath)};
+        if (Cow::exists(state)) {
+          std::string origin;
+          try { origin = Util::execCommandGetOutput(CowPure::originArgv(state), "zfs get origin"); } catch (...) {}
+          while (!origin.empty() && (origin.back() == '\n' || origin.back() == ' ')) origin.pop_back();
+          if (CowPure::imageShaOfOrigin(origin, root, nameComponent) != sha.substr(0, 16))
+            WARN("cow: the persistent state " << state << " was made from another archive than "
+                 << args.runCrateFile << " — its files are kept and the new archive's tree is not used "
+                 "(its spec is); `zfs destroy -r " << state << "` starts over from this archive")
+          Util::execCommand(CowPure::setArgv(state, STR("mountpoint=" << jailPath)), "zfs set mountpoint");
+          LOG("cow: the persistent state " << state << " (mounted at " << jailPath << ")")
+        } else {
+          const auto snap = Cow::ensureImage(root, nameComponent, sha, jailBaseDir, jailPath, options,
+                                             extractCrateInto, log);
+          mp.insert(mp.end(), options.begin(), options.end());
+          Util::execCommand(CowPure::cloneArgv(snap, state, mp), "zfs clone " + state);
+          LOG("cow: a new persistent state " << state << " from " << snap)
+        }
+        Util::execCommand(CowPure::mountArgv(state), "zfs mount " + state);
+        cowState = state;
+      } else {
+        const auto snap = Cow::ensureImage(root, nameComponent, sha, jailBaseDir, jailPath, options,
+                                           extractCrateInto, log);
+        const auto ds = WarmPure::warmRunCloneName(parentDs, nameComponent, runHex);
+        std::vector<std::string> props{"-o", STR("mountpoint=" << jailPath)};
+        props.insert(props.end(), options.begin(), options.end());
+        Util::execCommand(CowPure::cloneArgv(snap, ds, props), "zfs clone " + ds);
+        runDataset = ds;
+        LOG("cow: the jail runs from " << ds << ", a clone of " << snap << " (mounted at " << jailPath << ")")
+      }
+      extractArchive = false;
+    } else if (baseContainer) {
+      // the source: a running jail by container name, kernel name or jid
+      unsigned matches = 0;
+      auto src = JailQuery::findContainer(cs->baseContainer->name, &matches);
+      if (!src && matches > 1)
+        ERR("base_container: '" << cs->baseContainer->name << "' matches " << matches
+            << " running jails — name one by its jid or kernel name")
+      if (!src || src->dying)
+        ERR("base_container: jail '" << cs->baseContainer->name << "' is not running")
+      const auto srcDs = Util::Fs::getZfsDatasetMountedAt(src->path);
+      if (srcDs.empty())
+        ERR("base_container: jail '" << cs->baseContainer->name << "' has no ZFS dataset of its own ("
+            << src->path << " is a directory) — its root cannot be cloned")
+      if (CowPure::poolOf(srcDs) != CowPure::poolOf(parentDs))
+        ERR("base_container: " << srcDs << " is in another pool than the jails directory (" << parentDs
+            << "); a clone stays in its snapshot's pool")
+      const auto snap = CowPure::baseSnapshot(srcDs, runHex);
+      const auto ds = WarmPure::warmRunCloneName(parentDs, nameComponent, runHex);
+      LOG("base_container: snapshot " << snap << " of the running jail " << src->name << " (jid " << src->jid << ")")
+      Util::execCommand(CowPure::snapshotArgv(snap), "zfs snapshot " + snap);
+      std::vector<std::string> props{"-o", STR("mountpoint=" << jailPath)};
+      props.insert(props.end(), options.begin(), options.end());
+      try {
+        Util::execCommand(CowPure::cloneArgv(snap, ds, props), "zfs clone " + ds);
+      } catch (...) {
+        try { ZfsOps::destroy(snap); } catch (...) {}
+        throw;
+      }
+      runDataset = ds;
+      runOriginSnap = snap;
+      LOG("base_container: the jail runs from " << ds << " (mounted at " << jailPath << ")")
+      extractArchive = false;
+    } else {
+      const auto why = RunDatasetPure::whyNoDataset(Config::get().zfsEnable, ::geteuid() == 0, parentDs);
+      if (why.empty()) {
+        const auto ds = WarmPure::warmRunCloneName(parentDs, nameComponent, runHex);
+        try {
+          Util::execCommand(RunDatasetPure::buildCreateArgv(ds, jailPath, options), "zfs create");
+          runDataset = ds;
+          LOG("the jail's ZFS dataset " << ds << " (mounted at " << jailPath << ")")
+        } catch (const std::exception &e) {
+          WARN("could not create the jail's ZFS dataset " << ds << " (" << e.what()
+               << ") — the jail runs from a plain directory, which backup, replicate, snapshot, "
+                  "`template warm` and disk_quota refuse")
+        }
+      } else {
+        LOG("no ZFS dataset for the jail: " << why)
+      }
+      if (runDataset.empty())
+        Util::Fs::mkdir(jailPath, S_IRUSR|S_IWUSR|S_IXUSR);
+      else if (::chmod(jailPath.c_str(), S_IRUSR|S_IWUSR|S_IXUSR) != 0)   // as the mkdir: the tar sets its own
+        WARN("chmod " << jailPath << ": " << strerror(errno))
+    }
   }
 
   // The cold path uses Util::Fs::rmdirHier to clean up the extracted
@@ -520,22 +680,35 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // way a warm clone is: the lock is dropped first — its descriptor on
   // the dataset's root made the unmount EBUSY (1.1.70) — and a template
   // warmed from the running jail is promoted, so that it outlives it.
+  // 1.1.110: a persistent cow state is unmounted, not destroyed.
   RunAtEnd destroyJailDir;
-  if (!warmBase && runDataset.empty()) {
+  if (!warmBase && !cowState.empty()) {
+    destroyJailDir.reset([cowState, &jailPath, &jailDirLock, &args]() {
+      jailDirLock.release();
+      LOG("cow: keeping the persistent state " << cowState)
+      if (Cow::unmountState(cowState, jailPath, [&args](const std::string &m) { LOG(m) }))
+        ::rmdir(jailPath.c_str());
+    });
+  } else if (!warmBase && runDataset.empty()) {
     destroyJailDir.reset([&jailPath, &args]() {
       LOG("removing the jail directory " << jailPath << " ...")
       Util::Fs::rmdirHier(jailPath);
       LOG("removing the jail directory " << jailPath << " done")
     });
   } else if (!warmBase) {
-    destroyJailDir.reset([runDataset, &jailPath, &jailDirLock, &args]() {
+    destroyJailDir.reset([runDataset, runOriginSnap, &jailPath, &jailDirLock, &args]() {
       jailDirLock.release();
-      if (WarmRun::destroyClone(runDataset, "", args.logProgress))
+      if (WarmRun::destroyClone(runDataset, runOriginSnap, args.logProgress))
         ::rmdir(jailPath.c_str());   // the mount point, empty now
     });
   }
   if (!warmBase)
     jailDirLock.acquire(jailPath);
+  // 1.1.110: the upper layer of an ephemeral unionfs cow goes after the
+  // overlay is unmounted — declared before `mounts`, which unmounts it
+  // (and after the lock it drops first)
+  DirLock::Guard unionUpperLock;
+  RunAtEnd removeUnionUpper;
 
   // Warm-base prep: validate inputs, snapshot the warm template, clone
   // it under the jails parent dataset. 1.1.73: with mountpoint=jailPath
@@ -624,30 +797,61 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
 
   // For the cold path, validate + extract the .crate archive. For
   // warm-base, the rootfs is already in place from the ZFS clone.
+  // 1.1.110: so it is for a cow (zfs) or base_container run.
   if (!warmBase) {
-    // validate the crate archive: reject archives with '..' path components (directory traversal)
-    LOG("validating the crate file " << args.runCrateFile)
-    {
-      auto listing = Util::execPipelineGetOutput(
-        {{CRATE_PATH_XZ, Cmd::xzThreadsArg, "--decompress"}, {CRATE_PATH_TAR, "tf", "-"}},
-        "list crate archive contents", args.runCrateFile);
-      std::istringstream is(listing);
-      std::string entry;
-      while (std::getline(is, entry)) {
-        if (entry.find("..") != std::string::npos)
-          ERR("crate archive contains path with '..' component: " << entry << " — refusing to extract (directory traversal)")
-      }
-    }
-
-    // extract the crate archive into the jail directory
-    LOG("extracting the crate file " << args.runCrateFile << " into " << jailPath)
-    Util::execPipeline(
-      {{CRATE_PATH_XZ, Cmd::xzThreadsArg, "--decompress"}, {CRATE_PATH_TAR, "xf", "-", "-C", jailPath}},
-      "extract the crate file into the jail directory", args.runCrateFile);
+    if (extractArchive)
+      extractCrateInto(jailPath);
+    else
+      LOG("the root file system is in place — skipping tar extraction; spec from the crate file")
   } else {
     LOG("warm-base: rootfs comes from ZFS clone — skipping tar extraction; spec from " << warmSpecPath)
     // 1.1.75: the clone's own +CRATE.SPEC / +CRATE.THIN are not read: the
     // source jail's root could have rewritten them before `template warm`.
+  }
+
+  // 1.1.110: cow/backend: unionfs — the extracted tree is the lower
+  // layer, the writes go to an upper one: a directory of this run
+  // (ephemeral; flock'ed, so that `crate clean` leaves it while the run
+  // lives, removed at the end) or /var/db/crate/cow/<name>, kept for the
+  // next run (persistent). Mounted before everything else that goes into
+  // the tree (thin-jail directories, devfs, shares), which it would cover.
+  // copymode=transparent: a copied-up file keeps its owner and mode.
+  if (cowUnion) {
+    std::string upper;
+    if (cowPersistent) {
+      Util::Fs::mkdirIfNotExists("/var/db/crate", 0755);
+      Util::Fs::mkdirIfNotExists("/var/db/crate/cow", S_IRUSR|S_IWUSR|S_IXUSR);
+      upper = CowPure::unionUpperPersistent(nameComponent);
+      Util::Fs::mkdirIfNotExists(upper, S_IRUSR|S_IWUSR|S_IXUSR);
+      try { unionUpperLock.acquire(upper); }
+      catch (const std::exception &) { ERR("the persistent cow layer " << upper << " is in use by another run of '" << nameComponent << "'") }
+      LOG("cow: unionfs, the persistent upper layer " << upper)
+    } else {
+      upper = CowPure::unionUpperEphemeral(jailPath);
+      Util::Fs::mkdir(upper, S_IRUSR|S_IWUSR|S_IXUSR);
+      unionUpperLock.acquire(upper);
+      removeUnionUpper.reset([upper, &unionUpperLock, &args]() {
+        unionUpperLock.release();
+        LOG("cow: removing the upper layer " << upper)
+        try { Util::Fs::rmdirHier(upper); }
+        catch (const std::exception &e) { WARN("cow: " << e.what()) }
+      });
+      LOG("cow: unionfs, the upper layer " << upper << " (removed at the end)")
+    }
+    // the union's root directory is the upper layer's: give it the owner
+    // and mode of the tree's root (a 0700 root locked the jail's
+    // unprivileged user out of "/")
+    {
+      struct stat lower;
+      if (::stat(jailPath.c_str(), &lower) != 0)
+        ERR("stat " << jailPath << ": " << strerror(errno))
+      if (::chown(upper.c_str(), lower.st_uid, lower.st_gid) != 0
+          || ::chmod(upper.c_str(), lower.st_mode & 07777) != 0)
+        ERR("cow: " << upper << ": " << strerror(errno))
+    }
+    auto *m = new Mount("unionfs", jailPath, upper, 0);
+    m->addParam("copymode", "transparent");
+    mount(m);
   }
 
   // parse +CRATE.SPEC. 1.1.68: with the run's --var values — `crate create`
@@ -656,7 +860,15 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // `crate stack up` passes every member's vars to this run, so a
   // placeholder in a run-time field (scripts, env, a share path) was
   // left as literal text until now.
-  auto spec = parseSpecWithVars(warmBase ? warmSpecPath : J("/+CRATE.SPEC"), args.vars).preprocess();
+  // 1.1.110: the cold path's spec was read from the archive before the
+  // root file system was made.
+  Spec spec = warmBase ? parseSpecWithVars(warmSpecPath, args.vars).preprocess() : std::move(*coldSpec);
+  coldSpec.reset();
+  if (warmBase && spec.baseContainer)
+    ERR("base_container is not for a --warm-base run, whose root is a clone of its template already")
+  if (warmBase && spec.cowOptions && (spec.cowOptions->mode == "persistent" || spec.cowOptions->backend == "unionfs"))
+    ERR("cow: " << spec.cowOptions->mode << " / " << spec.cowOptions->backend << " is not for a --warm-base run, "
+        "whose root is an ephemeral clone of its template already")
 
   // 1.1.75: the sections that run before the jail exists or after it is
   // gone run in a throw-away jail(8), which needs root (ScriptsPure::
@@ -669,11 +881,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       ERR("scripts/" << sec << " runs outside the jail (before it is created or after it is "
           "removed), in a throw-away jail(8), which needs root; a rootless run supports the "
           "sections that run inside the jail (run:after-create-jail and later)")
-    // 1.1.76: the unionfs overlay of `cow:` is nmount(2) and has no
-    // privops verb — EPERM half-way, after the shares were mounted.
-    if (spec.cowOptions && spec.cowOptions->backend == "unionfs")
-      ERR("cow/backend: unionfs mounts a unionfs overlay, which needs root; "
-          "there is no privops verb for it")
+    // (1.1.76's refusal of cow/backend: unionfs comes before the overlay
+    // is mounted since 1.1.110.)
   }
 
   // 1.1.58: thin jail (base/mode: host-ro). The archive holds the
@@ -685,19 +894,24 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // order at teardown, routed through crated's mount_nullfs (read_only)
   // under rootless.
   {
-    // 1.1.75: a warm template's manifest comes from the trusted store too
-    auto manifestPath = warmBase ? warmThinPath : J(STR("/" << ThinJailPure::kManifestFile));
-    const bool haveManifest = !manifestPath.empty() && Util::Fs::fileExists(manifestPath);
+    // 1.1.75: a warm template's manifest comes from the trusted store too.
+    // 1.1.110: a cold run's from the archive, never from the tree (a
+    // persistent state or another jail's clone could list host directories
+    // of its choosing), and only when the spec says host-ro.
+    const bool haveManifest = warmBase ? (!warmThinPath.empty() && Util::Fs::fileExists(warmThinPath))
+                                       : coldThinManifest.has_value();
     if (spec.baseHostRo && !haveManifest)
       ERR("the spec says base/mode: host-ro but the crate has no " << ThinJailPure::kManifestFile
           << " — it was created by an older crate or by hand; re-create it with `crate create`")
     if (haveManifest) {
       std::string content;
-      {
-        std::ifstream f(manifestPath, std::ios::binary);
+      if (warmBase) {
+        std::ifstream f(warmThinPath, std::ios::binary);
         std::ostringstream ss;
         ss << f.rdbuf();
         content = ss.str();
+      } else {
+        content = *coldThinManifest;
       }
       ThinJailPure::Manifest manifest;
       std::string e;
@@ -804,58 +1018,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     }
   }
 
-  // Base container cloning (§22): if spec references a running jail, ZFS-clone its filesystem
-  RunAtEnd destroyBaseClone;
-  if (spec.baseContainer) {
-    LOG("base_container: cloning from jail '" << spec.baseContainer->name << "'")
-    if (!Util::Fs::isOnZfs(jailPath))
-      ERR("base_container requires ZFS (jail directory must be on ZFS)")
-
-    // Find source jail path via libjail API
-    std::string srcJailPath;
-    {
-      auto srcJail = JailQuery::getJailByName(spec.baseContainer->name);
-      if (srcJail)
-        srcJailPath = srcJail->path;
-      else
-        ERR("base_container: source jail '" << spec.baseContainer->name << "' not found (is it running?)")
-    }
-    if (srcJailPath.empty())
-      ERR("base_container: could not determine path of jail '" << spec.baseContainer->name << "'")
-
-    if (!Util::Fs::isOnZfs(srcJailPath))
-      ERR("base_container: source jail must be on ZFS for cloning")
-
-    auto srcDataset = Util::Fs::getZfsDataset(srcJailPath);
-    if (srcDataset.empty())
-      ERR("base_container: cannot determine ZFS dataset of source jail")
-
-    auto snapName = STR(srcDataset << "@base-clone-" << Util::randomHex(4));
-    auto dstDataset = Util::Fs::getZfsDataset(jailPath);
-    auto cloneName = STR(dstDataset << "/base-" << Util::randomHex(4));
-
-    ZfsOps::snapshot(snapName);
-    try {
-      ZfsOps::clone(snapName, cloneName);
-    } catch (...) {
-      try { ZfsOps::destroy(snapName); } catch (...) {}   // 1.1.69: no orphan @base-clone-* on failure
-      throw;
-    }
-
-    auto cloneMountpoint = ZfsOps::getMountpoint(cloneName);
-
-    // Overlay the clone's content into our jail directory
-    // Use nullfs mount so the jail sees the cloned filesystem
-    LOG("base_container: clone mounted at " << cloneMountpoint << ", overlaying into jail")
-
-    destroyBaseClone.reset([cloneName, snapName, &args]() {
-      LOG("destroying base_container clone " << cloneName)
-      try { ZfsOps::destroy(cloneName); } catch (...) {}
-      try { ZfsOps::destroy(snapName); } catch (...) {}
-    });
-
-    LOG("base_container: ZFS clone '" << cloneName << "' ready from jail '" << spec.baseContainer->name << "'")
-  }
+  // (1.1.110: base_container — the jail's root is a clone of the running
+  // jail's dataset — is set up with the root file system, above.)
 
   // enforce encryption requirement from spec (§1)
   if (spec.encrypted) {
@@ -874,46 +1038,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     LOG("spec-required encryption verified on dataset '" << dataset << "'")
   }
 
-  // Copy-on-Write setup (§6)
-  RunAtEnd destroyCowClone;
-  if (spec.cowOptions) {
-    if (spec.cowOptions->backend == "zfs") {
-      if (!Util::Fs::isOnZfs(jailPath))
-        ERR("cow/backend=zfs requires jail directory on ZFS")
-      auto baseDataset = Util::Fs::getZfsDataset(jailPath);
-      if (baseDataset.empty())
-        ERR("cannot determine ZFS dataset for jail directory")
-      auto snapName = STR(baseDataset << "@cow-" << Util::randomHex(4));
-      auto cloneName = STR(baseDataset << "/cow-" << Util::randomHex(4));
-      ZfsOps::snapshot(snapName);
-      try {
-        ZfsOps::clone(snapName, cloneName);
-      } catch (...) {
-        try { ZfsOps::destroy(snapName); } catch (...) {}   // 1.1.69: no orphan @cow-* on failure
-        throw;
-      }
-      auto cloneMountpoint = ZfsOps::getMountpoint(cloneName);
-      LOG("COW clone created: " << cloneName << " at " << cloneMountpoint)
-      if (spec.cowOptions->mode == "ephemeral") {
-        destroyCowClone.reset([cloneName, snapName, &args]() {
-          LOG("destroying ephemeral COW clone " << cloneName)
-          ZfsOps::destroy(cloneName);
-          ZfsOps::destroy(snapName);
-        });
-      }
-    } else if (spec.cowOptions->backend == "unionfs") {
-      auto overlayDir = STR(jailPath << "-cow-writable");
-      Util::Fs::mkdir(overlayDir, S_IRUSR|S_IWUSR|S_IXUSR);
-      mount(new Mount("unionfs", jailPath, overlayDir, 0));
-      LOG("COW unionfs overlay mounted at " << jailPath)
-      if (spec.cowOptions->mode == "ephemeral") {
-        destroyCowClone.reset([overlayDir, &args]() {
-          LOG("removing ephemeral unionfs overlay " << overlayDir)
-          Util::Fs::rmdirHier(overlayDir);
-        });
-      }
-    }
-  }
+  // (1.1.110: cow: is set up with the root file system, above.)
 
   // check the pre-conditions for networking
   bool isNatMode = false;
@@ -2915,8 +3040,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     releaseFwLeaseAtEnd.doNow();   // 1.1.57
   }
   removeMacRules.doNow();
-  if (spec.cowOptions)
-    destroyCowClone.doNow();
+  removeUnionUpper.doNow();   // 1.1.110: after the overlay is unmounted
   destroyJailDir.doNow();
 
   // done
