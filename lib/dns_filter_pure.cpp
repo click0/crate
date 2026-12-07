@@ -2,6 +2,7 @@
 
 #include "dns_filter_pure.h"
 
+#include <sys/socket.h>   // AF_INET (FreeBSD does not pull it in through arpa/inet.h)
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
