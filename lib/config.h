@@ -36,7 +36,7 @@ struct Settings {
   bool        auditSyslog = false;
 
   // ZFS
-  bool zfsEnable;                 // default: false
+  bool zfsEnable;                 // default: true (1.1.109: a run's own dataset)
   std::string zfsZpool;           // default: ""
   std::string zfsOptions;         // default: "-o compress=lz4 -o atime=off"
 

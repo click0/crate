@@ -24,7 +24,9 @@ static Settings defaults() {
   s.prefix = "/var/run/crate";
   s.cache = "/var/cache/crate";
   s.logs = "/var/log/crate";
-  s.zfsEnable = false;
+  // 1.1.109: true — it had no consumer; now a plain `crate run` (as root,
+  // jails directory on ZFS) gets a dataset of its own unless it is false.
+  s.zfsEnable = true;
   s.zfsZpool = "";
   s.zfsOptions = "-o compress=lz4 -o atime=off";
   s.networkInterface = "";

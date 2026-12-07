@@ -577,9 +577,14 @@ void applyDiskQuota(const Spec &spec, const std::string &jailPath, bool logProgr
     return;
   }
 
-  auto dataset = Util::Fs::getZfsDataset(jailPath);
+  // 1.1.109: the jail's OWN dataset. getZfsDataset named the one the jail
+  // directory lies in — the host's root on a default install — and the
+  // refquota stayed on it after the run.
+  auto dataset = Util::Fs::getZfsDatasetMountedAt(jailPath);
   if (dataset.empty()) {
-    WARN("disk_quota specified but could not determine ZFS dataset — ignoring")
+    WARN("disk_quota specified but the jail has no ZFS dataset of its own (" << jailPath << " is a directory in "
+         << Util::Fs::getZfsDataset(jailPath) << ": zfs_enable is false in crate.yml, the run is rootless, "
+         "or `zfs create` failed) — ignoring")
     return;
   }
 

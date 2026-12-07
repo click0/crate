@@ -220,8 +220,10 @@ ATF_TEST_CASE_BODY(run_clone_teardown)
     auto d = WarmPure::buildDestroyRunCloneArgv(c);
     std::vector<std::string> wantD = {"/sbin/zfs", "destroy", "-r", c};
     ATF_REQUIRE(d == wantD);
-    auto o = WarmPure::buildChildOriginsArgv("zroot/ROOT/default");
-    std::vector<std::string> wantO = {"/sbin/zfs", "list", "-H", "-o", "name,origin", "-t", "filesystem",
+    std::vector<std::string> wantF = {"/sbin/zfs", "destroy", "-r", "-f", c};
+    ATF_REQUIRE(WarmPure::buildDestroyRunCloneArgv(c, true) == wantF);
+    auto o = WarmPure::buildChildDatasetsArgv("zroot/ROOT/default");
+    std::vector<std::string> wantO = {"/sbin/zfs", "list", "-H", "-o", "name,origin,mountpoint", "-t", "filesystem",
                                       "-d", "1", "zroot/ROOT/default"};
     ATF_REQUIRE(o == wantO);
   }
@@ -250,28 +252,64 @@ ATF_TEST_CASE_BODY(run_clone_teardown)
   ATF_REQUIRE_EQ(WarmPure::runCloneSnapshots(other, c).size(), (size_t)1);
   // a bad name is skipped, the next clone of the same snapshot is taken
   ATF_REQUIRE_EQ(WarmPure::runCloneHeir(c + "@s\t-x,zroot/tpl/ok\n", c), std::string("zroot/tpl/ok"));
+  // 1.1.109: a clone under the dataset itself (cow:) goes with -r, it is
+  // not promoted — a sibling with the same prefix still is
+  ATF_REQUIRE_EQ(WarmPure::runCloneHeir(c + "@cow-1\t" + c + "/cow-1\n", c), std::string(""));
+  ATF_REQUIRE_EQ(WarmPure::runCloneHeir(c + "@w\t" + c + "/cow-1," + c + "x\n", c), c + "x");
 
   // crate clean reads the jails directory's children once
   {
-    auto m = WarmPure::parseNameOrigin("zroot/ROOT/default\t-\n" + c + "\tzroot/tpl/web@warmrun-x\r\n"
-                                       "junk line\n\tno-name\n");
-    ATF_REQUIRE_EQ(m.size(), (size_t)2);
-    ATF_REQUIRE_EQ(m["zroot/ROOT/default"], std::string("-"));
-    ATF_REQUIRE_EQ(m[c], std::string("zroot/tpl/web@warmrun-x"));
+    const std::string d = "zroot/ROOT/default/jail-db-00ff00ff";
+    auto m = WarmPure::parseChildDatasets("zroot/ROOT/default\t-\t/\n" + c + "\tzroot/tpl/web@warmrun-x\t/var/run/crate/0/jail-web-1a2b3c4d\r\n"
+                                          + d + "\t-\t/var/run/crate/0/my dir\n"
+                                          "junk line\n\tno-name\t/x\nname-only\t-\n");
+    ATF_REQUIRE_EQ(m.size(), (size_t)3);
+    ATF_REQUIRE_EQ(m["zroot/ROOT/default"].origin, std::string("-"));
+    ATF_REQUIRE_EQ(m["zroot/ROOT/default"].mountpoint, std::string("/"));
+    ATF_REQUIRE_EQ(m[c].origin, std::string("zroot/tpl/web@warmrun-x"));
+    ATF_REQUIRE_EQ(m[c].mountpoint, std::string("/var/run/crate/0/jail-web-1a2b3c4d"));
+    ATF_REQUIRE_EQ(m[d].mountpoint, std::string("/var/run/crate/0/my dir"));
   }
 
-  // crate clean: only "<parent>/<dirName>" cloned from a @warmrun-* snapshot
-  const std::string origin = "zroot/tpl/web@warmrun-2026-12-06T09:00:00Z";
-  ATF_REQUIRE(WarmPure::isRunClone(c, "jail-web-1a2b3c4d", origin));
-  ATF_REQUIRE(!WarmPure::isRunClone(c, "jail-web-1a2b3c4d", "-"));              // not a clone
-  ATF_REQUIRE(!WarmPure::isRunClone(c, "jail-web-1a2b3c4d", ""));
-  ATF_REQUIRE(!WarmPure::isRunClone(c, "jail-web-1a2b3c4d", "zroot/tpl/web@warm-2026"));   // a template
-  ATF_REQUIRE(!WarmPure::isRunClone(c, "jail-web-1a2b3c4d", "zroot/tpl/web@warmrun-"));
-  ATF_REQUIRE(!WarmPure::isRunClone(c, "jail-web-ffff0000", origin));           // another directory
-  ATF_REQUIRE(!WarmPure::isRunClone("zroot/home", "jail-web-1a2b3c4d", origin));
-  ATF_REQUIRE(!WarmPure::isRunClone("jail-web-1a2b3c4d", "jail-web-1a2b3c4d", origin));   // no parent
-  ATF_REQUIRE(!WarmPure::isRunClone("zroot/x/data-jail-web-1a2b3c4d", "jail-web-1a2b3c4d", origin));
-  ATF_REQUIRE(!WarmPure::isRunClone("zroot/x/web", "web", "zroot/t@warmrun-x"));   // not jail-*
+  // crate clean: "<parent>/<dirName>" mounted on that very directory — a
+  // warm clone or (1.1.109) a plain run's own dataset, whatever its origin
+  const std::string dir = "/var/run/crate/0/jail-web-1a2b3c4d";
+  ATF_REQUIRE(WarmPure::isRunDataset(c, "jail-web-1a2b3c4d", dir, dir));
+  ATF_REQUIRE(WarmPure::isRunDataset("zroot/ROOT/default/jail-web-1a2b3c4d", "jail-web-1a2b3c4d", dir, dir));
+  // a jail-* directory a rootless user made in their own root names the
+  // dataset of root's run of that name: its mountpoint is elsewhere
+  ATF_REQUIRE(!WarmPure::isRunDataset(c, "jail-web-1a2b3c4d", dir, "/var/run/crate/1001/jail-web-1a2b3c4d"));
+  ATF_REQUIRE(!WarmPure::isRunDataset(c, "jail-web-1a2b3c4d", "none", dir));
+  ATF_REQUIRE(!WarmPure::isRunDataset(c, "jail-web-1a2b3c4d", "legacy", dir));
+  ATF_REQUIRE(!WarmPure::isRunDataset(c, "jail-web-1a2b3c4d", "", ""));
+  ATF_REQUIRE(!WarmPure::isRunDataset(c, "jail-web-ffff0000", dir, "/var/run/crate/0/jail-web-ffff0000"));   // another directory
+  ATF_REQUIRE(!WarmPure::isRunDataset("zroot/home", "jail-web-1a2b3c4d", dir, dir));
+  ATF_REQUIRE(!WarmPure::isRunDataset("jail-web-1a2b3c4d", "jail-web-1a2b3c4d", dir, dir));   // no parent
+  ATF_REQUIRE(!WarmPure::isRunDataset("zroot/x/data-jail-web-1a2b3c4d", "jail-web-1a2b3c4d", dir, dir));
+  ATF_REQUIRE(!WarmPure::isRunDataset("zroot/x/web", "web", "/j/web", "/j/web"));   // not jail-*
+  ATF_REQUIRE(!WarmPure::isRunDataset("zroot/x/jail-", "jail-", "/j/jail-", "/j/jail-"));
+
+  // 1.1.109: the unmount is forced only for a jail that is gone but dying
+  {
+    using JV = std::vector<std::pair<std::string, bool>>;
+    const std::string mp = "/var/run/crate/0/jail-net-1a2b3c4d";
+    ATF_REQUIRE(WarmPure::heldOnlyByDyingJail(JV{{"/x", false}, {mp, true}}, mp));
+    ATF_REQUIRE(WarmPure::heldOnlyByDyingJail(JV{{mp, true}, {mp, true}}, mp));     // jid reused, both dying
+    ATF_REQUIRE(!WarmPure::heldOnlyByDyingJail(JV{{mp, true}, {mp, false}}, mp));   // a live one too
+    ATF_REQUIRE(!WarmPure::heldOnlyByDyingJail(JV{{mp, false}}, mp));
+    ATF_REQUIRE(!WarmPure::heldOnlyByDyingJail(JV{{"/x", true}}, mp));              // busy for another reason
+    ATF_REQUIRE(!WarmPure::heldOnlyByDyingJail(JV{}, mp));
+    ATF_REQUIRE(!WarmPure::heldOnlyByDyingJail(JV{{"", true}}, ""));                 // no mountpoint read
+    ATF_REQUIRE(!WarmPure::heldOnlyByDyingJail(JV{{"none", true}}, "none"));
+    ATF_REQUIRE(!WarmPure::heldOnlyByDyingJail(JV{{mp + "/", true}}, mp));
+  }
+
+  // only a run's own @warmrun-* snapshot goes with it
+  ATF_REQUIRE_EQ(WarmPure::runOriginSnapshot("zroot/tpl/web@warmrun-2026-12-06T09:00:00Z"),
+                 std::string("zroot/tpl/web@warmrun-2026-12-06T09:00:00Z"));
+  for (const char *keep : {"-", "", "zroot/tpl/web@warm-2026", "zroot/tpl/web@warmrun-", "@warmrun-x",
+                           "-rf@warmrun-x", "zroot/tpl/web@backup-1"})
+    ATF_REQUIRE_EQ(WarmPure::runOriginSnapshot(keep), std::string(""));
 }
 
 ATF_INIT_TEST_CASES(tcs) {

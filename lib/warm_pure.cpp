@@ -174,7 +174,12 @@ std::string runCloneHeir(const std::string &listing, const std::string &clone) {
     std::istringstream cs(clones);
     std::string c;
     while (std::getline(cs, c, ','))
-      if (plainDatasetName(c) && c != clone) { heir = c; break; }
+      // 1.1.109: not a dataset under the clone itself (a cow: clone of
+      // the jail's own dataset) — `zfs destroy -r` takes those along
+      if (plainDatasetName(c) && c != clone && c.compare(0, clone.size() + 1, clone + "/") != 0) {
+        heir = c;
+        break;
+      }
   }
   return heir;
 }
@@ -189,39 +194,63 @@ std::vector<std::string> runCloneSnapshots(const std::string &listing, const std
   return out;
 }
 
-std::vector<std::string> buildDestroyRunCloneArgv(const std::string &clone) {
+std::vector<std::string> buildDestroyRunCloneArgv(const std::string &clone, bool forceUnmount) {
+  if (forceUnmount)
+    return {CRATE_PATH_ZFS, "destroy", "-r", "-f", clone};   // 1.1.109
   return {CRATE_PATH_ZFS, "destroy", "-r", clone};
 }
 
-std::vector<std::string> buildChildOriginsArgv(const std::string &parent) {
-  return {CRATE_PATH_ZFS, "list", "-H", "-o", "name,origin", "-t", "filesystem", "-d", "1", parent};
+bool heldOnlyByDyingJail(const std::vector<std::pair<std::string, bool>> &jails,
+                         const std::string &mountpoint) {
+  if (mountpoint.empty() || mountpoint[0] != '/') return false;
+  bool dying = false;
+  for (const auto &[path, isDying] : jails) {
+    if (path != mountpoint) continue;
+    if (!isDying) return false;
+    dying = true;
+  }
+  return dying;
 }
 
-std::map<std::string, std::string> parseNameOrigin(const std::string &listing) {
-  std::map<std::string, std::string> out;
+std::vector<std::string> buildChildDatasetsArgv(const std::string &parent) {
+  return {CRATE_PATH_ZFS, "list", "-H", "-o", "name,origin,mountpoint", "-t", "filesystem", "-d", "1", parent};
+}
+
+std::map<std::string, ChildDataset> parseChildDatasets(const std::string &listing) {
+  std::map<std::string, ChildDataset> out;
   std::istringstream in(listing);
   std::string line;
   while (std::getline(in, line)) {
     while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
       line.pop_back();
-    auto tab = line.find('\t');
-    if (tab == std::string::npos || tab == 0) continue;
-    out[line.substr(0, tab)] = line.substr(tab + 1);
+    auto t1 = line.find('\t');
+    if (t1 == std::string::npos || t1 == 0) continue;
+    auto t2 = line.find('\t', t1 + 1);
+    if (t2 == std::string::npos) continue;
+    out[line.substr(0, t1)] = ChildDataset{line.substr(t1 + 1, t2 - t1 - 1), line.substr(t2 + 1)};
   }
   return out;
 }
 
-bool isRunClone(const std::string &dataset, const std::string &dirName,
-                const std::string &origin) {
+bool isRunDataset(const std::string &dataset, const std::string &dirName,
+                  const std::string &mountpoint, const std::string &dirPath) {
   if (dirName.compare(0, 5, "jail-") != 0 || dirName.size() <= 5) return false;
   if (!plainDatasetName(dataset)) return false;
   const std::string tail = "/" + dirName;
   if (dataset.size() <= tail.size()
       || dataset.compare(dataset.size() - tail.size(), tail.size(), tail) != 0)
     return false;
+  // 1.1.109: the run sets mountpoint=<jail directory> (a warm clone since
+  // 1.1.73). By name alone, a jail-* directory a rootless user made in
+  // their own root named the dataset of root's run with that name.
+  return !dirPath.empty() && mountpoint == dirPath;
+}
+
+std::string runOriginSnapshot(const std::string &origin) {
   auto at = origin.find('@');
-  if (at == std::string::npos || at == 0) return false;
-  return origin.compare(at + 1, 8, "warmrun-") == 0 && origin.size() > at + 9;
+  if (at == std::string::npos || at == 0) return "";
+  if (origin.compare(at + 1, 8, "warmrun-") != 0 || origin.size() <= at + 9) return "";
+  return plainDatasetName(origin.substr(0, at)) ? origin : "";
 }
 
 // --- 1.1.75: trusted spec store ---

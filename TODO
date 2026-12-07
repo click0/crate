@@ -583,10 +583,14 @@ The bhyve/VM track is in TODO2.
   script — collide on `zfs snapshot`, and the second run fails. Add the
   run's hex (it is in the clone name already).
 * (MED, bug hunt 1.1.71) `cow:` and `base_container:` do nothing
-  (run.cpp:717-768, 787-813): the ZFS clone is made but the jail does
-  not use it, `persistent` leaves a clone and a snapshot of the parent
-  on every run, and the unionfs …-cow-writable directory is neither
-  reused nor removed. Documented in crate.5:692-705, 1139-1153.
+  (run.cpp, "Base container cloning" and "Copy-on-Write setup"): the ZFS
+  clone is made but the jail does not use it, and the unionfs
+  …-cow-writable directory is neither reused nor removed. Since 1.1.109
+  the clone is a child of the jail's own dataset (it was one of the
+  host's root, with a snapshot of it, mounted at /cow-<hex> of the host,
+  on every run) — so it is mounted inside the jail tree, /cow-<hex> in
+  the jail — and goes with it, so `persistent` keeps nothing. crate.5
+  (Copy-on-Write, Base container) describes them as working.
 * (LOW, left open by 1.1.105) `crate throttle` shapes a vnet jail on the
   host half of its epair, found from the jail's own `ifconfig -l`
   ("epair<N>b" there, "epair<N>a" on the host, both checked on the
@@ -608,14 +612,11 @@ The bhyve/VM track is in TODO2.
   backup-prune exits 0 when an unlink failed (backup_prune.cpp:131-139).
   The `snapshot list` fallback uses -r (zfs_ops.cpp:321-326); 1.1.69's
   -d 1 did not reach it.
-* (MED, left open by 1.1.72) a plain `crate run` jail has no ZFS dataset
-  of its own — crate.yml's zfs_enable is not used by run.cpp, the jail
-  directory is a directory — so since 1.1.72 `crate backup`, `crate
-  replicate` and `crate template warm` refuse it (before, they took the
-  dataset containing it: the host's root). Only --warm-base clones
-  qualify, and the first template needs a jail on its own dataset. Make
-  `crate run` create <dataset of /var/run/crate>/jail-<name>-<hex> when
-  that directory is on ZFS.
+* (LOW, left open by 1.1.109) a rootless `crate run` keeps a plain
+  directory: zfs(8) runs as the user, and no privops verb creates (and
+  destroys) a dataset under the user's root, so its jail cannot be backed
+  up, replicated, warmed or given a disk_quota. Such a verb needs the
+  path-owner check of the other privops verbs and a fixed parent.
 
 === 8. crate-hub ===
 

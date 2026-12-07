@@ -6,6 +6,78 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.109] — 2026-12-07
+
+**A plain `crate run` gets a ZFS dataset of its own (TODO §7). Its
+jail was a directory, so `crate backup`, `replicate`, `snapshot` and
+`template warm` refused it (since 1.1.72; before, they took the dataset
+the directory lay in — the host's root), and the first warm template
+needed a jail that already ran from one. Two features still worked on
+the host's root: `limits/disk_quota` set a refquota on it that stayed
+after the run, and crated's snapshot endpoints snapshotted it and
+destroyed its snapshots.**
+
+#### Changed
+
+- Root's `crate run -f` creates `<dataset of the jails
+  directory>/jail-<name>-<hex>` — the name a `--warm-base` run gives its
+  clone — mounted on the jail directory, with crate.yml's
+  `zfs_options` (`-o compress=lz4 -o atime=off` by default), and
+  extracts the crate into it. At the end the dataset goes with its
+  snapshots (`WarmRun::destroyClone`, the warm clone's teardown of
+  1.1.106): a template warmed from the running jail without `--promote`
+  is promoted first, so that it outlives it. A rootless run, a jails
+  directory that is not on ZFS and a failed `zfs create` (a warning)
+  keep the plain directory.
+- crate.yml's `zfs_enable` — parsed, documented as "Enable ZFS
+  integration" and used by nothing — now says whether a run gets the
+  dataset; the default is true. `zfs_options` is used for it, and is
+  checked (`RunDatasetPure::parseZfsOptions`): only `-o
+  <property>=<value>` pairs, not `mountpoint` / `canmount`; anything
+  else stops the run before it creates anything.
+
+#### Fixed
+
+- `limits/disk_quota` set the refquota on the dataset the jail
+  directory lay in — `zroot/ROOT/default`, the host's root, on a default
+  install — and it stayed there after the run (`RunJail::applyDiskQuota`
+  used `getZfsDataset`). It goes on the jail's own dataset; a jail
+  without one gets a warning and no quota.
+- crated's `GET/POST /api/v1/containers/:name/snapshots` and `DELETE
+  …/snapshots/:snap` took the same containing dataset: a POST for a
+  plain jail snapshotted the host's root, a DELETE destroyed the host
+  root's snapshot of that name. They take the jail's own dataset, and
+  answer 404 for a jail without one.
+- `crate clean` destroys the dataset a killed plain run left, as it does
+  a killed warm run's clone (1.1.106). Both are recognised by name and
+  by mountpoint — the jail directory — no longer by a `@warmrun-*`
+  origin: a `jail-*` directory a rootless user makes in their own root
+  named, by name alone, the dataset of root's run with that name
+  (`WarmPure::isRunDataset`). A run's `@warmrun-*` origin snapshot is
+  destroyed with it, any other origin is not
+  (`WarmPure::runOriginSnapshot`).
+- The teardown no longer promotes a clone that lies under the jail's
+  own dataset (a `cow:` clone): `zfs destroy -r` takes it along
+  (`WarmPure::runCloneHeir`).
+- A networked jail's dataset stayed mounted after the run: the jail,
+  removed, stays dying while its TCP connections linger in TIME_WAIT
+  (2*MSL, a minute by default) and keeps its root vnode, so the unmount
+  of `zfs destroy` was EBUSY — for a `--warm-base` clone since 1.1.73.
+  The unmount is now forced (`zfs destroy -r -f`) when, and only when, a
+  dying jail rooted at the dataset is what holds it: no live jail is
+  rooted there and nothing is mounted inside
+  (`WarmPure::heldOnlyByDyingJail`).
+- A `--warm-base` run left its jail directory, the clone's mount point,
+  behind (empty; `crate clean` removed it later). It is removed with the
+  clone.
+
+#### Notes
+
+- `cow:` and `base_container:` still do nothing (TODO §7), but their
+  clone is now a child of the jail's dataset and goes with it, where it
+  was a child of the host's root, with a snapshot of it, on every run.
+- A rootless run's jail stays a directory (TODO §7, LOW).
+
 ## [1.1.108] — 2026-12-07
 
 **`dns_filter` works (TODO §7). It wrote an unbound.conf and pointed the

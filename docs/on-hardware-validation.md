@@ -1181,8 +1181,9 @@ umount /var/run/crate/0/jail-x-00000000/mnt && crate clean   # removed
 # a running root jail keeps its anchor
 crate run -f fetch.crate -- -o /dev/null https://www.freebsd.org/ & sleep 5; crate clean; pfctl -a 'crate/*' -s Anchors   # still listed
 
-# backup refuses a jail without its own dataset (a plain run); a --warm-base one works
-crate backup <plain jail> --output-dir /tmp      # "has no ZFS dataset of its own"
+# backup refuses a jail without its own dataset; a --warm-base one works
+# (1.1.109: so does a plain root run — see below; zfs_enable: false or a rootless run refuse)
+crate backup <plain jail> --output-dir /tmp      # zfs_enable: false: "has no ZFS dataset of its own"
 # stack network_policy stays after `stack up`, goes with `stack down`
 crate stack up s.yml; ipfw list | grep -c 'via bridge'   # > 0
 crate stack down s.yml; ipfw list | grep -c 'via bridge' # 0
@@ -1196,6 +1197,20 @@ sudo -u alice ls /var/run/crate/0                        # Permission denied
 sudo -u alice crate run -f /tmp/e.crate                  # rootless: reaches the socket now
 # with a jail of 1.1.72 still running from /var/run/crate/jail-*: crated keeps 0700 and says so
 crate run --warm-base tank/templates/nginx-warm --name nw & sleep 5; zfs get -H -o value mountpoint $(zfs list -H -o name | grep jail-nw-)   # = the jail path
+
+# 1.1.109: a plain root run gets a dataset of its own
+crate run -f /tmp/e.crate & sleep 5; df $(jls path | grep jail-e-) | tail -1   # <dataset of /var/run/crate/0>/jail-e-<hex>
+crate backup <jid> --output-dir /tmp                     # a full stream of that dataset
+crate template warm <jid> --output tank/templates/e      # then stop the run: the template is promoted, survives
+crate stop <jid>; zfs list | grep -c jail-e-             # 0; /var/run/crate/0 empty
+# limits/disk_quota: 30G lands on the jail's dataset, not on the host's root
+zfs get -H refquota zroot/ROOT/default                   # none (1.1.108 left 30G there)
+# a NAT jail with TCP connections: the dying jail no longer keeps the dataset
+crate run -f nat.crate & …; jexec <jid> nc -w 2 <gw> 22; crate stop <jid>
+jls -d jid dying path                                    # still dying, but its dataset is gone ("forcing the unmount")
+# crated: POST /api/v1/containers/<name>/snapshots snapshots the jail's dataset, never zroot/ROOT/default
+# crate clean: a jail-* directory in /var/run/crate/<uid>/ with the name of root's running run is
+# removed as an orphan; root's dataset is not touched (1.1.108 tried to destroy a live warm clone)
 ```
 
 Pass criteria: root runs work next to the privops socket; crated
