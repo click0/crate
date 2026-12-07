@@ -10,6 +10,7 @@
 #include "mounts_pure.h"    // 1.1.63: share :ro, tmpfs, etc/keep
 #include "run_pure.h"       // 1.1.64: run/user
 #include "privacy_pure.h"   // 1.1.67: privacy/hostid, privacy/hostname
+#include "dns_filter_pure.h" // 1.1.108: dns_filter installs unbound
 #include "config.h"
 #include "util.h"
 #include "err.h"
@@ -187,6 +188,12 @@ Spec Spec::preprocess() const {
     if (optionTor->controlPort)
       spec.scripts["run:before-start-services"]["openTorControlPort"] = "echo ControlPort 9051 >> /usr/local/etc/tor/torrc";
   }
+
+  // 1.1.108: dns_filter (§4) runs unbound in the jail (setupDnsFilter
+  // starts it); the package was never installed, so the jail had no DNS
+  if (spec.dnsFilter && spec.optionExists("net")
+      && !DnsFilterPure::specInstallsUnbound(spec.pkgInstall, spec.pkgAdd))
+    spec.pkgInstall.push_back("unbound");
 
   // gl option (§22): install GPU drivers based on detected vendor via pciconf
   // Falls back to mesa-dri only (software rendering) if no GPU is detected.

@@ -587,13 +587,6 @@ The bhyve/VM track is in TODO2.
   not use it, `persistent` leaves a clone and a snapshot of the parent
   on every run, and the unionfs …-cow-writable directory is neither
   reused nor removed. Documented in crate.5:692-705, 1139-1153.
-* (MED, bug hunt 1.1.71) dns_filter writes unbound.conf and points
-  resolv.conf at 127.0.0.1 but never installs or starts unbound
-  (run_services.cpp:25-61): chromium-privacy.yml and
-  templates/privacy.yml have no DNS; dns_filter/allow is parsed and
-  unused; with unbound present the mkdir at :59 hits EEXIST (plausible).
-  Fix: unbound into pkg and services in preprocess, allow as local-zone
-  transparent.
 * (LOW, left open by 1.1.105) `crate throttle` shapes a vnet jail on the
   host half of its epair, found from the jail's own `ifconfig -l`
   ("epair<N>b" there, "epair<N>a" on the host, both checked on the

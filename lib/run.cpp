@@ -2567,7 +2567,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   }
 
   // DNS filtering (§4)
-  RunServices::setupDnsFilter(spec, jailPath, args.logProgress);
+  RunServices::setupDnsFilter(spec, jailPath, execInJail, args.logProgress);   // 1.1.108: starts unbound
 
   // D-Bus isolation (§13)
   RunGui::setupDbus(spec, jailPath, setJailEnv, args.logProgress);

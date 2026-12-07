@@ -3,15 +3,16 @@
 
 #include "run_services.h"
 #include "spec.h"
-#include "net.h"
 #include "pathnames.h"
 #include "util.h"
 #include "err.h"
 #include "fs_beneath.h"   // 1.1.76
+#include "dns_filter_pure.h"   // 1.1.108
 
 #include <rang.hpp>
 
 #include <unistd.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
 
@@ -22,47 +23,65 @@
 
 namespace RunServices {
 
-void setupDnsFilter(const Spec &spec, const std::string &jailPath, bool logProgress) {
+// 1.1.108: unbound is installed with the crate (Spec::preprocess) and
+// started here — before, the conf was written and resolv.conf pointed at
+// 127.0.0.1 with nothing listening there: the jail had no DNS. It
+// forwards to the resolver the network set-up gave the jail (its
+// resolv.conf at this point: the host's, the local_unbound forwarder of
+// 1.1.83, or DHCP's), never to a loopback address, which would be unbound
+// itself; `allow` is used (transparent zones). It is started directly,
+// not through its rc script: that runs unbound-anchor as `su -m unbound`
+// first (a DNSSEC trust anchor fetched over the DNS the jail does not
+// have yet, and su, PAM and ps in the trimmed jail) — forwarding needs
+// none of it.
+void setupDnsFilter(const Spec &spec, const std::string &jailPath,
+                    const std::function<void(const std::vector<std::string>&, const std::string&)> &execInJail,
+                    bool logProgress) {
   if (!spec.dnsFilter)
     return;
+  if (!spec.optionExists("net")) {
+    std::cerr << rang::fg::yellow << "dns_filter: the container has no network (options/net), so there is "
+                 "no DNS to filter — left alone" << rang::style::reset << std::endl;
+    return;
+  }
+  if (!FsBeneath::exists(jailPath, DnsFilterPure::kUnboundBin))
+    ERR("dns_filter needs unbound in the container, and " << DnsFilterPure::kUnboundBin << " is not there: "
+        "a crate made before 1.1.108 lacks it — make it again with `crate create` (it adds the package)")
 
-  std::ostringstream conf;
-  conf << "server:" << std::endl;
-  conf << "  interface: 127.0.0.1" << std::endl;
-  conf << "  port: 53" << std::endl;
-  conf << "  access-control: 127.0.0.0/8 allow" << std::endl;
-  conf << "  do-not-query-localhost: no" << std::endl;
-  conf << "  hide-identity: yes" << std::endl;
-  conf << "  hide-version: yes" << std::endl;
-
-  auto redirect = spec.dnsFilter->redirectBlocked;
-  bool useNxdomain = redirect.empty() || redirect == "nxdomain";
-  for (auto &pattern : spec.dnsFilter->block) {
-    auto domain = pattern;
-    if (domain.size() > 2 && domain.substr(0, 2) == "*.")
-      domain = domain.substr(2);
-    if (useNxdomain) {
-      conf << "  local-zone: \"" << domain << "\" always_nxdomain" << std::endl;
-    } else {
-      conf << "  local-zone: \"" << domain << "\" redirect" << std::endl;
-      conf << "  local-data: \"" << domain << " A " << redirect << "\"" << std::endl;
+  // the jail's resolver(s), as the network set-up left them
+  std::string resolvConf;
+  {
+    int fd = -1;
+    try { fd = FsBeneath::open(jailPath, "/etc/resolv.conf", O_RDONLY); } catch (...) {}
+    if (fd >= 0) {
+      char buf[4096];
+      ssize_t n;
+      while ((n = ::read(fd, buf, sizeof(buf))) > 0 && resolvConf.size() < 65536)
+        resolvConf.append(buf, (size_t)n);
+      ::close(fd);
     }
   }
+  auto fwd = DnsFilterPure::forwarders(DnsFilterPure::resolvConfNameservers(resolvConf));
+  if (fwd.empty())
+    std::cerr << rang::fg::yellow << "dns_filter: the jail has no resolver to forward to (its resolv.conf names "
+                 "none but loopback) — unbound resolves from the root servers itself, which a firewall "
+                 "that only lets DNS reach one resolver stops" << rang::style::reset << std::endl;
 
-  auto nameserverIpDns = Net::getNameserverIp();
-  conf << "forward-zone:" << std::endl;
-  conf << "  name: \".\"" << std::endl;
-  conf << "  forward-addr: " << nameserverIpDns << std::endl;
-
-  // 1.1.76: FsBeneath — no symlink in the tree is followed (mkdirs also
-  // lets an existing /usr/local/etc/unbound be, which mkdir refused)
-  FsBeneath::mkdirs(jailPath, "/usr/local/etc/unbound", 0755);
-  FsBeneath::writeFile(jailPath, "/usr/local/etc/unbound/unbound.conf", conf.str());
+  FsBeneath::mkdirs(jailPath, DnsFilterPure::kUnboundDir, 0755);
+  FsBeneath::writeFile(jailPath, DnsFilterPure::kUnboundConf,
+                       DnsFilterPure::unboundConf(spec.dnsFilter->allow, spec.dnsFilter->block,
+                                                  spec.dnsFilter->redirectBlocked, fwd));
+  execInJail({DnsFilterPure::kUnboundBin, "-c", DnsFilterPure::kUnboundConf}, "start unbound (dns_filter)");
+  // only once it answers: a failed start leaves the jail its resolver
   FsBeneath::writeFile(jailPath, "/etc/resolv.conf", "nameserver 127.0.0.1\n");
 
-  if (logProgress)
-    std::cerr << rang::fg::gray << "DNS filtering configured: " << spec.dnsFilter->block.size()
-              << " blocked domains" << rang::style::reset << std::endl;
+  if (logProgress) {
+    std::string f;
+    for (auto &a : fwd) f += (f.empty() ? "" : ", ") + a;
+    std::cerr << rang::fg::gray << "dns_filter: unbound on 127.0.0.1, " << spec.dnsFilter->block.size()
+              << " blocked and " << spec.dnsFilter->allow.size() << " allowed pattern(s), forwarding to "
+              << (f.empty() ? std::string("the root servers") : f) << rang::style::reset << std::endl;
+  }
 }
 
 RunAtEnd setupSocketProxy(const Spec &spec, const std::string &jailPath, bool logProgress) {
