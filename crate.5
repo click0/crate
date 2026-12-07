@@ -905,22 +905,74 @@ Cipher:
 .Cm aes-256-gcm , aes-256-ccm , aes-128-gcm , aes-128-ccm .
 .El
 .Ss Copy-on-Write
+A plain
+.Cm run
+extracts the archive into a new tree every time and removes it at the
+end.
+.Sy cow
+changes where the jail's root comes from
+.Pq since 1.1.110; before, it made a clone the jail did not use :
 .Bl -tag -width "backend"
 .It Sy cow/mode
 .Cm ephemeral
-.Pq rollback on exit
+.Pq default: the jail's writes are gone at the end
 or
 .Cm persistent
-.Pq retain changes .
+.Pq they are there again on the next run of the container .
+The container is the
+.Pa .crate
+file's name; one run of a persistent container at a time
+.Pq a second is refused .
 .It Sy cow/backend
 .Cm zfs
-.Pq default
+.Pq default :
+the archive is extracted once into an image,
+.Ar pool Ns Li /crate/cow/ Ns Ar name Ns Li /img- Ns Ar sha256
+.Pq the pool of the jails directory; the first 16 digits of the archive's sha256 ,
+snapshotted
+.Li @img .
+An ephemeral run is a ZFS clone of it \(em nothing is extracted \(em
+destroyed at the end; a new archive gets a new image, and the image of
+the previous one goes once nothing is cloned from it.
+A persistent run uses
+.Ar pool Ns Li /crate/cow/ Ns Ar name Ns Li /state ,
+a clone of the image made on its first run and kept; it is mounted on
+the jail directory for the run only
+.Pq Sy canmount Ns =noauto: never at boot .
+Once the state exists, a new archive gives the run its spec but not its
+files: a warning says so, and
+.Ql zfs destroy -r Ar pool Ns Li /crate/cow/ Ns Ar name Ns Li /state
+starts over from the archive.
+An operator's existing, encrypted
+.Ar pool Ns Li /crate
+keeps the images and states encrypted.
+Needs root,
+.Sy zfs_enable
+and the jails directory on ZFS.
+.Pp
+.Cm unionfs :
+the archive is extracted as for a plain run, and a
+.Xr unionfs 4
+upper layer takes the jail's writes
+.Pq Cm copymode=transparent : a copied-up file keeps its owner and mode :
+.Ar jail-directory Ns Li .cow ,
+removed at the end
+.Pq ephemeral ,
 or
-.Cm unionfs .
+.Pa /var/db/crate/cow/ Ns Ar name ,
+kept
+.Pq persistent .
+Persistent changes apply over each new archive's tree.
 A rootless run refuses
 .Cm unionfs :
 its overlay is mounted directly and needs root.
 .El
+.Pp
+The spec and the thin-jail manifest of a cold run are read from the
+archive before the root file system is made, not from the tree, which
+for a persistent container is the one its jail wrote.
+.Cm crate clean
+unmounts the persistent state a killed run left mounted, and keeps it.
 .Ss DNS filtering
 With
 .Sy options/net ,
@@ -1681,16 +1733,32 @@ ignores the list.
 .Ss Base container
 .Bl -tag -width "base_container/name"
 .It Sy base_container
-Clone the root filesystem from an existing running jail
-.Pq a ZFS clone of its dataset
-instead of bootstrapping a base system.
+The jail's root file system is a ZFS clone of a running jail's own
+dataset, snapshotted when the run starts
+.Pq since 1.1.110; before, the clone was made and not used .
+Only the spec of the
+.Pa .crate
+is used, not its files: the jail runs the other jail's tree as it was
+at that moment.
+The clone and its snapshot are destroyed at the end; when the other jail
+ends first, its teardown promotes the clone, which outlives it.
+Needs root,
+.Sy zfs_enable ,
+the jails directory on ZFS in the same pool, and the other jail on a
+dataset of its own
+.Pq a plain Cm run No since 1.1.109, a Fl -warm-base No or cow run .
+Not with
+.Sy cow
+or
+.Fl -warm-base .
 .It Sy base_container/type
 Only
 .Cm jail
 is supported
 .Pq default .
 .It Sy base_container/name
-Jail name or JID to clone from.
+The running jail: a container name, kernel jail name or jid
+.Pq Li [A-Za-z0-9._-] .
 Required.
 .El
 .Ss ZFS datasets

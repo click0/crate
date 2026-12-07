@@ -59,6 +59,27 @@ ATF_TEST_CASE_BODY(tor_only_ok)
 	s.validate();
 }
 
+// 1.1.110: base_container is set up for real — a name that can name a
+// running jail, and never with cow:
+ATF_TEST_CASE_WITHOUT_HEAD(base_container_rules);
+ATF_TEST_CASE_BODY(base_container_rules)
+{
+	auto s = mkValid();
+	s.baseContainer = std::make_unique<Spec::BaseContainer>();
+	s.baseContainer->type = "jail";
+	s.baseContainer->name = "dev-box_1";
+	s.validate();
+	s.baseContainer->name = "../x";
+	ATF_REQUIRE_THROW(Exception, s.validate());
+	s.baseContainer->name = "dev";
+	s.cowOptions = std::make_unique<Spec::CowOptions>();
+	s.cowOptions->backend = "zfs";
+	s.cowOptions->mode = "ephemeral";
+	ATF_REQUIRE_THROW(Exception, s.validate());
+	s.baseContainer.reset();
+	s.validate();
+}
+
 // ===================================================================
 // pkgLocalOverride
 // ===================================================================
@@ -988,4 +1009,5 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, terminal_devfs_default_ok);
 	ATF_ADD_TEST_CASE(tcs, net_address_validators);
 	ATF_ADD_TEST_CASE(tcs, bounded_int_and_port_parsing);
+	ATF_ADD_TEST_CASE(tcs, base_container_rules);
 }

@@ -6,6 +6,68 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.110] — 2026-12-07
+
+**`cow:` and `base_container:` work (TODO §7). Both were parsed,
+documented and did nothing: `cow` snapshotted the dataset the jail
+directory lay in — the host's root, `zroot/ROOT/default@cow-*`, one per
+run — and cloned it to `/cow-<hex>` on the host, where nothing used it;
+`persistent` kept nothing; the unionfs overlay was a `jail-*` directory
+beside the jail that `crate clean` swept while it ran; `base_container`
+made a clone of the other jail that the new one never saw.**
+
+#### Added
+
+- `cow: {backend: zfs}` — the archive is extracted once into an image,
+  `<pool>/crate/cow/<name>/img-<sha256:16>` (the pool of the jails
+  directory; `canmount=noauto`, never mounted at boot), snapshotted
+  `@img`. An ephemeral run is a ZFS clone of it, nothing is extracted
+  (a second start took 8 s instead of 20 in the test VM), destroyed at
+  the end. A new archive gets a new image; the previous one goes once
+  nothing is cloned from it. Concurrent first runs wait for one image.
+- `cow: {mode: persistent}` with zfs — `<pool>/crate/cow/<name>/state`,
+  a clone of the image made on the first run, mounted on the jail
+  directory for each run and kept: the container's changes are there on
+  its next run. One run of it at a time (a second is refused). Once the
+  state exists, a new archive gives the run its spec but not its tree —
+  a warning names the `zfs destroy -r` that starts over. An existing
+  encrypted `<pool>/crate` keeps images and states encrypted.
+- `cow: {backend: unionfs}` — the extracted tree is the lower layer; the
+  jail's writes go to `<jail directory>.cow` (ephemeral, removed at the
+  end, flock'ed so that `crate clean` leaves it while the run lives) or
+  `/var/db/crate/cow/<name>` (persistent, kept; its changes apply over
+  every new archive's tree). Mounted with `copymode=transparent` right
+  after the extraction, before the thin-jail directories, devfs and
+  shares, which it used to cover; the upper layer's root takes the
+  tree's owner and mode (a 0700 one locked the jail's user out of `/`).
+- `base_container: {name: <jail>}` — the jail's root is a ZFS clone of a
+  running jail's own dataset (by container name, kernel name or jid),
+  snapshotted when the run starts; only the archive's spec is used. The
+  clone and the snapshot are destroyed at the end; when the other jail
+  ends first, its teardown promotes the clone, which outlives it. Same
+  pool as the jails directory; not with `cow:` or `--warm-base`
+  (`Spec::validate`, `crate run`).
+- `crate clean` unmounts the persistent state a killed run left mounted,
+  and keeps it; it leaves an ephemeral unionfs upper layer while the
+  overlay of a killed run is still mounted, and reports an overlay on a
+  run's dataset as something mounted on it.
+
+#### Changed
+
+- The cold path reads `+CRATE.SPEC` — and, for a thin jail, `+CRATE.THIN`
+  — from the archive before it makes the root file system
+  (`tar -xqf <file.crate> ./+CRATE.SPEC`, into a private directory
+  removed right after), not from the extracted tree. A persistent state
+  or another jail's clone is a tree that jail's root wrote: a rewritten
+  manifest there would have mounted host directories of its choosing.
+  The thin-jail manifest is read only when the spec says `host-ro`.
+- `crate validate`'s `cow:` warnings say what cow does now; it warns that
+  `base_container` uses only the archive's spec.
+- Cow and base_container runs refuse a rootless run, `zfs_enable: false`
+  and a jails directory off ZFS up front (`CowPure::whyNoZfsRootfs`), as
+  unionfs already refused a rootless run — now before anything is
+  mounted.
+
 ## [1.1.109] — 2026-12-07
 
 **A plain `crate run` gets a ZFS dataset of its own (TODO §7). Its

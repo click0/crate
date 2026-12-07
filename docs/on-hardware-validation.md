@@ -1211,6 +1211,22 @@ jls -d jid dying path                                    # still dying, but its 
 # crated: POST /api/v1/containers/<name>/snapshots snapshots the jail's dataset, never zroot/ROOT/default
 # crate clean: a jail-* directory in /var/run/crate/<uid>/ with the name of root's running run is
 # removed as an orphan; root's dataset is not touched (1.1.108 tried to destroy a live warm clone)
+
+# 1.1.110: cow: and base_container:
+# cow: {backend: zfs, mode: ephemeral} — the 1st run makes <pool>/crate/cow/<name>/img-<sha>@img,
+# the 2nd is a clone of it: "cow: image …", no "extracting"; a file written in run 1 is gone in run 2
+crate run -f cowe.crate & …; zfs get -H -o value origin $(df $(jls path | grep jail-cowe-) | tail -1 | awk '{print $1}')
+# cow: {mode: persistent} — <pool>/crate/cow/<name>/state; a file written in run 1 is there in run 2;
+# a second concurrent run: "the persistent state of 'cowp' is in use"; between runs: mounted no, mountpoint none
+# a rebuilt archive: "was made from another archive … zfs destroy -r … starts over"
+# cow: {backend: unionfs} — mount -p shows zfs, unionfs, devfs on the jail dir in that order;
+# writes land in <jail dir>.cow (ephemeral, gone at the end) or /var/db/crate/cow/<name> (persistent)
+# base_container: {name: plain} — the clone has the files the running jail 'plain' wrote; the clone and
+# <src>@crate-base-<hex> go at the end; stop the source first: its teardown promotes the clone
+# a killed persistent run: crate clean "unmounting the persistent cow state … (it is kept)"
+# thin + persistent: a +CRATE.THIN rewritten inside the state is ignored (the archive's is read)
+# rootless: cow zfs / unionfs / base_container refused before anything is made
+# 1.1.108 for comparison: cow persistent kept nothing and left zroot/ROOT/default@cow-* per run
 ```
 
 Pass criteria: root runs work next to the privops socket; crated

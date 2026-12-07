@@ -112,6 +112,7 @@ namespace Util {
 // exec-based execution: no shell involved, immune to command injection
 void execCommand(const std::vector<std::string> &argv, const std::string &what);
 int execCommandGetStatus(const std::vector<std::string> &argv, const std::string &what); // returns raw wait status
+int execCommandQuietStatus(const std::vector<std::string> &argv, const std::string &what); // 1.1.110: no output at all
 std::string execCommandGetOutput(const std::vector<std::string> &argv, const std::string &what);
 // Like execCommand but redirects child stdout AND stderr to logFile
 // (opened with O_CREAT|O_APPEND, mode 0640). On non-zero exit the

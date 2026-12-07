@@ -210,6 +210,19 @@ ATF_TEST_CASE_BODY(cow_persistent_mode_warns)
 	s.cowOptions->mode = "persistent";
 	auto w = gatherWarnings(s);
 	ATF_REQUIRE(hasMatch(w, "persistent"));
+	ATF_REQUIRE(hasMatch(w, "keeps the container's changes"));
+}
+
+// 1.1.110: base_container is real — and says what it uses
+ATF_TEST_CASE_WITHOUT_HEAD(base_container_warns);
+ATF_TEST_CASE_BODY(base_container_warns)
+{
+	auto s = mkSpec();
+	s.baseContainer = std::make_unique<Spec::BaseContainer>();
+	s.baseContainer->type = "jail";
+	s.baseContainer->name = "dev";
+	auto w = gatherWarnings(s);
+	ATF_REQUIRE(hasMatch(w, "clone of the running jail 'dev'"));
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(x11_nested_warns);
@@ -694,6 +707,7 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, run_timeout_warnings);
 	ATF_ADD_TEST_CASE(tcs, privacy_warnings);
 	ATF_ADD_TEST_CASE(tcs, multiple_warnings);
+	ATF_ADD_TEST_CASE(tcs, base_container_warns);
 	// 0.7.16 strict-mode tests
 	ATF_ADD_TEST_CASE(tcs, strict_minimal_spec_still_unbounded);
 	ATF_ADD_TEST_CASE(tcs, strict_bounded_spec_no_errors);

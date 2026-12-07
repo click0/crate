@@ -835,7 +835,8 @@ nmap, amass, wget, aria2, fetch, gzip, yt-dlp, xeyes
 | `ipc` | `sysvipc`, `mqueue`, `raw_sockets` |
 | `zfs` | `datasets` — додаткові ZFS datasets |
 | `encrypted` | ZFS шифрування (method, keyformat, cipher) |
-| `cow` | Copy-on-Write (mode: ephemeral/persistent, backend: zfs/unionfs) |
+| `cow` | Copy-on-Write (mode: ephemeral/persistent, backend: zfs/unionfs): zfs запускає клон образу, розпакованого один раз на архів, persistent зберігає зміни контейнера між запусками (1.1.110) |
+| `base_container` | Корінь jail — ZFS-клон запущеного jail; з архіву береться лише специфікація (1.1.110) |
 | `dns_filter` | DNS-фільтрація (allow, block, redirect_blocked) |
 | `firewall` | Per-container pf політика (block_ip, allow_tcp/udp, default) |
 | `x11` | X11 дисплей (mode: nested/shared/none, resolution, clipboard) |
