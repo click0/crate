@@ -245,6 +245,25 @@ $ tail -1 /var/log/crate/audit.log | jq .
   щоб міряти тривалість команди; `failed: <msg>` містить текст
   винятку для post-mortem.
 
+### Логи консолі (1.1.111)
+
+- `crate run` копіює stdout і stderr команди в
+  `/var/log/crate/<container>/console.log` (rootless-запуск:
+  `/var/run/crate/<uid>/logs/<container>/console.log`) між рядком
+  старту і рядком виходу з кодом і причиною; перезапущений контейнер
+  дописує в кінець. На терміналі команда отримує власний псевдотермінал;
+  відокремлений запуск (crated, `crate stack`) пише в лог те, що раніше
+  йшло в `/dev/null`. Читати — `crate logs <container> [-f] [-n N]` або
+  `GET /api/v1/containers/:name/logs`.
+- `crated` пише в `/var/log/crate/console.log` (було
+  `/var/log/crated.log`).
+- Ротація: `newsyslog(8)` з `/usr/local/etc/newsyslog.conf.d/crate.conf`
+  з пакета, або logrotate з `/usr/local/share/crate/logrotate.crate`
+  (скопіювати в `/usr/local/etc/logrotate.d/crate` і прибрати запис
+  newsyslog). Обидва записувачі помічають повернутий файл і
+  перевідкривають його без перезапуску; crated також перевідкриває лог
+  на SIGHUP (`service crated reload`), який до 1.1.111 його вбивав.
+
 ### Автоматичне створення bridge
 
 Раніше bridge-режим вимагав, щоб оператор створив `bridge0` (або
@@ -1025,7 +1044,7 @@ auth:
           role: viewer
 
 log:
-    file: /var/log/crated.log
+    file: /var/log/crate/console.log   # типово з 1.1.111 (було /var/log/crated.log)
     level: info
 ```
 

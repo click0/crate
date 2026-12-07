@@ -34,6 +34,7 @@ extern "C" {
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <sys/ioctl.h>   // 1.1.111: TIOCSCTTY
 
 #include <atomic>       // 1.1.41: active-pd registry
 #include <mutex>        // 1.1.78: the jail display snapshot
@@ -573,10 +574,15 @@ static int privopsExec(const std::string &sock, int jid,
 
 int execInJail(int jid, const std::vector<std::string> &argv,
                const std::string &user, const std::string &what) {
+  return execInJailStdio(jid, argv, user, what, STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO, false);
+}
+
+int execInJailStdio(int jid, const std::vector<std::string> &argv,
+                    const std::string &user, const std::string &what,
+                    int inFd, int outFd, int errFd, bool controllingTty) {
   std::string sock;
   if (privopsExecWanted(sock))
-    return privopsExec(sock, jid, argv, user, what,
-                       STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO);
+    return privopsExec(sock, jid, argv, user, what, inFd, outFd, errFd);
   if (::geteuid() != 0)
     ERR(what << ": executing inside a jail needs root or the crated privops socket "
              "(rootless: is crated running with privops_socket configured?)")
@@ -589,6 +595,16 @@ int execInJail(int jid, const std::vector<std::string> &argv,
 
   if (pid == 0) {
     // Child: attach to jail, then exec.
+    // 1.1.111: the console log's descriptors become its stdio; a
+    // pseudo-terminal becomes its controlling terminal (a session of its
+    // own: ^C on it is the command's SIGINT).
+    if (controllingTty) {
+      ::setsid();
+      (void)::ioctl(outFd, TIOCSCTTY, 0);
+    }
+    if (inFd != STDIN_FILENO) ::dup2(inFd, STDIN_FILENO);
+    if (outFd != STDOUT_FILENO) ::dup2(outFd, STDOUT_FILENO);
+    if (errFd != STDERR_FILENO) ::dup2(errFd, STDERR_FILENO);
     // 1.1.70: only stdio crosses into the jail (see Util::execCommand).
     ::closefrom(STDERR_FILENO + 1);
     if (::jail_attach(jid) == -1)

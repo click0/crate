@@ -13,6 +13,8 @@
 #include "routes_pure.h"
 #include "transfer_pure.h"
 #include "runtime_paths_pure.h"   // 1.1.73: rootJailsRoot
+#include "console_log_pure.h"   // 1.1.111: the console log
+#include "../lib/config.h"       // 1.1.111: crate.yml `logs`
 
 #define CPPHTTPLIB_OPENSSL_SUPPORT
 #include <httplib.h>
@@ -541,7 +543,17 @@ static void handleContainerLogs(const httplib::Request &req, httplib::Response &
   if (!jail) return;
 
   // Determine log file path (convention: /var/log/crate/<name>/console.log)
-  auto logPath = "/var/log/crate/" + jail->name + "/console.log";
+  // 1.1.111: by the container name — jail->name is the kernel's
+  // ("web_pid4242", or the jid for a root-path jail), so the path never
+  // matched — and a rootless jail's own log in its owner's root.
+  const auto container = RunPure::containerNameOfJail(jail->name, jail->path);
+  if (!ConsoleLogPure::validateContainer(container).empty()) {
+    jsonError(res, 404, "no console log for this jail");
+    return;
+  }
+  const auto owner = RuntimePathsPure::crateJailOwnerUid(jail->path);
+  const auto logPath = owner > 0 ? ConsoleLogPure::rootlessLogPath((uint32_t)owner, container)
+                                 : ConsoleLogPure::containerLogPath(::Config::get().logs, container);
 
   auto followParam = req.get_param_value("follow");
   bool follow = (followParam == "true" || followParam == "1");

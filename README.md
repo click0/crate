@@ -248,6 +248,26 @@ Notes:
   measure command duration; `failed: <msg>` records contain the
   exception message for post-mortem.
 
+### Console logs (1.1.111)
+
+- `crate run` copies the command's stdout and stderr into
+  `/var/log/crate/<container>/console.log` (a rootless run:
+  `/var/run/crate/<uid>/logs/<container>/console.log`), between a start
+  line and an exit line with the code and why; a restarted container
+  appends. On a terminal the command gets a pseudo-terminal of its own;
+  a detached run (crated, `crate stack`) logs what used to go to
+  `/dev/null`. Read it with `crate logs <container> [-f] [-n N]` or
+  `GET /api/v1/containers/:name/logs`.
+- `crated` logs to `/var/log/crate/console.log` (was
+  `/var/log/crated.log`).
+- Rotation: `newsyslog(8)` with the shipped
+  `/usr/local/etc/newsyslog.conf.d/crate.conf`, or logrotate with
+  `/usr/local/share/crate/logrotate.crate` (copy it to
+  `/usr/local/etc/logrotate.d/crate` and drop the newsyslog entry).
+  Both writers notice a rotated file and reopen it — no restart; crated
+  also reopens on SIGHUP (`service crated reload`), which killed it
+  before 1.1.111.
+
 ### Auto-create bridge interfaces
 
 Bridge mode used to require an operator to pre-create `bridge0` (or
@@ -1062,7 +1082,7 @@ auth:
           role: viewer
 
 log:
-    file: /var/log/crated.log
+    file: /var/log/crate/console.log   # 1.1.111 default (was /var/log/crated.log)
     level: info
 ```
 

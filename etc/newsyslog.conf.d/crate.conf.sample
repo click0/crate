@@ -1,0 +1,12 @@
+# crate(5) console logs — rotated by newsyslog(8).
+# Installed as /usr/local/etc/newsyslog.conf.d/crate.conf; newsyslog.conf
+# includes /usr/local/etc/newsyslog.conf.d/*.conf.
+#
+# crated's log: SIGHUP (signal 1) to the pid in /var/run/crate/crated.pid
+# makes it reopen the file (it also notices a rotation by itself within a
+# second). The containers' logs need no signal (N): `crate run` sees the
+# file renamed away before its next write and opens a new one.
+#
+# logfilename                    [owner:group]  mode count size  when flags [/pid_file]                [sig_num]
+/var/log/crate/console.log        root:wheel     640  7     1024  *    JC    /var/run/crate/crated.pid  1
+/var/log/crate/*/console.log      root:wheel     640  7     1024  *    GJN

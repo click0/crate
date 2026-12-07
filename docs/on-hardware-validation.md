@@ -710,7 +710,7 @@ truss -f -p $(pgrep -n crate) 2>&1 | grep -c jail_get   # 0 while waiting for th
 
 # crated: owner recorded from the stream
 crate-ctl start nginx     # or the control socket / HTTP start
-tail -f /var/log/crated.log
+tail -f /var/log/crate/console.log   # 1.1.111; /var/log/crated.log before
 #   expect: "container 'nginx' started as pid N -> jail nginx_pidN (jid J) recorded for uid U" within
 #   a second of the jail appearing (was: up to 1 s poll); a failing start logs
 #   "crated: container 'nginx' (pid N): crate run failed: ... ; owner not recorded"
@@ -1227,6 +1227,20 @@ crate run -f cowe.crate & …; zfs get -H -o value origin $(df $(jls path | grep
 # thin + persistent: a +CRATE.THIN rewritten inside the state is ignored (the archive's is read)
 # rootless: cow zfs / unionfs / base_container refused before anything is made
 # 1.1.108 for comparison: cow persistent kept nothing and left zroot/ROOT/default@cow-* per run
+
+# 1.1.111: console logs and their rotation
+crate run -f echo.crate > /dev/null 2>&1 &     # a detached run (spec: echo; echo >&2; while :; do date; sleep 2; done)
+cat /var/log/crate/echo/console.log            # "=== … started from echo.crate (jid N …) ===", stdout, stderr, dates
+crate logs echo -n 3; crate logs <jid> -n 2    # by container name or jid
+script -q /tmp/ts crate run -f echo.crate      # on a terminal: the command's `test -t 1` is true, still logged
+crate logs -f echo > /tmp/follow &             # then:
+newsyslog -F -v -f /usr/local/etc/newsyslog.conf.d/crate.conf
+#   the dates go on in the new console.log (none lost), the old one is console.log.0.bz2;
+#   crated (SIGHUP from its pid file) is alive: "crated: log reopened (SIGHUP)"; /tmp/follow went on
+logrotate -f -v -s /tmp/st /usr/local/etc/logrotate.d/crate   # the same (create); copytruncate too:
+#   same inode, the writer goes on at the new end, no NUL gap
+service crated onerestart; service crated onereload   # both append to /var/log/crate/console.log
+# 1.1.110 for comparison: no console.log at all ("no logs found"), and crated started by rc.d died on SIGHUP
 ```
 
 Pass criteria: root runs work next to the privops socket; crated

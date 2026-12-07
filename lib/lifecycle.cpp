@@ -16,6 +16,8 @@
 #include "warm_pure.h"   // 1.1.48: validateJailName for `crate logs`
 #include "err.h"
 #include "fs_beneath.h"   // 1.1.77: the jail's /var/log/messages
+#include "console_log_pure.h"   // 1.1.111: the console log
+#include "config.h"
 
 #include <rang.hpp>
 
@@ -279,13 +281,29 @@ bool logsCrate(const Args &args) {
   // used to read /var/log/x/console.log.
   if (auto e = WarmPure::validateJailName(args.logsTarget); !e.empty())
     ERR("logs: invalid container name: " << e)
-  // Look for container logs in /var/log/crate/<name>/
-  auto logDir = STR("/var/log/crate/" << args.logsTarget);
-  auto stdoutLog = logDir + "/stdout.log";
-  auto stderrLog = logDir + "/stderr.log";
-
-  // Also check if the jail is running and try console.log
-  auto consoleLog = logDir + "/console.log";
+  // 1.1.111: the console log `crate run` writes —
+  // <logs>/<container>/console.log, a rootless run's in
+  // /var/run/crate/<uid>/logs/<container>/. The target may be a running
+  // jail's kernel name or jid: its container name names the log.
+  std::string container = args.logsTarget;
+  std::vector<std::string> candidates;
+  auto running = JailQuery::findContainer(args.logsTarget);
+  if (running) {
+    container = RunPure::containerNameOfJail(running->name, running->path);
+    auto owner = RuntimePathsPure::crateJailOwnerUid(running->path);
+    if (owner > 0 && ConsoleLogPure::validateContainer(container).empty())
+      candidates.push_back(ConsoleLogPure::rootlessLogPath((uint32_t)owner, container));
+  }
+  if (ConsoleLogPure::validateContainer(container).empty()) {
+    if (::geteuid() != 0)
+      candidates.push_back(ConsoleLogPure::rootlessLogPath((uint32_t)::getuid(), container));
+    candidates.push_back(ConsoleLogPure::containerLogPath(Config::get().logs, container));
+  }
+  auto logDir = ConsoleLogPure::containerLogPath(Config::get().logs, container);
+  logDir = logDir.substr(0, logDir.rfind('/'));
+  std::string consoleLog;
+  for (const auto &c : candidates)
+    if (Util::Fs::fileExists(c)) { consoleLog = c; break; }
 
   // 1.1.77: one descriptor for the whole read. The fallback is the
   // jail's own /var/log/messages, read from the host: opened through
@@ -296,15 +314,12 @@ bool logsCrate(const Args &args) {
   auto openHostLog = [](const std::string &p) {
     return ::open(p.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   };
-  if (Util::Fs::fileExists(consoleLog)) {
+  if (!consoleLog.empty()) {
     logFile = consoleLog;
-    fd = openHostLog(logFile);
-  } else if (Util::Fs::fileExists(stdoutLog)) {
-    logFile = stdoutLog;
     fd = openHostLog(logFile);
   } else {
     // Try to read from the jail path
-    auto jail = JailQuery::findContainer(args.logsTarget);   // 1.1.70
+    const auto &jail = running;   // 1.1.70
     if (jail && !jail->path.empty()) {
       const char *rel = "/var/log/messages";
       try {
@@ -353,13 +368,34 @@ bool logsCrate(const Args &args) {
 
   std::string line;
   if (args.logsFollow) {
-    // Follow mode: tail -f equivalent — seek to the end, then poll
+    // Follow mode: tail -f equivalent — seek to the end, then poll.
+    // 1.1.111: a rotated log (newsyslog, logrotate) is followed to the
+    // new file at the path, after the rest of the old one; a file
+    // truncated in place is read again from its start.
     ::fseeko(f, 0, SEEK_END);
+    const bool reopenable = logFile == consoleLog;
     while (true) {
       while (nextLine(line))
         std::cout << line << std::endl;
       ::clearerr(f);
       std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      if (!reopenable) continue;
+      struct stat ps, fs;
+      const bool statOk = ::stat(logFile.c_str(), &ps) == 0;
+      if (::fstat(::fileno(f), &fs) != 0) continue;
+      if (ConsoleLogPure::rotated(statOk, statOk ? ps.st_dev : 0, statOk ? ps.st_ino : 0, fs.st_dev, fs.st_ino)) {
+        if (!statOk) continue;   // renamed away, the new one not there yet
+        while (nextLine(line))   // what the old file got last
+          std::cout << line << std::endl;
+        int nfd = openHostLog(logFile);
+        if (nfd < 0) continue;
+        FILE *nf = ::fdopen(nfd, "r");
+        if (!nf) { ::close(nfd); continue; }
+        ::fclose(f);
+        f = nf;
+      } else if (ps.st_size < ::ftello(f)) {
+        ::fseeko(f, 0, SEEK_SET);   // copytruncate
+      }
     }
   } else if (args.logsTail > 0) {
     // Read last N lines using a circular buffer

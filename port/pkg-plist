@@ -1,5 +1,7 @@
 bin/crate
 man/man5/crate.5.gz
+@sample etc/newsyslog.conf.d/crate.conf.sample
+share/crate/logrotate.crate
 %%DAEMON%%sbin/crated
 %%DAEMON%%man/man8/crated.8.gz
 %%DAEMON%%@mode 0555

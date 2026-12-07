@@ -71,6 +71,14 @@ int execInJail(int jid, const std::vector<std::string> &argv,
                const std::string &user = "root",
                const std::string &what = "exec in jail");
 
+// 1.1.111: execInJail with the command's stdin / stdout / stderr given
+// (the console log's pipes or pseudo-terminal); `controllingTty` makes
+// `outFd` — a pty slave — its controlling terminal, in a session of its
+// own. The privops path passes the descriptors to crated as they are.
+int execInJailStdio(int jid, const std::vector<std::string> &argv,
+                    const std::string &user, const std::string &what,
+                    int inFd, int outFd, int errFd, bool controllingTty);
+
 // Execute a command inside a jail and capture stdout.
 std::string execInJailGetOutput(int jid, const std::vector<std::string> &argv,
                                 const std::string &user = "root",

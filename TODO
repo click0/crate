@@ -607,11 +607,12 @@ The bhyve/VM track is in TODO2.
   (ThrottlePure::validateJidForIds): a jail past jid 4999 — jids grow
   until a reboot — cannot be throttled; `crate clean` derives the jid
   back from the rule number, so a new scheme needs both ends.
-* (MED, bug hunt 1.1.71) `crate logs` shows no console log:
-  /var/log/crate/<name>/{console,stdout}.log are written by nothing (no
-  writer in lib/ or daemon/; GET /logs looks for them too), so it always
-  falls back to the jail's /var/log/messages (read through FsBeneath
-  since 1.1.77 — a planted symlink or FIFO no longer gets followed).
+* (LOW, left open by 1.1.111) the console log has what the command
+  writes, not `crate run`'s own messages: a detached run's warnings and
+  errors (stderr is /dev/null there) still reach only crated's status
+  stream. Services the jail starts log where their rc scripts put them.
+  Rootless logs (/var/run/crate/<uid>/logs/) are not in the shipped
+  rotation configs and go with the per-user root at reboot.
 * (LOW, bug hunt 1.1.71) a jail leaks on an ERR between run.cpp:1165 and
   :1274 (acquire_fw_lease 409/503), and rmdirHier then removes the root
   of the live jail — reachable once §1's privops blockers are fixed.

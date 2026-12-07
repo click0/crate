@@ -24,5 +24,8 @@ load_rc_config $name
 pidfile="${crated_pidfile}"
 command="/usr/local/sbin/crated"
 command_args="-c ${crated_config}"
+# 1.1.111: `service crated reload` reopens the log (SIGHUP)
+extra_commands="reload"
+sig_reload="HUP"
 
 run_rc_command "$1"

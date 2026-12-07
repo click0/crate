@@ -35,14 +35,64 @@
 
 #include <iostream>
 
+#include "console_log_pure.h"   // 1.1.111: rotated()
+
 static volatile sig_atomic_t g_running = 1;
+static volatile sig_atomic_t g_reopenLog = 0;   // 1.1.111
 
 static void signalHandler(int sig) {
   (void)sig;
   g_running = 0;
 }
 
-// 1.1.96: stdout/stderr go to `log.file` (default /var/log/crated.log),
+// 1.1.111: SIGHUP reopens the log — newsyslog(8) sends it to the pid
+// file an entry names. It used to be the default action: crated died.
+static void hupHandler(int) {
+  g_reopenLog = 1;
+}
+
+static int openLogFile(const std::string &logFile) {
+  // its directory (/var/log/crate) on the first start
+  auto slash = logFile.rfind('/');
+  if (slash != std::string::npos && slash > 0) {
+    auto dir = logFile.substr(0, slash);
+    struct stat st;
+    if (::lstat(dir.c_str(), &st) != 0)
+      ::mkdir(dir.c_str(), 0755);
+  }
+  int fd = ::open(logFile.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0640);
+  if (fd < 0) return -1;
+  struct stat st;
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    ::close(fd);
+    errno = EINVAL;
+    return -1;
+  }
+  return fd;
+}
+
+// 1.1.111: the log follows a rotation — newsyslog (SIGHUP, or none with
+// its N flag) or logrotate (create, copytruncate): on SIGHUP, and once a
+// second when the path names another file than stderr or none. The new
+// file is opened first; a failure keeps the old descriptor.
+static void reopenLogIfRotated(const std::string &logFile) {
+  bool force = g_reopenLog;
+  g_reopenLog = 0;
+  struct stat ps, fs;
+  const bool statOk = ::stat(logFile.c_str(), &ps) == 0;
+  if (::fstat(STDERR_FILENO, &fs) != 0) return;
+  if (!force && !ConsoleLogPure::rotated(statOk, statOk ? ps.st_dev : 0, statOk ? ps.st_ino : 0,
+                                         fs.st_dev, fs.st_ino))
+    return;
+  int fd = openLogFile(logFile);
+  if (fd < 0) return;
+  ::dup2(fd, STDOUT_FILENO);
+  ::dup2(fd, STDERR_FILENO);
+  ::close(fd);
+  std::cerr << "crated: log reopened (" << (force ? "SIGHUP" : "rotated") << ")" << std::endl;
+}
+
+// 1.1.96: stdout/stderr go to `log.file` (default /var/log/crated.log; 1.1.111: /var/log/crate/console.log),
 // appended. They went to /dev/null, and log.file was parsed and used
 // nowhere: a daemonized crated — the rc.d way — dropped every warning
 // it printed (an over-loose socket mode, a registry that failed to
@@ -58,7 +108,7 @@ static void daemonize(const std::string &logFile) {
   int devnull = ::open("/dev/null", O_RDWR | O_CLOEXEC);
   int out = -1;
   if (!logFile.empty())
-    out = ::open(logFile.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0640);
+    out = openLogFile(logFile);   // 1.1.111: + its directory, a regular file only
   if (out < 0) {
     if (!logFile.empty())
       std::cerr << "crated: cannot open log.file " << logFile << ": " << strerror(errno)
@@ -138,6 +188,8 @@ int main(int argc, char **argv) {
     ::signal(SIGINT, signalHandler);
     ::signal(SIGTERM, signalHandler);
     ::signal(SIGPIPE, SIG_IGN);
+    if (!foreground)
+      ::signal(SIGHUP, hupHandler);   // 1.1.111: reopen the log
 
     // Start HTTP server
     Crated::Server server(config);
@@ -275,8 +327,12 @@ int main(int argc, char **argv) {
     std::cerr << std::endl;
 
     // Main loop — server runs in threads, we just wait for signals
-    while (g_running)
+    // (1.1.111: and keep the log on the file at log.file)
+    while (g_running) {
       ::sleep(1);
+      if (!foreground && !config.logFile.empty())
+        reopenLogIfRotated(config.logFile);
+    }
 
     privopsListener.stop();
     controlSockets.stop();

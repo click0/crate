@@ -146,9 +146,13 @@ Snapshot RCTL counters for the named container.
 .It GET Pa /api/v1/containers/:name/stats/stream
 Server-sent events stream of stats, 1 Hz.
 .It GET Pa /api/v1/containers/:name/logs
-Tail container console log;
+Tail container console log
+.Pq Pa /var/log/crate/<container>/console.log ; a rootless jail's in its owner's Pa /var/run/crate/<uid>/logs/ ;
 .Ar ?follow=true
 holds the connection open.
+Before 1.1.111 the path was made from the kernel's jail name
+.Pq Li web_pid4242 , or the jid ,
+and never existed.
 .It POST Pa /api/v1/containers/:name/start
 Resume a container from its
 .Pa /var/run/crate/0/<name>.crate
@@ -273,7 +277,7 @@ metrics:
     require_token: false  # true: viewer token, not pool-scoped
 
 log:
-    file:  /var/log/crated.log
+    file:  /var/log/crate/console.log
     level: info
 .Ed
 .Sh FILES
@@ -307,8 +311,25 @@ The owner registries privops checks against
 created 0700 by
 .Nm
 at start since 1.1.72.
-.It Pa /var/log/crated.log
-Default log file.
+.It Pa /var/log/crate/console.log
+Default log file
+.Pq Ar log.file ;
+.Pa /var/log/crated.log
+before 1.1.111.
+.Nm
+reopens it on SIGHUP
+.Po
+.Ql service crated reload ,
+.Xr newsyslog 8 ;
+until 1.1.111 SIGHUP killed it, leaving its pid file and sockets
+behind
+.Pc
+and within a second of it being rotated away
+.Pq logrotate, or newsyslog without a signal ;
+see
+.Pa /usr/local/etc/newsyslog.conf.d/crate.conf
+in
+.Xr crate 5 .
 .El
 .Sh CAVEATS
 .Bl -bullet
