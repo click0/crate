@@ -702,8 +702,69 @@ ATF_TEST_CASE_BODY(shared_display_warnings)
 	ATF_REQUIRE(!w.wayland);
 }
 
+// 1.1.107: which session a `crate gui` target names.
+static Ctx::GuiEntry guiEntry(pid_t pid, unsigned disp, const char *mode, const char *jail, const char *path) {
+  Ctx::GuiEntry e{};
+  e.ownerPid = pid; e.displayNum = disp; e.xServerPid = pid + 1; e.vncPort = 0; e.wsPort = 0;
+  e.mode = mode; e.jailName = jail; e.jailPath = path;
+  return e;
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(gui_target);
+ATF_TEST_CASE_BODY(gui_target)
+{
+  using RunGuiPure::findGuiTarget;
+  std::vector<Ctx::GuiEntry> es = {
+    guiEntry(4242, 10, "nested",   "firefox_pid4242", "/var/run/crate/0/jail-firefox-1a2b3c4d"),
+    guiEntry(5151, 11, "headless", "web_pid5151",     "/var/run/crate/0/jail-web-00aa00aa"),
+    guiEntry(6161, 12, "headless", "web_pid6161",     "/var/run/crate/0/jail-web-11bb11bb"),
+    guiEntry(12,   0,  "shared",   "xterm_pid12",     "/var/run/crate/1001/jail-xterm-22cc22cc"),
+  };
+  auto idx = [&](const std::string &t, const std::string &jidPath = "") { return findGuiTarget(es, t, jidPath).index; };
+  // the jail name, the container name
+  ATF_REQUIRE_EQ(idx("firefox_pid4242"), 0);
+  ATF_REQUIRE_EQ(idx("firefox"), 0);
+  ATF_REQUIRE_EQ(idx("web_pid6161"), 2);
+  // two sessions of one container: ambiguous, not the first one
+  auto amb = findGuiTarget(es, "web", "");
+  ATF_REQUIRE_EQ(amb.index, -1);
+  ATF_REQUIRE_EQ(amb.matches, 2u);
+  // the old "jail-<name>" directory naming matches nothing any more
+  ATF_REQUIRE_EQ(idx("jail-firefox"), -1);
+  // a jid: the session whose jail lives at that jail's path — even when
+  // the number is also a display (12) or an owner pid (12)
+  ATF_REQUIRE_EQ(idx("12", "/var/run/crate/0/jail-web-11bb11bb"), 2);
+  ATF_REQUIRE_EQ(idx("7", "/var/run/crate/0/jail-firefox-1a2b3c4d"), 0);
+  // no jail has that jid: display, then the owner's pid
+  ATF_REQUIRE_EQ(idx("11"), 1);
+  ATF_REQUIRE_EQ(idx("12"), 2);                  // display :12 before pid 12
+  ATF_REQUIRE_EQ(idx("4242"), 0);                // the owner's pid
+  ATF_REQUIRE_EQ(idx("12", "/var/run/crate/0/jail-nobody-33dd33dd"), 2);   // a jid without a session falls through
+  // ":N" is a display, only
+  ATF_REQUIRE_EQ(idx(":10"), 0);
+  ATF_REQUIRE_EQ(idx(":12", "/var/run/crate/0/jail-firefox-1a2b3c4d"), 2);
+  ATF_REQUIRE_EQ(idx(":0"), -1);                 // a shared session has no display of its own
+  ATF_REQUIRE_EQ(idx(":"), -1);
+  ATF_REQUIRE_EQ(idx(":x"), -1);
+  ATF_REQUIRE_EQ(idx("0"), -1);
+  ATF_REQUIRE_EQ(idx(""), -1);
+  ATF_REQUIRE_EQ(idx("-1"), -1);
+  ATF_REQUIRE_EQ(idx("1e3"), -1);
+  ATF_REQUIRE_EQ(idx("99999999999"), -1);        // no overflow into some pid
+  // an entry from before 1.1.107 has no path: a jid cannot reach it
+  es[0].jailPath.clear();
+  ATF_REQUIRE_EQ(idx("7", ""), -1);
+  ATF_REQUIRE_EQ(RunGuiPure::guiTargetJid("27"), 27);
+  ATF_REQUIRE_EQ(RunGuiPure::guiTargetJid("web"), 0);
+  ATF_REQUIRE_EQ(RunGuiPure::guiTargetJid("1234567890"), 0);
+  // the Xephyr window's name (xdotool search --name, an extended regex):
+  // "Xephyr on :N.0" then a space and a hint, or nothing
+  ATF_REQUIRE_EQ(RunGuiPure::xephyrWindowNamePattern(11), std::string("^Xephyr on :11\\.0( |$)"));
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+  ATF_ADD_TEST_CASE(tcs, gui_target);
 	// 0.8.18: gui: auto
 	ATF_ADD_TEST_CASE(tcs, autoMode_display_set_picks_shared);
 	ATF_ADD_TEST_CASE(tcs, autoMode_wayland_only_picks_shared);

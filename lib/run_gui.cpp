@@ -691,6 +691,7 @@ static RunAtEnd setupVncAndRegister(unsigned dispNum, pid_t xServerPid,
     entry.wsPort = wsPort;
     entry.mode = mode;
     entry.jailName = jailXname;
+    entry.jailPath = jailPath;   // 1.1.107: `crate gui <jid>`
     entry.xauthFile = xCookie.file;   // 1.1.78: for `crate gui screenshot`
     regW->registerEntry(entry);
     regW->unlock();
@@ -1335,6 +1336,7 @@ RunAtEnd setupX11(const Spec &spec, const std::string &jailPath,
     entry.wsPort = 0;
     entry.mode = "shared";
     entry.jailName = jailXname;
+    entry.jailPath = jailPath;   // 1.1.107: `crate gui <jid>`
     regW->registerEntry(entry);
     regW->unlock();
   }
@@ -1662,6 +1664,7 @@ RunAtEnd setupCompositor(const Spec &spec, const std::string &jailPath,
     entry.wsPort = 0;
     entry.mode = "compositor";
     entry.jailName = jailXname;
+    entry.jailPath = jailPath;   // 1.1.107: `crate gui <jid>`
     regW->registerEntry(entry);
     regW->unlock();
   }

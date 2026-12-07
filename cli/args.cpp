@@ -283,7 +283,8 @@ static void usageGui() {
   std::cout << "  -o, --output <file>        output file (for screenshot)" << std::endl;
   std::cout << "  -h, --help                 show this help screen" << std::endl;
   std::cout << "" << std::endl;
-  std::cout << "Target can be a jail name, JID, or display number." << std::endl;
+  std::cout << "Target: the container name, the jail name, a JID, or :N for display N" << std::endl;
+  std::cout << "(a number no jail has as its JID: a display number, then a crate run pid)." << std::endl;
   std::cout << "" << std::endl;
   std::cout << "Examples:" << std::endl;
   std::cout << "  crate gui list             list all GUI sessions" << std::endl;

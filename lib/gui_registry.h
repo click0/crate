@@ -24,6 +24,10 @@ struct GuiEntry {
   // runs with -auth), "" for shared / compositor sessions. An optional
   // 8th field of the registry line: older readers stop at the 7th.
   std::string xauthFile;
+  // 1.1.107: the jail's directory, the optional 9th field (the 8th is
+  // then "-" when there is no xauthFile) — how `crate gui focus <jid>`
+  // finds the session of a jail the kernel names by its jid.
+  std::string jailPath;
 };
 
 // Lockfile-based GUI registry, following the FwSlots pattern from ctx.h.
@@ -52,8 +56,11 @@ public:
   // Get all current entries (after garbage collection)
   std::vector<GuiEntry> getEntries();
 
-  // Find entry by jail name (partial match supported)
-  const GuiEntry* findByTarget(const std::string &target) const;
+  // 1.1.107: the session `target` names (RunGuiPure::findGuiTarget: jail
+  // name, container name, jid, ":N" display, display, owner pid); nullptr
+  // when none does — `*matches` (optional) is then >1 when the target was
+  // ambiguous (two sessions of one container).
+  const GuiEntry* findByTarget(const std::string &target, unsigned *matches = nullptr) const;
 
 private:
   static std::string file();
