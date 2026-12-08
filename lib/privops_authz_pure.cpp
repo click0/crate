@@ -464,7 +464,8 @@ const char *decisionReason(Decision d) {
     case Decision::DenyForeignAnchor:
       return "pf anchor is not a crate/<jail> anchor of a jail owned by the caller";
     case Decision::DenyUnownedJid:
-      return "jid is not registered to the caller (exec_in_jail requires a jail created through privops by the same operator)";
+      return "jid is not registered to the caller (exec_in_jail and set_jail_fw require a jail created "
+             "through privops by the same operator)";   // 1.1.121: set_jail_fw too
     case Decision::DenyForeignIface:
       return "interface is an epair half created by a different operator";
     case Decision::DenyHostIface:
