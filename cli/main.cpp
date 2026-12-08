@@ -9,6 +9,7 @@
 #include "audit.h"
 #include "commands.h"
 #include "profile.h"   // 1.1.59: `crate run <profile>`, --template merge persisted
+#include "net_env.h"   // 1.1.116: proxy / TLS variables kept for fetch(1) and pkg(8)
 
 #include <rang.hpp>
 #include <yaml-cpp/yaml.h>
@@ -62,6 +63,11 @@ static int mainGuarded(int argc, char** argv) {
     envNoColor = (nocolor != nullptr);
 
     extern char **environ;
+    // 1.1.116: the proxy / TLS variables fetch(3) reads, kept aside for
+    // the commands that download (`crate create`: fetch(1), pkg(8)) —
+    // passed to them alone, not put back into crate's environment, which
+    // the jails inherit
+    NetEnv::capture(environ);
     static char *empty_env[] = { nullptr };
     environ = empty_env;
 
@@ -147,9 +153,9 @@ static int mainGuarded(int argc, char** argv) {
       Util::Fs::mkdir(tmpDir, S_IRWXU);
     }
     if (Util::isUrl(specPath))
-      specPath = Util::fetchUrl(specPath, tmpDir);
+      specPath = Util::fetchUrl(specPath, tmpDir, NetEnv::forHost());
     if (Util::isUrl(templatePath))
-      templatePath = Util::fetchUrl(templatePath, tmpDir);
+      templatePath = Util::fetchUrl(templatePath, tmpDir, NetEnv::forHost());
 
     // Template merging (§10). 1.1.59: merged at the YAML level into a
     // file, and THAT file is the spec from here on — createCrate copies

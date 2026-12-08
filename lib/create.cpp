@@ -13,6 +13,8 @@
 #include "log_pure.h"
 #include "thin_jail_pure.h"   // 1.1.58: base/mode: host-ro
 #include "base_archive_pure.h" // 1.1.115: where base.txz is published
+#include "net_env.h"          // 1.1.116: proxy / TLS variables for fetch(1) and pkg(8)
+#include "net_env_pure.h"
 #include "dir_lock.h"         // 1.1.69: the chroot directory is locked against `crate clean`
 #include "passwd_pure.h"      // 1.1.64: run/user account lookup
 #include "util.h"
@@ -85,17 +87,21 @@ static void notifyUserOfLongProcess(bool begin, const std::string &processName, 
 // (append). On failure the thrown Exception's message includes the log
 // path so operators running crate non-interactively (cron, CI) can
 // recover the captured output.
+// 1.1.116: `env` — added to the command's environment (the proxy / TLS
+// variables of NetEnv::ChrootCopies for pkg(8)); not for the stdoutFile
+// form, which runs `pkg info` (nothing to download).
 static void runChrootCommand(const std::string &jailPath, const std::vector<std::string> &argv,
                              const char *descr, const std::string &stdoutFile = "",
-                             const std::string &logFile = "") {
+                             const std::string &logFile = "",
+                             const std::vector<std::string> &env = {}) {
   auto fullArgv = std::vector<std::string>{CRATE_PATH_CHROOT, jailPath, CRATE_PATH_ENV, "ASSUME_ALWAYS_YES=yes"};
   fullArgv.insert(fullArgv.end(), argv.begin(), argv.end());
   if (!stdoutFile.empty())
     Util::execPipeline({fullArgv}, descr, "", stdoutFile);
   else if (!logFile.empty())
-    Util::execCommandLogged(fullArgv, descr, logFile);
+    Util::execCommandLogged(fullArgv, descr, logFile, env);
   else
-    Util::execCommand(fullArgv, descr);
+    Util::execCommand(fullArgv, descr, env);
 }
 
 // exec-based chroot with shell: for user scripts that need /bin/sh -c
@@ -128,16 +134,17 @@ static void bootstrapJailViaPkgbase(const std::string &jailPath, bool logProgres
   // Install FreeBSD-set-base (meta-package that pulls in the entire base system)
   // Using host's pkg with -r flag to install into the jail root
   notifyUserOfLongProcess(true, "pkg (pkgbase)", "install FreeBSD base system via pkgbase");
+  // 1.1.116: the host's pkg(8), so the proxy / TLS variables as they are
   Util::execCommand({CRATE_PATH_PKG, "-r", jailPath,
                      "install", "-y", "-r", "FreeBSD-base",
                      "FreeBSD-runtime"},
-                    "install FreeBSD base system via pkgbase");
+                    "install FreeBSD base system via pkgbase", NetEnv::forHost());
 
   // Also install rc, utilities, and other essentials commonly needed in jails
   Util::execCommand({CRATE_PATH_PKG, "-r", jailPath,
                      "install", "-y", "-r", "FreeBSD-base",
                      "FreeBSD-rc", "FreeBSD-utilities", "FreeBSD-jail"},
-                    "install additional pkgbase components for jail");
+                    "install additional pkgbase components for jail", NetEnv::forHost());
   notifyUserOfLongProcess(false, "pkg (pkgbase)", "install FreeBSD base system via pkgbase");
 
   // Remove resolv.conf (will be re-added later if networking is needed)
@@ -161,17 +168,25 @@ static void installAndAddPackagesInJail(const std::string &jailPath,
   // notify
   notifyUserOfLongProcess(true, "pkg", STR("install the required packages: " << (pkgsInstall+pkgsAdd)));
 
+  // 1.1.116: the operator's proxy / TLS variables for pkg(8) — its CA
+  // bundle and the like copied into the chroot, removed again below
+  // before anything is packed
+  NetEnv::ChrootCopies net(jailPath);
+  const auto &env = net.env();
+  if (!env.empty())
+    std::cout << "pkg(8) gets " << NetEnvPure::namesOf(env) << " from the environment" << std::endl;
+
   // install
   if (!pkgsInstall.empty()) {
     auto argv = std::vector<std::string>{CRATE_PATH_PKG, "install"};
     argv.insert(argv.end(), pkgsInstall.begin(), pkgsInstall.end());
-    runChrootCommand(jailPath, argv, "install the requested packages into the jail", "", logFile);
+    runChrootCommand(jailPath, argv, "install the requested packages into the jail", "", logFile, env);
   }
   if (!pkgsAdd.empty()) {
     for (auto &p : pkgsAdd) {
       Util::Fs::copyFile(p, STR(J("/tmp/") << Util::filePathToFileName(p)));
       runChrootCommand(jailPath, {CRATE_PATH_PKG, "add", STR("/tmp/" << Util::filePathToFileName(p))},
-                       "add the package file in jail", "", logFile);
+                       "add the package file in jail", "", logFile, env);
     }
   }
 
@@ -181,11 +196,11 @@ static void installAndAddPackagesInJail(const std::string &jailPath,
       ERR("package override: failed to find the package file '" << lo.second << "'")
     runChrootCommand(jailPath, {CRATE_PATH_PKG, "delete", lo.first},
                      CSTR("remove the package '" << lo.first << "' for local override in jail"),
-                     "", logFile);
+                     "", logFile, env);
     Util::Fs::copyFile(lo.second, STR(J("/tmp/") << Util::filePathToFileName(lo.second)));
     runChrootCommand(jailPath, {CRATE_PATH_PKG, "add", STR("/tmp/" << Util::filePathToFileName(lo.second))},
                      CSTR("add the local override package '" << lo.second << "' in jail"),
-                     "", logFile);
+                     "", logFile, env);
     Util::Fs::unlink(J(STR("/tmp/" << Util::filePathToFileName(lo.second))));
   }
 
@@ -193,6 +208,10 @@ static void installAndAddPackagesInJail(const std::string &jailPath,
   for (auto &n : pkgNuke)
     runChrootCommand(jailPath, {"/usr/local/sbin/pkg-static", "delete", "-y", "-f", n},
                      "nuke the package in the jail", "", logFile);
+
+  // nothing below downloads: the copies go now, and an error removing
+  // them stops the create (they must not reach the image)
+  net.remove();
 
   // write the +CRATE.PKGS file (stdout-redirected; not logged)
   runChrootCommand(jailPath, {CRATE_PATH_PKG, "info"}, "write +CRATE.PKGS file", J("/+CRATE.PKGS"));
@@ -575,9 +594,14 @@ bool createCrate(const Args &args, const Spec &spec) {
       const auto urls = BaseArchivePure::urls(osrelease, Util::getSysctlString("hw.machine"));
       const auto partial = versionedArchive + ".part";
       bool downloaded = false;
+      // 1.1.116: with the operator's proxy / TLS variables (crate's own
+      // environment no longer has them — cli/main.cpp, NetEnv)
+      const auto &netEnv = NetEnv::forHost();
+      if (!netEnv.empty())
+        std::cout << "fetch(1) gets " << NetEnvPure::namesOf(netEnv) << " from the environment" << std::endl;
       for (const auto &url : urls) {
         std::cout << "downloading base.txz from " << url << " ..." << std::endl;
-        int st = Util::execCommandGetStatus({CRATE_PATH_FETCH, "-o", partial, url}, "download base.txz");
+        int st = Util::execCommandGetStatus({CRATE_PATH_FETCH, "-o", partial, url}, "download base.txz", netEnv);
         if (WIFEXITED(st) && WEXITSTATUS(st) == 0 && ::rename(partial.c_str(), versionedArchive.c_str()) == 0) {
           downloaded = true;
           break;

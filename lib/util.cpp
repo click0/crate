@@ -43,6 +43,8 @@
 #include <pwd.h>
 #include <fnmatch.h>
 
+extern char **environ;   // 1.1.116: childEnv (at file scope: in namespace Util it would be Util::environ)
+
 
 #define SYSCALL(res, syscall, arg ...) Util::ckSyscallError(res, syscall, arg)
 
@@ -108,6 +110,35 @@ static std::vector<char*> toExecArgv(const std::vector<std::string> &argv) {
   return cargv;
 }
 
+// 1.1.116: the environment of a child that gets `extra` on top of crate's
+// own (an entry of `extra` replaces crate's of the same name). Built in the
+// parent, like the argv: nothing is allocated between fork and exec.
+// Empty when there is no extra — the child then uses execv as before.
+static std::vector<std::string> childEnv(const std::vector<std::string> &extra) {
+  std::vector<std::string> env;
+  if (extra.empty())
+    return env;
+  auto nameOf = [](const std::string &e) { return e.substr(0, e.find('=')); };
+  for (char **e = environ; e && *e; e++) {
+    std::string entry(*e);
+    bool replaced = false;
+    for (const auto &x : extra)
+      if (nameOf(x) == nameOf(entry)) { replaced = true; break; }
+    if (!replaced)
+      env.push_back(std::move(entry));
+  }
+  env.insert(env.end(), extra.begin(), extra.end());
+  return env;
+}
+
+// execv, or execve with `envp` when it is not empty (childEnv)
+static inline void execChild(std::vector<char*> &cargv, std::vector<char*> &envp) {
+  if (envp.size() > 1)
+    ::execve(cargv[0], cargv.data(), envp.data());
+  else
+    ::execv(cargv[0], cargv.data());
+}
+
 // 1.1.70: called in every child below right before execv. These helpers
 // run jexec(8) for /etc/rc, ifconfig and the like, so whatever descriptor
 // the parent holds without close-on-exec (a library's socket, a file a
@@ -117,17 +148,20 @@ static inline void closeInheritedFds() {
   ::closefrom(STDERR_FILENO + 1);
 }
 
-void execCommand(const std::vector<std::string> &argv, const std::string &what) {
+void execCommand(const std::vector<std::string> &argv, const std::string &what,
+                 const std::vector<std::string> &env) {
   if (argv.empty())
     ERR2("exec command", "empty argv for: " << what)
   auto cargv = toExecArgv(argv);
+  auto envs = childEnv(env);
+  auto envp = toExecArgv(envs);
   pid_t pid = ::fork();
   if (pid == -1)
     ERR2("exec command", "fork failed for '" << what << "': " << strerror(errno))
   if (pid == 0) {
     // child
     closeInheritedFds();
-    ::execv(cargv[0], cargv.data());
+    execChild(cargv, envp);
     ::_exit(127); // exec failed
   }
   // parent: wait for child
@@ -209,11 +243,13 @@ void execCommandWithInput(const std::vector<std::string> &argv, const std::strin
 }
 
 void execCommandLogged(const std::vector<std::string> &argv, const std::string &what,
-                       const std::string &logFile) {
+                       const std::string &logFile, const std::vector<std::string> &env) {
   if (argv.empty())
     ERR2("exec command", "empty argv for: " << what)
-  if (logFile.empty()) { execCommand(argv, what); return; }
+  if (logFile.empty()) { execCommand(argv, what, env); return; }
   auto cargv = toExecArgv(argv);
+  auto envs = childEnv(env);
+  auto envp = toExecArgv(envs);
   pid_t pid = ::fork();
   if (pid == -1)
     ERR2("exec command", "fork failed for '" << what << "': " << strerror(errno))
@@ -225,7 +261,7 @@ void execCommandLogged(const std::vector<std::string> &argv, const std::string &
       ::_exit(126);
     ::close(fd);
     closeInheritedFds();
-    ::execv(cargv[0], cargv.data());
+    execChild(cargv, envp);
     ::_exit(127);
   }
   int status;
@@ -240,17 +276,20 @@ void execCommandLogged(const std::vector<std::string> &argv, const std::string &
   }
 }
 
-int execCommandGetStatus(const std::vector<std::string> &argv, const std::string &what) {
+int execCommandGetStatus(const std::vector<std::string> &argv, const std::string &what,
+                         const std::vector<std::string> &env) {
   if (argv.empty())
     ERR2("exec command", "empty argv for: " << what)
   auto cargv = toExecArgv(argv);
+  auto envs = childEnv(env);
+  auto envp = toExecArgv(envs);
   pid_t pid = ::fork();
   if (pid == -1)
     ERR2("exec command", "fork failed for '" << what << "': " << strerror(errno))
   if (pid == 0) {
     // child
     closeInheritedFds();
-    ::execv(cargv[0], cargv.data());
+    execChild(cargv, envp);
     ::_exit(127); // exec failed
   }
   // parent: wait for child, return raw wait status
@@ -624,7 +663,7 @@ std::string sha256hex(const std::string &input) {
 
 // isUrl moved to lib/util_pure.cpp
 
-std::string fetchUrl(const std::string &url, const std::string &destDir) {
+std::string fetchUrl(const std::string &url, const std::string &destDir, const std::vector<std::string> &env) {
   // Extract filename from URL
   auto slash = url.rfind('/');
   std::string fname = (slash != std::string::npos && slash + 1 < url.size())
@@ -635,7 +674,7 @@ std::string fetchUrl(const std::string &url, const std::string &destDir) {
   if (fname.empty()) fname = "downloaded-spec.yml";
 
   auto destPath = destDir + "/" + fname;
-  execCommand({CRATE_PATH_FETCH, "-q", "-o", destPath, url}, "fetch URL");
+  execCommand({CRATE_PATH_FETCH, "-q", "-o", destPath, url}, "fetch URL", env);
   return destPath;
 }
 

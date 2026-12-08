@@ -6,6 +6,53 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.116] — 2026-12-08
+
+**`crate create` works behind a proxy and with a private CA. crate(1)
+clears its environment at start and kept only a display and locale list,
+so fetch(1) and pkg(8) never saw `HTTP_PROXY`, `NO_PROXY` or
+`SSL_CA_CERT_FILE`: on such a host `crate create` could neither download
+base.txz nor install a package, although `fetch` by hand worked (TODO §7
+MED, found by 1.1.115). The proxy and TLS variables of fetch(3) now reach
+the commands of `crate create` that download — and nothing else: they
+stay out of crate's own environment, so a jail, a hook and `crate run`
+never see them.**
+
+#### Fixed
+
+- `crate create` behind a proxy or with a private CA. cli/main.cpp keeps
+  the variables fetch(3) reads to reach a server (`HTTP_PROXY`,
+  `http_proxy`, `HTTP_PROXY_AUTH`, `NO_PROXY`, `no_proxy`, `SOCKS5_PROXY`,
+  `FETCH_BIND_ADDRESS`, `SSL_CA_CERT_FILE`, `SSL_CA_CERT_PATH`,
+  `SSL_CLIENT_CERT_FILE`, `SSL_CLIENT_KEY_FILE`, `SSL_CRL_FILE`,
+  `SSL_NO_TLS1*`, `SSL_NO_VERIFY_HOSTNAME`, `SSL_NO_VERIFY_PEER`) aside
+  before it clears the environment (`NetEnvPure`, `NetEnv`). They go to:
+  - fetch(1) of base.txz, and of a spec or template given as a URL;
+  - the host's pkg(8) of `--use-pkgbase`;
+  - pkg(8) in the create-time chroot. A file or directory such a variable
+    names (the CA bundle) is a host path the chroot cannot see: it is
+    copied into a 0700 directory of the chroot's `/tmp` for the pkg(8)
+    commands and removed before the image is packed. A path that cannot
+    be copied is left out with a warning; a copy that cannot be removed
+    stops the create.
+
+  They are passed in execve's environment, not as `env NAME=value`
+  arguments, where `ps` would show a proxy password. `crate create` says
+  which of them fetch(1) and pkg(8) get (names only).
+- fetch(3) takes the proxy of an https URL from `HTTP_PROXY`;
+  `HTTPS_PROXY`, which neither fetch(1) nor pkg(8) reads, is not passed.
+  crate.5 has an ENVIRONMENT section that says so, and which variables
+  crate keeps at all.
+
+#### Changed
+
+- `Util::execCommand`, `execCommandGetStatus`, `execCommandLogged` and
+  `fetchUrl` take an optional list of variables added to the child's
+  environment (execve instead of execv when it is not empty).
+- `docs/security-command-paths.md` (and `.uk.md`): the list of the
+  variables crate keeps was out of date (no `NO_COLOR`, `XDG_*`, `HOME`);
+  it now also describes the proxy and TLS variables.
+
 ## [1.1.115] — 2026-12-08
 
 **CI starts jails at last: a FreeBSD smoke job runs `crate create` and

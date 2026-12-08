@@ -31,13 +31,37 @@ This follows the same pattern as FreeBSD's system `<paths.h>` which defines
 
 On startup, before any other operations, crate:
 
-1. Saves `TERM`, `DISPLAY`, `WAYLAND_DISPLAY`, `LANG`, `XAUTHORITY`
-2. Clears the entire environment (`environ = empty_env`)
-3. Sets a safe `PATH` from `_PATH_DEFPATH` (`/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin`)
-4. Restores only the saved safe variables
+1. Saves `TERM`, `DISPLAY`, `WAYLAND_DISPLAY`, `LANG`, `XAUTHORITY`, `NO_COLOR`,
+   `XDG_RUNTIME_DIR`, `XDG_CURRENT_DESKTOP`
+2. Keeps the proxy and TLS variables of fetch(3) aside (since 1.1.116, see below)
+3. Clears the entire environment (`environ = empty_env`)
+4. Sets a safe `PATH` from `_PATH_DEFPATH` (`/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin`),
+   `HOME` from the password database and `SHELL=/bin/sh`
+5. Restores only the variables saved in step 1
 
 This prevents `LD_PRELOAD`, `LD_LIBRARY_PATH`, and other dangerous variables from
 being inherited by child processes.
+
+The variables of step 2 are the ones fetch(3) reads for the way to a server:
+`HTTP_PROXY`, `http_proxy`, `HTTP_PROXY_AUTH`, `NO_PROXY`, `no_proxy`,
+`SOCKS5_PROXY`, `FETCH_BIND_ADDRESS` and the `SSL_*` ones (`SSL_CA_CERT_FILE`,
+`SSL_CA_CERT_PATH`, `SSL_CLIENT_CERT_FILE`, `SSL_CLIENT_KEY_FILE`,
+`SSL_CRL_FILE`, `SSL_NO_TLS1*`, `SSL_NO_VERIFY_HOSTNAME`, `SSL_NO_VERIFY_PEER`).
+They are not put back into crate's environment, which jails inherit. Only the
+commands of `crate create` that download get them, through `execve`'s
+environment (not argv, where `ps` would show a proxy password):
+
+- fetch(1) of base.txz and of a spec or template given as a URL;
+- the host's pkg(8) for `--use-pkgbase`;
+- pkg(8) in the create-time chroot. A file or directory the variables name
+  (a CA bundle) is a host path the chroot cannot see: it is copied into a
+  private directory of the chroot's `/tmp` for the pkg(8) commands and removed
+  before the image is packed.
+
+Note that fetch(3) takes the proxy of an `https://` URL from `HTTP_PROXY`:
+`HTTPS_PROXY` is read by neither fetch(1) nor pkg(8). Nothing else — `crate
+run`, hooks, `crate update --pkg-only` (pkg(8) inside the running jail, with
+the jail's network) — sees these variables.
 
 ### 3. `execv` instead of `execvp`
 

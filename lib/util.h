@@ -110,8 +110,13 @@ public:
 namespace Util {
 
 // exec-based execution: no shell involved, immune to command injection
-void execCommand(const std::vector<std::string> &argv, const std::string &what);
-int execCommandGetStatus(const std::vector<std::string> &argv, const std::string &what); // returns raw wait status
+// 1.1.116: `env` — "NAME=value" entries added to the child's environment
+// (crate's own otherwise; an entry replaces crate's of the same name).
+// For the proxy / TLS variables of the commands that download (NetEnv).
+void execCommand(const std::vector<std::string> &argv, const std::string &what,
+                 const std::vector<std::string> &env = {});
+int execCommandGetStatus(const std::vector<std::string> &argv, const std::string &what,
+                         const std::vector<std::string> &env = {}); // returns raw wait status
 int execCommandQuietStatus(const std::vector<std::string> &argv, const std::string &what); // 1.1.110: no output at all
 std::string execCommandGetOutput(const std::vector<std::string> &argv, const std::string &what);
 // Like execCommand but redirects child stdout AND stderr to logFile
@@ -119,7 +124,7 @@ std::string execCommandGetOutput(const std::vector<std::string> &argv, const std
 // thrown Exception's message includes the log path so the operator
 // can find the captured output.
 void execCommandLogged(const std::vector<std::string> &argv, const std::string &what,
-                       const std::string &logFile);
+                       const std::string &logFile, const std::vector<std::string> &env = {});
 // 1.1.37: like execCommand but feeds `input` to the child's stdin
 // through a pipe (no temp file). Used for `pfctl -f -` so rule text
 // never touches a predictable /tmp path writable by other users.
@@ -175,7 +180,9 @@ std::string shellQuote(const std::string &arg);
 std::string safePath(const std::string &path, const std::string &requiredPrefix, const std::string &what);
 std::string randomHex(int bytes);
 bool isUrl(const std::string &str);
-std::string fetchUrl(const std::string &url, const std::string &destDir); // returns path to downloaded file
+// returns path to downloaded file; 1.1.116: `env` as for execCommand (NetEnv::forHost())
+std::string fetchUrl(const std::string &url, const std::string &destDir,
+                     const std::vector<std::string> &env = {});
 std::string sha256hex(const std::string &input);
 bool interfaceExists(const std::string &ifaceName);
 
