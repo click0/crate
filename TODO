@@ -731,6 +731,14 @@ The bhyve/VM track is in TODO2.
   WITH_LIBVNCSERVER, WITH_LIBSEAT): 1.1.117 found WITH_X11 +
   WITH_LIBVNCSERVER and WITH_LIBSEAT broken. freebsd-build-lite.yml could build once
   more with every flag the port can turn on.
+* (LOW, found by 1.1.121) the production objects (lib/, cli/, daemon/,
+  snmpd/, hub/ for crate, crated, crate-snmpd, crate-hub) have no header
+  dependency tracking — only the unit-test objects get -MMD -MP. An
+  incremental build after a header change links objects of two struct
+  layouts: in the 1.1.121 VM build crated died at start (copying
+  Crated::Config threw length_error) until every object was rebuilt.
+  CI and the port build from clean. Fix: -MMD -MP on the production
+  compile and `-include` of the .d files, as for the tests.
 * (LOW) freebsd-build.yml (full) is manual-only and has not run since
   2026-06. Since 1.1.120 the functional suite runs in the smoke job on
   every pull request; tests/ci-verify.sh is what only the full job
