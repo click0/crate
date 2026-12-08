@@ -924,7 +924,10 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         std::cerr << rang::fg::yellow << "warning: " << w << rang::style::reset << std::endl;
       LOG("thin jail: writable layer from FreeBSD " << manifest.osrelease << "; mounting "
           << manifest.hostDirs.size() << " host directories read-only")
-      for (auto &[target, source] : ThinJailPure::mountPlan(jailPath, manifest.hostDirs)) {
+      // 1.1.121: not a structured binding — ERR's lambda captures `source`
+      for (auto &tm : ThinJailPure::mountPlan(jailPath, manifest.hostDirs)) {
+        const auto &target = tm.first;
+        const auto &source = tm.second;
         if (!Util::Fs::dirExists(source)) {
           if (ThinJailPure::isOptionalHostDir(source)) {
             LOG("thin jail: host directory " << source << " does not exist — skipped")
