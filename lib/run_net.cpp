@@ -25,6 +25,7 @@
 #include <fcntl.h>    // 1.1.83
 #include <unistd.h>   // 1.1.82: usleep
 
+#include <fstream>    // 1.1.121: jailNameserver
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -223,6 +224,56 @@ static void setInetAddrPrivopsOrLocal(const std::string &iface,
   IfconfigOps::setInetAddr(iface, addr, prefixLen);
 }
 
+// 1.1.121: shared by run.cpp and crated (set_jail_fw), so both see the
+// host the same way.
+IpfwJailPure::Layout ipfwLayout() {
+  IpfwJailPure::Layout l;
+  l.inBase = fwRuleRangeInBase;
+  l.outBase = fwRuleRangeOutBase;
+  l.slotSize = fwSlotSize;
+  return l;
+}
+
+Gateway6 detectGateway6(const std::string &fallbackIface) {
+  Gateway6 g;
+  try {
+    auto elts6 = Util::splitString(
+      Util::execPipelineGetOutput(
+        {{CRATE_PATH_NETSTAT, "-rn", "-f", "inet6"}, {CRATE_PATH_GREP, "^default"}, {CRATE_PATH_SED, "s| *| |"}},
+        "determine host's IPv6 gateway interface"),
+      " ");
+    if (elts6.size() >= 4)
+      g.iface = Util::stripTrailingSpace(elts6[3]);
+  } catch (...) {
+  }
+  if (g.iface.empty()) {
+    g.iface = fallbackIface;
+    g.fromFallback = true;
+  }
+  for (auto &addr : Net::getIfaceIp6Addresses(g.iface))
+    if (std::get<2>(addr) == "global") {
+      g.ip = std::get<0>(addr);
+      g.prefix = std::get<1>(addr);
+      break;
+    }
+  return g;
+}
+
+std::string jailNameserver(bool *viaForwarder) {
+  if (viaForwarder) *viaForwarder = false;
+  auto ns = Net::getNameserverIp();
+  if (!RunPure::isLoopbackResolver(ns)) return ns;
+  std::string forwardConf;
+  {
+    std::ifstream f("/var/unbound/forward.conf");
+    if (f.is_open()) { std::ostringstream b; b << f.rdbuf(); forwardConf = b.str(); }
+  }
+  auto forwarders = RunPure::unboundForwarders(forwardConf);
+  if (forwarders.empty()) return "";
+  if (viaForwarder) *viaForwarder = true;
+  return forwarders[0];
+}
+
 GatewayInfo detectGateway() {
   GatewayInfo gw;
 
@@ -262,13 +313,11 @@ static std::string epairNumToIp(unsigned epairNum, unsigned ipIdx) {
   // Each container pair (host-side + jail-side) needs 2 IPs from a /31 subnet.
   // Starting offset 100 avoids .0 (network) and .1 (common gateway).
   // Maximum concurrent containers: (2^24 - 100) / 2 = ~8,388,558.
-  unsigned ip = 100 + 2*epairNum + ipIdx;
-  if (ip >= (1u << 24))
+  // 1.1.121: computed by RunPure::epairIp4, which crated uses too
+  auto ip = RunPure::epairIp4(epairNum, ipIdx);
+  if (ip.empty())
     ERR("epair number " << epairNum << " exceeds 10.0.0.0/8 address space capacity")
-  unsigned ip1 = ip & 0xFF;
-  unsigned ip2 = (ip >> 8) & 0xFF;
-  unsigned ip3 = (ip >> 16) & 0xFF;
-  return STR("10." << ip3 << "." << ip2 << "." << ip1);
+  return ip;
 }
 
 EpairInfo createEpair(int jid, const std::string &jidStr,
@@ -398,12 +447,18 @@ void deleteIpfwNatPrivopsOrLocal(unsigned natId) {
 // per host, whoever needs it: NAT-mode jails and, since 1.1.83, bridge
 // jails on a network_pool with ipfw as the backend. sharedMode as for
 // setupFirewallRules.
+// 1.1.121: the commands are IpfwJailPure::sharedNatUp's (crated composes
+// the same for set_jail_fw).
 static void acquireSharedNat(const GatewayInfo &gw, int sharedMode) {
-  auto natS = std::to_string(fwRuleRangeOutBase);
+  IpfwJailPure::Host h;
+  h.iface = gw.iface;
+  h.ip = gw.hostIP;
+  IpfwJailPure::Plan up;
+  if (auto e = IpfwJailPure::sharedNatUp(ipfwLayout(), h, up); !e.empty())
+    ERR("the shared NAT: " << e)
   auto create = [&]() {
-    ipfwExec({"nat", natS, "config", "ip", gw.hostIP}, "configure the shared NAT instance");
-    ipfwExec({"add", natS, "nat", natS, "all", "from", "any", "to", gw.hostIP, "in", "recv", gw.iface},
-             "add the shared inbound NAT rule");
+    for (auto &c : up.cmds)
+      ipfwExec(c, "set up the shared NAT instance");
   };
   if (sharedMode == 0) {
     std::unique_ptr<Ctx::FwUsers> fwUsers(Ctx::FwUsers::lock());
@@ -429,16 +484,21 @@ static void releaseSharedNatRoot() {
 
 RunAtEnd setupBridgeIpfwNat(const std::string &jailIp, const GatewayInfo &gw,
                             unsigned fwSlot, int sharedMode) {
-  auto ruleOutNo = fwRuleRangeOutBase + fwSlot * fwSlotSize + 1;
+  IpfwJailPure::Host h;
+  h.iface = gw.iface;
+  h.ip = gw.hostIP;
+  IpfwJailPure::Plan plan;
+  if (auto e = IpfwJailPure::bridgeOutbound(ipfwLayout(), h, fwSlot, jailIp, plan); !e.empty())
+    ERR("auto-fw[ipfw]: " << e)
   acquireSharedNat(gw, sharedMode);
-  RunAtEnd cleanup([ruleOutNo, sharedMode]() {
-    removeIpfwRulePrivopsOrLocal(ruleOutNo, "destroy firewall rule");
+  RunAtEnd cleanup([rules = plan.rules, sharedMode]() {
+    for (auto r : rules)
+      removeIpfwRulePrivopsOrLocal(r, "destroy firewall rule");
     if (sharedMode == 0)
       releaseSharedNatRoot();
   });
-  ipfwExec({"add", std::to_string(ruleOutNo), "nat", std::to_string(fwRuleRangeOutBase),
-            "all", "from", jailIp, "to", "any", "out", "xmit", gw.iface},
-           "add the jail's outbound NAT rule");
+  for (auto &c : plan.cmds)
+    ipfwExec(c, "add the jail's outbound NAT rule");
   return cleanup;
 }
 
@@ -459,6 +519,16 @@ void setInet6AddrPrivopsOrLocal(const std::string &iface, const std::string &add
   IfconfigOps::setInet6Addr(iface, addr, prefixLen);
 }
 
+// 1.1.121: what the spec forwards, in IpfwJailPure's form
+static std::vector<IpfwJailPure::PortMap> inboundMaps(const Spec::NetOptDetails &net) {
+  std::vector<IpfwJailPure::PortMap> maps;
+  for (auto &rp : net.inboundPortsTcp)
+    maps.push_back({"tcp", rp.first.first, rp.first.second, rp.second.first, rp.second.second});
+  for (auto &rp : net.inboundPortsUdp)
+    maps.push_back({"udp", rp.first.first, rp.first.second, rp.second.first, rp.second.second});
+  return maps;
+}
+
 RunAtEnd setupFirewallRules(const Spec &spec, const EpairInfo &epair,
                             const GatewayInfo &gw, unsigned fwSlot,
                             const std::string &nameserverIp,
@@ -475,166 +545,80 @@ RunAtEnd setupFirewallRules(const Spec &spec, const EpairInfo &epair,
   // setuid mode. Two shapes seen at call sites here:
   //   * `nat <N> config <body>` -> ConfigureIpfwNat verb
   //   * `add <N> <action> <body>` -> AddIpfwRule verb
-  // Anything else (shouldn't happen in this function) falls
-  // through to the bare exec path with a warning.
-  auto execFW = [](const std::vector<std::string> &fwargs) {
-    std::string sock = PrivOpsClient::detectSocketPath();
-    if (!sock.empty()) {
-      if (fwargs.size() >= 3 && fwargs[0] == "nat" && fwargs[2] == "config") {
-        unsigned natNum = 0;
-        try { natNum = (unsigned)std::stoul(fwargs[1]); }
-        catch (...) { ERR2("run_net", "privops configure_ipfw_nat: bad nat number '" << fwargs[1] << "'") }
-        std::string config;
-        for (std::size_t i = 3; i < fwargs.size(); i++) {
-          if (i > 3) config += " ";
-          config += fwargs[i];
-        }
-        auto resp = PrivOpsClient::sendRequest(sock,
-            PrivOpsClient::buildConfigureIpfwNat(natNum, config));
-        if (!resp.transportError.empty())
-          ERR2("run_net", "privops configure_ipfw_nat " << natNum
-               << " transport error: " << resp.transportError)
-        if (resp.status >= 400)
-          ERR2("run_net", "privops configure_ipfw_nat " << natNum
-               << " failed (status " << resp.status << "): " << resp.body)
-        return;
-      }
-      if (fwargs.size() >= 3 && fwargs[0] == "add") {
-        unsigned ruleNum = 0;
-        try { ruleNum = (unsigned)std::stoul(fwargs[1]); }
-        catch (...) { ERR2("run_net", "privops add_ipfw_rule: bad rule number '" << fwargs[1] << "'") }
-        std::string action = fwargs[2];
-        std::string body;
-        for (std::size_t i = 3; i < fwargs.size(); i++) {
-          if (i > 3) body += " ";
-          body += fwargs[i];
-        }
-        auto resp = PrivOpsClient::sendRequest(sock,
-            PrivOpsClient::buildAddIpfwRule(/*set=*/0, ruleNum, action, body));
-        if (!resp.transportError.empty())
-          ERR2("run_net", "privops add_ipfw_rule " << ruleNum
-               << " transport error: " << resp.transportError)
-        if (resp.status >= 400)
-          ERR2("run_net", "privops add_ipfw_rule " << ruleNum
-               << " failed (status " << resp.status << "): " << resp.body)
-        return;
-      }
-      // Unknown shape — log and fall through to bare exec
-      // (which will fail loudly under rootless rather than
-      // silently dropping the firewall configuration).
-      WARN("execFW: privops socket detected but argv shape unknown; "
-           "falling back to bare ipfw exec (rootless will likely fail): "
-           << fwargs[0])
-    }
-    auto argv = std::vector<std::string>{CRATE_PATH_IPFW, "-q"};
-    argv.insert(argv.end(), fwargs.begin(), fwargs.end());
-    Util::execCommand(argv, "firewall rule");
-  };
+  // 1.1.121: the shared ipfwExec. Only root without crated, and a crated
+  // older than 1.1.121 (no set_jail_fw), get here: crate(1) asks
+  // set_jail_fw for the rules otherwise (setJailFwPrivops).
 
-  bool hasV6 = !ipv6Addr.empty();
-  auto fwRuleInNo  = fwRuleRangeInBase + fwSlot * fwSlotSize + 1;
-  auto fwNatInNo = fwRuleInNo;
-  auto fwNatOutCommonNo = fwRuleRangeOutBase;
-  auto fwRuleOutNo = fwRuleRangeOutBase + fwSlot * fwSlotSize + 1;
+  // 1.1.121: the rules are IpfwJailPure::natMode's — crated composes the
+  // same for set_jail_fw. One IN rule and NAT instance per slot (the
+  // redirect_port table), one OUT rule (+1 for IPv6) through the shared
+  // outbound NAT.
+  IpfwJailPure::Host h;
+  h.iface = gw.iface;
+  h.ip = gw.hostIP;
+  h.lan = gw.hostLAN;
+  h.nameserver = nameserverIp;
+  h.iface6 = ipv6Iface;
+  h.lan6 = hostLan6;
+  IpfwJailPure::NatJail j;
+  j.slot = fwSlot;
+  j.ip = epair.ipB;
+  j.ip6 = ipv6Addr;
+  j.inbound = inboundMaps(*optionNet);
+  j.outbound = optionNet->allowOutbound();
+  j.outDns = optionNet->outboundDns;
+  j.outHost = optionNet->outboundHost;
+  j.outLan = optionNet->outboundLan;
+  IpfwJailPure::Plan plan;
+  if (auto e = IpfwJailPure::natMode(ipfwLayout(), h, j, plan); !e.empty())
+    ERR("firewall rules: " << e)
 
-  auto ruleInS  = std::to_string(fwRuleInNo);
-  auto natInS   = std::to_string(fwNatInNo);
-  auto ruleOutS = std::to_string(fwRuleOutNo);
-  auto natOutCommonS  = std::to_string(fwNatOutCommonNo);
+  // 1.1.83: no IPv6 rule for inbound. This used to add `fwd <jail6>,<port> …
+  // to me6 <port> in`: ipfw's fwd changes the next hop, not the
+  // destination, and ignores the port for an address that is not
+  // local — the jail got packets addressed to the host and dropped
+  // them. The IPv6 port forwards are pf rdr lines in the jail's anchor
+  // (run.cpp, AutoFwPure::formatRdr6AnchorLine).
 
-  // IN rules for this epair
-  if (optionNet->allowInbound()) {
-    auto rangeToStr = [](const Spec::NetOptDetails::PortRange &range) {
-      return range.first == range.second ? STR(range.first) : STR(range.first << "-" << range.second);
-    };
-    // build nat config argv incrementally
-    std::vector<std::string> natConfig = {"nat", natInS, "config"};
-    for (auto &rangePair : optionNet->inboundPortsTcp) {
-      natConfig.insert(natConfig.end(), {"redirect_port", "tcp",
-        epair.ipB + ":" + rangeToStr(rangePair.second),
-        gw.hostIP + ":" + rangeToStr(rangePair.first)});
-    }
-    for (auto &rangePair : optionNet->inboundPortsUdp) {
-      natConfig.insert(natConfig.end(), {"redirect_port", "udp",
-        epair.ipB + ":" + rangeToStr(rangePair.second),
-        gw.hostIP + ":" + rangeToStr(rangePair.first)});
-    }
-    execFW(natConfig);
-    // create firewall rules: one per port range
-    for (auto &rangePair : optionNet->inboundPortsTcp) {
-      execFW({"add", ruleInS, "nat", natInS, "tcp", "from", "any", "to", gw.hostIP, rangeToStr(rangePair.first), "in", "recv", gw.iface});
-      execFW({"add", ruleInS, "nat", natInS, "tcp", "from", epair.ipB, rangeToStr(rangePair.second), "to", "any", "out", "xmit", gw.iface});
-    }
-    for (auto &rangePair : optionNet->inboundPortsUdp) {
-      execFW({"add", ruleInS, "nat", natInS, "udp", "from", "any", "to", gw.hostIP, rangeToStr(rangePair.first), "in", "recv", gw.iface});
-      execFW({"add", ruleInS, "nat", natInS, "udp", "from", epair.ipB, rangeToStr(rangePair.second), "to", "any", "out", "xmit", gw.iface});
-    }
-
-    // 1.1.83: no IPv6 rule here. This used to add `fwd <jail6>,<port> …
-    // to me6 <port> in`: ipfw's fwd changes the next hop, not the
-    // destination, and ignores the port for an address that is not
-    // local — the jail got packets addressed to the host and dropped
-    // them. The IPv6 port forwards are pf rdr lines in the jail's anchor
-    // (run.cpp, AutoFwPure::formatRdr6AnchorLine).
-  }
-
-  // OUT common rules
-  if (optionNet->allowOutbound())
-    acquireSharedNat(gw, sharedMode);   // 1.1.83: shared with setupBridgeIpfwNat
-
-  // OUT per-epair rules: 1. whitewashes, 2. bans, 3. nats
-  if (optionNet->allowOutbound()) {
-    if (optionNet->outboundDns) {
-      execFW({"add", ruleOutS, "nat", natOutCommonS, "udp", "from", epair.ipB, "to", nameserverIp, "53", "out", "xmit", gw.iface});
-      execFW({"add", ruleOutS, "allow", "udp", "from", epair.ipB, "to", nameserverIp, "53"});
-    }
-    execFW({"add", ruleOutS, "deny", "udp", "from", epair.ipB, "to", "any", "53"});
-    if (!optionNet->outboundHost)
-      execFW({"add", ruleOutS, "deny", "ip", "from", epair.ipB, "to", "me"});
-    if (!optionNet->outboundLan)
-      execFW({"add", ruleOutS, "deny", "ip", "from", epair.ipB, "to", gw.hostLAN});
-    execFW({"add", ruleOutS, "nat", natOutCommonS, "all", "from", epair.ipB, "to", "any", "out", "xmit", gw.iface});
-  }
-
-  // IPv6 outbound rules (no NAT — IPv6 uses global addresses)
-  unsigned fwRule6OutNo = 0;
-  if (hasV6 && optionNet->allowOutbound()) {
-    fwRule6OutNo = fwRuleRangeOutBase + fwSlot * fwSlotSize + 2;
-    auto rule6S = std::to_string(fwRule6OutNo);
-    auto v6Iface = ipv6Iface.empty() ? gw.iface : ipv6Iface;
-    if (optionNet->outboundDns)
-      execFW({"add", rule6S, "allow", "udp", "from", ipv6Addr, "to", "any", "53"});
-    execFW({"add", rule6S, "deny", "udp", "from", ipv6Addr, "to", "any", "53"});
-    if (!optionNet->outboundHost)
-      execFW({"add", rule6S, "deny", "ip6", "from", ipv6Addr, "to", "me6"});
-    // 1.1.83: `outbound` without `lan` was an IPv4-only promise
-    if (!optionNet->outboundLan && !hostLan6.empty())
-      execFW({"add", rule6S, "deny", "ip6", "from", ipv6Addr, "to", hostLan6});
-    execFW({"add", rule6S, "allow", "ip6", "from", ipv6Addr, "to", "any", "out", "xmit", v6Iface});
-    execFW({"add", rule6S, "allow", "ip6", "from", "any", "to", ipv6Addr, "in", "recv", v6Iface});
-  }
-
-  // cleanup callback
-  return RunAtEnd([fwRuleInNo, fwRuleOutNo, fwRule6OutNo, hasV6, optionNet, sharedMode]() {
-    if (optionNet->allowInbound()) {
-      removeIpfwRulePrivopsOrLocal(fwRuleInNo, "destroy firewall rule");
-      deleteIpfwNatPrivopsOrLocal(fwRuleInNo);   // 1.1.83: the redirect_port instance (same number)
-    }
-    if (optionNet->allowOutbound()) {
-      removeIpfwRulePrivopsOrLocal(fwRuleOutNo, "destroy firewall rule");
-      if (hasV6 && fwRule6OutNo > 0) {
-        try {
-          removeIpfwRulePrivopsOrLocal(fwRule6OutNo, "destroy IPv6 firewall rule");
-        } catch (const std::exception &e) {
-          WARN("failed to delete IPv6 firewall rule " << fwRule6OutNo << ": " << e.what())
-        }
-      }
-      // 1.1.57: rootless leaves this to release_fw_lease.
-      // 1.1.83: net.inet.ip.forwarding is the lease's (releaseForwardingRoot)
-      if (sharedMode == 0)
-        releaseSharedNatRoot();
-    }
+  // cleanup callback, armed before the first rule
+  RunAtEnd cleanup([plan, sharedMode]() {
+    for (auto r : plan.rules)
+      removeIpfwRulePrivopsOrLocal(r, "destroy firewall rule");
+    for (auto n : plan.nats)
+      deleteIpfwNatPrivopsOrLocal(n);   // 1.1.83: the redirect_port instance (same number)
+    // 1.1.57: rootless leaves the shared NAT to release_fw_lease.
+    // 1.1.83: net.inet.ip.forwarding is the lease's (releaseForwardingRoot)
+    if (plan.sharedNat && sharedMode == 0)
+      releaseSharedNatRoot();
   });
+  if (plan.sharedNat)
+    acquireSharedNat(gw, sharedMode);   // 1.1.83: shared with setupBridgeIpfwNat
+  for (auto &c : plan.cmds)
+    ipfwExec(c, "firewall rule");
+  return cleanup;
+}
+
+// 1.1.121: the jail's ipfw rules through crated's set_jail_fw. crated
+// composes them (from the slot of the jail's lease, the jail's epair or
+// pool address and its own view of the host), keeps them with the lease
+// and removes them with it — the caller has no cleanup to arm and does
+// not touch the shared NAT. Returns false when crated predates the verb;
+// the caller then falls back to setupFirewallRules / setupBridgeIpfwNat.
+bool setJailFwPrivops(const PrivOpsPure::SetJailFwReq &req) {
+  std::string sock = PrivOpsClient::detectSocketPath();
+  if (sock.empty()) return false;
+  auto resp = PrivOpsClient::sendRequest(sock, PrivOpsClient::buildSetJailFw(req));
+  if (!resp.transportError.empty())
+    ERR("privops set_jail_fw transport error: " << resp.transportError)
+  if (resp.status == 404 && resp.body.find("unknown or missing 'verb'") != std::string::npos)
+    return false;
+  if (resp.status >= 400)
+    ERR("privops set_jail_fw failed (status " << resp.status << "): " << resp.body)
+  return true;
+}
+
+std::vector<IpfwJailPure::PortMap> inboundPortMaps(const Spec::NetOptDetails &net) {
+  return inboundMaps(net);
 }
 
 //

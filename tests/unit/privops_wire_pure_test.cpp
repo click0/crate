@@ -598,6 +598,7 @@ ATF_TEST_CASE_BODY(dispatch_covers_every_verb) {
     Verb::ApplyDevfsRules,                                        // 1.1.62
     Verb::MountTmpfs,                                             // 1.1.63
     Verb::MountDevfs,                                             // 1.1.76
+    Verb::SetJailFw,                                              // 1.1.121
   };
   for (auto v : verbs) {
     auto r = parseValidateAndDispatch(v, "{}");
@@ -843,6 +844,19 @@ ATF_TEST_CASE_BODY(parse_1141_verbs_and_rctl_limits) {
                  std::string(R"({"jid":9,"slot":3,"fwd4_users":2,"fwd6_users":0,"nat_users":1})"));
   ATF_REQUIRE_EQ(formatReleaseFwLeaseSuccess(9, true, 1, 0, 0),
                  std::string(R"({"jid":9,"released":true,"fwd4_users":1,"fwd6_users":0,"nat_users":0})"));
+
+  // 1.1.121: set_jail_fw
+  PrivOpsPure::SetJailFwReq fw;
+  ATF_REQUIRE_EQ(parseSetJailFw(R"({"jid":9,"kind":"nat","epair":"epair2a","inbound":"tcp/8080/80","outbound":true,"out_dns":true})", fw),
+                 std::string());
+  ATF_REQUIRE_EQ(fw.jid, 9u); ATF_REQUIRE_EQ(fw.epair, std::string("epair2a"));
+  ATF_REQUIRE_EQ(fw.inbound, std::string("tcp/8080/80"));
+  ATF_REQUIRE(fw.outbound); ATF_REQUIRE(fw.outDns); ATF_REQUIRE(!fw.outHost); ATF_REQUIRE(!fw.ipv6);
+  ATF_REQUIRE(!parseSetJailFw(R"({"jid":9})", fw).empty());   // kind
+  ATF_REQUIRE_EQ(parseValidateAndDispatch(Verb::SetJailFw, R"({"jid":9,"kind":"bridge","jail_ip":"10.66.0.3"})").status, 501);
+  ATF_REQUIRE_EQ(parseValidateAndDispatch(Verb::SetJailFw, R"({"jid":9,"kind":"bridge","jail_ip":"me"})").status, 400);
+  ATF_REQUIRE_EQ(formatSetJailFwSuccess(9, 3, {10031, 50031}),
+                 std::string(R"({"jid":9,"slot":3,"rules":[10031,50031]})"));
   long v = -5;
   ATF_REQUIRE_EQ(extractLongField(formatAcquireFwLeaseSuccess(9, -1, 2, 2, 0), "slot", v), std::string(kPresent));
   ATF_REQUIRE_EQ(v, -1L);

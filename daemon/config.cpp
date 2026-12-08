@@ -5,6 +5,7 @@
 #include "ws_pure.h"           // 1.1.99: checkConsoleTls
 #include "../lib/auth_pure.h"
 #include "../lib/retune_pure.h"
+#include "../lib/ipfw_jail_pure.h"   // 1.1.121: rootless.inbound_ports
 
 #include <yaml-cpp/yaml.h>
 #include <iostream>   // 1.1.43: override warning
@@ -190,6 +191,28 @@ Config Config::load(const std::string &path) {
   // future grouping room.
   if (root["rootless_per_user"])
     cfg.rootlessPerUser = root["rootless_per_user"].as<bool>();
+  // 1.1.121: both list keys in the nested and the top-level form, as the
+  // sample has always shown share_source_prefixes (the top-level one was
+  // ignored until now)
+  auto readSharePrefixes = [&cfg](const YAML::Node &n) {
+    if (!n["share_source_prefixes"]) return;
+    cfg.shareSourcePrefixes.clear();
+    for (const auto &p : n["share_source_prefixes"])
+      cfg.shareSourcePrefixes.push_back(p.as<std::string>());
+  };
+  // 1.1.121: the host ports a per-user caller may forward
+  auto readInboundPorts = [&cfg](const YAML::Node &n) {
+    if (!n["inbound_ports"]) return;
+    if (!n["inbound_ports"].IsSequence())
+      throw std::runtime_error("inbound_ports: expected a list of ports or lo-hi ranges");
+    cfg.rootlessInboundPorts.clear();
+    for (const auto &p : n["inbound_ports"]) {
+      std::pair<unsigned, unsigned> r;
+      if (auto e = IpfwJailPure::parsePortRange(p.as<std::string>(), r); !e.empty())
+        throw std::runtime_error("inbound_ports: " + e);
+      cfg.rootlessInboundPorts.push_back(r);
+    }
+  };
   if (auto rl = root["rootless"]) {
     if (rl["per_user"])
       cfg.rootlessPerUser = rl["per_user"].as<bool>();
@@ -208,11 +231,8 @@ Config Config::load(const std::string &path) {
     // 1.1.86: replace the default allow-list of mount_nullfs source
     // prefixes when the operator lists their own (an empty list means
     // "only the caller's slice and home").
-    if (rl["share_source_prefixes"]) {
-      cfg.shareSourcePrefixes.clear();
-      for (const auto &p : rl["share_source_prefixes"])
-        cfg.shareSourcePrefixes.push_back(p.as<std::string>());
-    }
+    readSharePrefixes(rl);
+    readInboundPorts(rl);   // 1.1.121
   }
   // Top-level shorthand (avoids the `rootless:` block for operators
   // who only flip the toggle without changing pools).
@@ -220,7 +240,8 @@ Config Config::load(const std::string &path) {
   if (auto rl = root["rootless"]) {
     for (const char *k : {"zfs_master_prefix", "path_master_prefix",
                           "network_master_cidr_v4", "network_sub_prefix_len_v4",
-                          "network_master_cidr_v6", "network_sub_prefix_len_v6"})
+                          "network_master_cidr_v6", "network_sub_prefix_len_v6",
+                          "share_source_prefixes", "inbound_ports"})   // 1.1.121
       if (rl[k] && root[k])
         std::cerr << "crated.conf: both rootless." << k << " and top-level " << k
                   << " are set — the top-level value wins" << std::endl;
@@ -237,6 +258,8 @@ Config Config::load(const std::string &path) {
     cfg.networkMasterCidr6 = root["network_master_cidr_v6"].as<std::string>();
   if (root["network_sub_prefix_len_v6"])
     cfg.networkSubPrefixLen6 = root["network_sub_prefix_len_v6"].as<unsigned>();
+  readSharePrefixes(root);   // 1.1.121
+  readInboundPorts(root);
 
   // 0.9.14: privops Unix-socket listener (libnv transport).
   // Top-level form `privops_socket: ...` and nested form

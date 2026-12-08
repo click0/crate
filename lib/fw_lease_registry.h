@@ -19,6 +19,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <vector>
 
 class FwLeaseRegistry {
  public:
@@ -51,6 +52,35 @@ class FwLeaseRegistry {
   void   setLiveProbe(std::function<bool(unsigned jid)> probe);
   size_t reconcile();
 
+  // 1.1.121: the ipfw rules of a lease, installed and removed by crated.
+  // `ipfw` runs `ipfw -q <args>` and returns "" or the error; unset, the
+  // registry installs nothing and removes nothing (tests, a host without
+  // ipfw). Removal is best effort: release / reconcile never fail on it.
+  struct FwIo {
+    std::function<std::string(const std::vector<std::string> &args)> ipfw;
+  };
+  void setFwIo(FwIo io);
+
+  // What set_jail_fw composed for a lease: the jail's rules, and the
+  // shared NAT they need (brought up only if it is not up yet).
+  struct FwInstall {
+    IpfwJailPure::Plan plan;
+    IpfwJailPure::Plan sharedUp;
+    std::vector<IpfwJailPure::PortMap> inbound;
+  };
+  // Under the registry's lock: the lease of `jid` must hold a slot;
+  // `compose` sees it and the whole state (another lease's host ports)
+  // and fills `FwInstall` or returns an error. A lease that has rules
+  // already has them removed first. Whatever the slot's numbers held
+  // before (a crash before 1.1.121) is deleted, then the shared NAT and
+  // the plan are added; a failure takes back what was added. "" or the
+  // error; `status` is 409 for a missing lease or a clash, 500 for ipfw.
+  std::string installFw(unsigned jid,
+                        const std::function<std::string(const FwLeasePure::State &,
+                                                        const FwLeasePure::Entry &,
+                                                        FwInstall &)> &compose,
+                        int &status);
+
   size_t size() const;
 
   // 1.1.83: the sysctl side of a transition, shared with FwLeaseFile.
@@ -64,6 +94,11 @@ class FwLeaseRegistry {
   void applyTransitionLocked_(const FwLeasePure::Transition &t);
   void persistLocked_() const;
   size_t reconcileLocked_();   // 1.1.87: caller holds m_
+  // 1.1.121: caller holds m_
+  void runIgnoringLocked_(const std::vector<std::vector<std::string>> &cmds) const;
+  void removeFwLocked_(const FwLeasePure::Entry &e);
+  void maybeDropSharedNatLocked_();
+  FwIo                               fwIo_;
 
   std::string                        path_;
   SysctlIo                           io_;

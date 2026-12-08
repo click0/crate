@@ -7,6 +7,7 @@
 #include "control_socket_pure.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Crated {
@@ -134,6 +135,15 @@ struct Config {
   // defaults to the standard X11 socket dirs. Anything outside slice,
   // home and this list is refused for a per-user mount_nullfs source.
   std::vector<std::string> shareSourcePrefixes{"/tmp/.X11-unix", "/tmp/.ICE-unix"};
+
+  // 1.1.121 (TODO §1 HIGH): the host ports a per-user caller may forward
+  // to its NAT-mode jail (inbound-tcp / inbound-udp), as port ranges.
+  // `rootless.inbound_ports` in crated.conf, e.g. ["8000-8999", 443].
+  // Empty (the default): a per-user caller forwards none — a forwarded
+  // host port takes what arrives for the host on it (its sshd on 22,
+  // crated's API). Root and a deployment without rootless.per_user are
+  // not limited.
+  std::vector<std::pair<unsigned, unsigned>> rootlessInboundPorts;
 
   // Master IPv4 CIDR + sub-prefix length for per-user network
   // allocation. See PerUserNetPure::composeIpv4. Empty master

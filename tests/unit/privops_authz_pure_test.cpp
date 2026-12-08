@@ -137,9 +137,10 @@ ATF_TEST_CASE_BODY(authorize_host_global_verbs_allowed) {
   // 1.1.36: add_pf_rule left this group — its anchor names a jail (see
   // pf_anchor_verbs_name_scoped); an empty anchor is now a deny.
   ATF_REQUIRE(authorize(Verb::AddPfRule, "", "", e)        == Decision::DenyForeignAnchor);
-  ATF_REQUIRE(authorize(Verb::AddIpfwRule, "", "", e)      == Decision::Allow);
+  // 1.1.121: the free-form ipfw verbs left it too (set_jail_fw)
+  ATF_REQUIRE(authorize(Verb::AddIpfwRule, "", "", e)      == Decision::DenyHostFirewall);
   ATF_REQUIRE(authorize(Verb::CreateEpair, "", "", e)      == Decision::Allow);
-  ATF_REQUIRE(authorize(Verb::ConfigureIpfwNat, "", "", e) == Decision::Allow);
+  ATF_REQUIRE(authorize(Verb::ConfigureIpfwNat, "", "", e) == Decision::DenyHostFirewall);
   // configure_iface is jid-scoped (1.1.17), not host-global — see
   // configure_iface_jid_scoped; with no jid it is a deny under per-user.
 }
@@ -665,12 +666,13 @@ ATF_TEST_CASE_BODY(host_global_verbs_still_allowed) {
   auto foreign = fixedOwner(77, "web", 1001);   // someone else owns everything
   // genuinely host-global verbs are unaffected by the 1.1.17 tightening
   // (1.1.36 moved the pf anchor verbs out of this group — see below)
-  for (Verb v : {Verb::TeardownIface, Verb::AddIpfwRule,
+  for (Verb v : {Verb::TeardownIface,
                  Verb::SetIfaceUp, Verb::BridgeAddMember, Verb::CreateEpair,
-                 Verb::SetIfaceMac, Verb::DeleteIpfwNat, Verb::CreateBridge}) {   // 1.1.41
+                 Verb::SetIfaceMac, Verb::CreateBridge}) {   // 1.1.41
     ATF_REQUIRE(authorize(v, Request{}, e, foreign) == Decision::Allow);
   }
 }
+
 
 // --- 1.1.36: pf anchor verbs + attach_zfs jid ---
 
@@ -922,7 +924,35 @@ ATF_TEST_CASE_BODY(decision_reason_non_empty) {
   ATF_REQUIRE(!std::string(decisionReason(Decision::DenyForeignSource)).empty());
 }
 
+// 1.1.121: the free-form ipfw verbs reach the host's whole ruleset; a
+// per-user caller gets its jail's rules through set_jail_fw, which is
+// gated by the jail (strictly) and by the epair the rules are for
+ATF_TEST_CASE_WITHOUT_HEAD(ipfw_verbs_closed_set_jail_fw_gated);
+ATF_TEST_CASE_BODY(ipfw_verbs_closed_set_jail_fw_gated) {
+  auto e = env1000();
+  auto own = fixedOwner(77, "web", 1000);
+  for (Verb v : {Verb::AddIpfwRule, Verb::RemoveIpfwRule, Verb::ConfigureIpfwNat, Verb::DeleteIpfwNat})
+    ATF_REQUIRE(authorize(v, reqIface("", 77), e, own) == Decision::DenyHostFirewall);
+  ATF_REQUIRE(std::string(decisionReason(Decision::DenyHostFirewall)).find("set_jail_fw")
+              != std::string::npos);
+
+  auto l = fixedOwner(77, "web", 1000);
+  l.byIface = ifaceOwner("epair5a", 1000).byIface;
+  // own jail, own epair -> Allow; own jail, bridge jail (no epair) -> Allow
+  ATF_REQUIRE(authorize(Verb::SetJailFw, reqIface("epair5a", 77), e, l) == Decision::Allow);
+  ATF_REQUIRE(authorize(Verb::SetJailFw, reqIface("", 77), e, l) == Decision::Allow);
+  // own jail, another tenant's / an unregistered epair, a host NIC
+  ATF_REQUIRE(authorize(Verb::SetJailFw, reqIface("epair9a", 77), e, l) == Decision::DenyForeignIface);
+  ATF_REQUIRE(authorize(Verb::SetJailFw, reqIface("em0", 77), e, l) == Decision::DenyHostIface);
+  // another tenant's jail, or one in no registry (no bootstrap Allow)
+  auto theirs = fixedOwner(77, "web", 1001);
+  theirs.byIface = l.byIface;
+  ATF_REQUIRE(authorize(Verb::SetJailFw, reqIface("epair5a", 77), e, theirs) == Decision::DenyForeignJid);
+  ATF_REQUIRE(authorize(Verb::SetJailFw, reqIface("epair5a", 78), e, l) == Decision::DenyUnownedJid);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, ipfw_verbs_closed_set_jail_fw_gated);   // 1.1.121
   ATF_ADD_TEST_CASE(tcs, devfs_rules_only_private_range);          // 1.1.70
   ATF_ADD_TEST_CASE(tcs, devfs_rules_owner_of_the_ruleset);        // 1.1.70
   ATF_ADD_TEST_CASE(tcs, devfs_unhide_rule_refused_for_tenants);   // 1.1.70

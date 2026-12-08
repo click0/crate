@@ -104,15 +104,61 @@ Transition release(State &s, unsigned jid, bool &found) {
 }
 
 Transition reconcile(State &s, const std::function<bool(unsigned)> &isLive,
-                     size_t &dropped) {
+                     size_t &dropped,
+                     std::vector<std::pair<unsigned, Entry>> *droppedEntries) {
   dropped = 0;
   Counts before = counts(s);
   for (auto it = s.leases.begin(); it != s.leases.end();) {
     if (isLive(it->first)) { ++it; continue; }
+    if (droppedEntries) droppedEntries->emplace_back(it->first, it->second);
     it = s.leases.erase(it);
     dropped++;
   }
   return diff(before, counts(s));
+}
+
+unsigned sharedNatUsers(const State &s) {
+  unsigned n = 0;
+  for (auto &kv : s.leases)
+    if (kv.second.fw.installed && kv.second.fw.sharedNat) n++;
+  return n;
+}
+
+unsigned inboundClash(const State &s, unsigned jid, const IpfwJailPure::PortMap &m) {
+  for (auto &kv : s.leases) {
+    if (kv.first == jid || !kv.second.fw.installed) continue;
+    for (auto &o : kv.second.fw.inbound)
+      if (IpfwJailPure::hostPortsOverlap(o, m)) return kv.first;
+  }
+  return 0;
+}
+
+namespace {
+
+std::string csv(const std::vector<unsigned> &v) {
+  if (v.empty()) return "-";
+  std::string out;
+  for (auto n : v) out += (out.empty() ? "" : ",") + std::to_string(n);
+  return out;
+}
+
+bool parseCsv(const std::string &f, std::vector<unsigned> &out) {
+  out.clear();
+  if (f == "-") return true;
+  std::string cur;
+  for (size_t i = 0; i <= f.size(); i++) {
+    if (i == f.size() || f[i] == ',') {
+      long long v;
+      if (!parseInt(cur, 1, 65534, v)) return false;
+      out.push_back((unsigned)v);
+      cur.clear();
+    } else {
+      cur.push_back(f[i]);
+    }
+  }
+  return out.size() <= 64;
+}
+
 }
 
 std::string serialize(const State &s) {
@@ -128,6 +174,16 @@ std::string serialize(const State &s) {
       << (kv.second.fwd4 ? 1 : 0) << '\t' << (kv.second.fwd6 ? 1 : 0);
     if (pfil) o << '\t' << (kv.second.pfil ? 1 : 0);
     o << '\n';
+  }
+  // 1.1.121: what crated installed, after the leases it belongs to
+  if (!s.sharedRules.empty() || !s.sharedNats.empty())
+    o << "sharednat\t" << csv(s.sharedRules) << '\t' << csv(s.sharedNats) << '\n';
+  for (auto &kv : s.leases) {
+    const Fw &fw = kv.second.fw;
+    if (!fw.installed) continue;
+    const auto in = IpfwJailPure::formatPortMaps(fw.inbound);
+    o << "fw\t" << kv.first << '\t' << (fw.sharedNat ? 1 : 0) << '\t' << csv(fw.rules)
+      << '\t' << csv(fw.nats) << '\t' << (in.empty() ? "-" : in) << '\n';
   }
   return o.str();
 }
@@ -149,6 +205,33 @@ bool parse(const std::string &text, State &out, std::string &err) {
         && (f.size() == 4 || (f.size() >= 6 && f[4] == "origra6"))
         && (f.size() == 4 || f.size() == 6
             || (f.size() == 10 && f[6] == "origpfm" && f[8] == "origpfl"));
+    // 1.1.121: the shared NAT and the rules crated installed per lease
+    if (f[0] == "sharednat") {
+      if (f.size() != 3 || !parseCsv(f[1], st.sharedRules) || !parseCsv(f[2], st.sharedNats)) {
+        err = "line " + std::to_string(lineNo) + ": bad sharednat line";
+        return false;
+      }
+      continue;
+    }
+    if (f[0] == "fw") {
+      long long jid, shared;
+      Fw fw;
+      fw.installed = true;
+      if (f.size() != 6 || !parseInt(f[1], 1, kMaxJid, jid) || !parseInt(f[2], 0, 1, shared)
+          || !parseCsv(f[3], fw.rules) || !parseCsv(f[4], fw.nats)
+          || !(f[5] == "-" || IpfwJailPure::parsePortMaps(f[5], fw.inbound).empty())) {
+        err = "line " + std::to_string(lineNo) + ": bad fw line";
+        return false;
+      }
+      fw.sharedNat = shared == 1;
+      auto it = st.leases.find((unsigned)jid);
+      if (it == st.leases.end() || it->second.fw.installed) {
+        err = "line " + std::to_string(lineNo) + ": fw line for no lease, or a second one, of jid " + f[1];
+        return false;
+      }
+      it->second.fw = fw;
+      continue;
+    }
     if (origLine) {
       long long a, b, c = -1, pm = -1, pl = -1;
       if (!parseInt(f[1], -1, 1, a) || !parseInt(f[3], -1, 1, b)

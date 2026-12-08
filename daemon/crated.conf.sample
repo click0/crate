@@ -215,6 +215,19 @@ log:
 #     - /tmp/.ICE-unix
 
 ##
+## 1.1.121: the host ports a per-user caller may forward to its NAT-mode
+## jail (inbound-tcp / inbound-udp in its spec), as ports or lo-hi
+## ranges. crated composes the jail's ipfw rules itself (set_jail_fw); a
+## forwarded port takes what arrives for the HOST on it — its sshd on
+## 22, crated's own API — so a per-user caller forwards none unless the
+## operator lists them here, and never one another jail forwards
+## already. Root and a deployment without per_user are not limited.
+#
+# inbound_ports:
+#     - "8000-8999"
+#     - 443
+
+##
 ## Equivalent nested form. Useful if you want to keep all rootless
 ## knobs grouped:
 #
@@ -226,6 +239,7 @@ log:
 #     network_master_cidr_v6: "fd00:dead::/48"
 #     network_sub_prefix_len_v6: 64
 #     share_source_prefixes: [/tmp/.X11-unix, /tmp/.ICE-unix]
+#     inbound_ports: ["8000-8999", 443]
 
 ##
 ## --- 0.9.14: privops Unix-socket listener (libnv transport) ---

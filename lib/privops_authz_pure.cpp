@@ -299,6 +299,26 @@ Decision authorize(PrivOpsPure::Verb v,
     case V::ExecInJail:
       return checkOwnedJidStrict(req.jid, env, lookup);
 
+    // 1.1.121: the jail's ipfw rules, composed by crated: the jail must
+    // be the caller's (strictly — they go into the host's ipfw table) and
+    // so must the epair whose peer address they are written for. The
+    // lease (its slot) is checked by the handler.
+    case V::SetJailFw: {
+      Decision d = checkOwnedJidStrict(req.jid, env, lookup);
+      if (d != Decision::Allow || req.ifname.empty()) return d;
+      return checkOwnedIface(req.ifname, env, lookup);
+    }
+
+    // 1.1.121: the free-form ipfw verbs reach the host's whole ruleset —
+    // `ipfw add 1 deny ip from any to any` cuts the host off, a
+    // redirect_port can take its port 22, any rule number can be deleted.
+    // crate(1) sends set_jail_fw instead; these stay root's.
+    case V::AddIpfwRule:
+    case V::RemoveIpfwRule:
+    case V::ConfigureIpfwNat:
+    case V::DeleteIpfwNat:
+      return Decision::DenyHostFirewall;
+
     // Name-scoped verb. The jail name itself is brand-new and there's
     // nothing in the registry to compare against on create; the gate
     // for create_jail is below (path-prefix). destroy_jail gates on
@@ -377,8 +397,8 @@ Decision authorize(PrivOpsPure::Verb v,
     }
 
     default:
-      // Remaining host-global verbs (teardown_iface, set_iface_up,
-      // bridge_*, add_ipfw_rule, configure_ipfw_nat, create_epair, …)
+      // Remaining host-global verbs (create_epair, create_bridge, …;
+      // 1.1.121: not the free-form ipfw ones any more)
       // operate on shared host state with no tenant-specific target
       // the daemon can resolve today, so they stay host-wide —
       // consistent with privops being a single trust domain for the
@@ -444,7 +464,8 @@ const char *decisionReason(Decision d) {
     case Decision::DenyForeignAnchor:
       return "pf anchor is not a crate/<jail> anchor of a jail owned by the caller";
     case Decision::DenyUnownedJid:
-      return "jid is not registered to the caller (exec_in_jail requires a jail created through privops by the same operator)";
+      return "jid is not registered to the caller (exec_in_jail and set_jail_fw require a jail created "
+             "through privops by the same operator)";   // 1.1.121: set_jail_fw too
     case Decision::DenyForeignIface:
       return "interface is an epair half created by a different operator";
     case Decision::DenyHostIface:
@@ -456,6 +477,9 @@ const char *decisionReason(Decision d) {
              "use apply_devfs_rules with a private ruleset";
     case Decision::DenyLoginclassManaged:
       return "loginclass rctl limits are an administrator control; a per-user caller cannot set or clear them";
+    case Decision::DenyHostFirewall:
+      return "free-form ipfw rules reach the host's whole ruleset; a per-user caller gets its jail's rules "
+             "through set_jail_fw";
   }
   return "deny";
 }

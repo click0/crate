@@ -195,6 +195,12 @@ bool needsIp4Forwarding(bool natMode, bool bridgeIpAuto, bool poolConfigured);
 constexpr const char *kNatUlaPrefix = "fd00:c7a7:e";      // the /48 of NAT-mode jails
 std::string epairIp6(unsigned num, unsigned idx);
 
+// 1.1.121: the NAT-mode IPv4 /31 of epair pair `num` (lib/run_net.cpp's
+// §19 layout: 10.0.0.0/8 from offset 100, idx 0 = host side, 1 = jail
+// side), "" past the /8. crated derives a jail's address from its epair
+// with it (set_jail_fw) instead of taking one from the request.
+std::string epairIp4(unsigned num, unsigned idx);
+
 // 1.1.64 (TODO §17.7, firejail --noroot): the jail account the container
 // command runs as.
 //

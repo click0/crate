@@ -273,6 +273,11 @@ PrivOpsWirePure::DispatchResult handleCreateBridge(const PrivOpsPure::CreateBrid
 // the daemon has no registry.
 PrivOpsWirePure::DispatchResult handleAcquireFwLease(const PrivOpsPure::AcquireFwLeaseReq &r);
 PrivOpsWirePure::DispatchResult handleReleaseFwLease(const PrivOpsPure::ReleaseFwLeaseReq &r);
+// 1.1.121: the jail's ipfw rules, composed by crated and kept with its lease.
+// perUser: the caller is a per-user tenant (rootless.inbound_ports, its
+// block of network_pool).
+PrivOpsWirePure::DispatchResult handleSetJailFw(const PrivOpsPure::SetJailFwReq &r, uint32_t uid,
+                                                bool perUser);
 
 // 0.9.29: register the daemon's `rctl_umbrella:` config. Called
 // once at daemon startup. The umbrella rules apply after a
@@ -310,6 +315,8 @@ void setIfaceOwnerRegistry(::IfaceOwnerRegistry *registry);
 // that goes away gives its lease back). nullptr = the two verbs answer
 // 503 and rootless NAT / bridge forwarding is unavailable.
 void setFwLeaseRegistry(::FwLeaseRegistry *registry);
+// 1.1.121: crated.conf rootless.inbound_ports
+void setInboundPortsConfig(const std::vector<std::pair<unsigned, unsigned>> &ranges);
 
 // 1.1.98: load the devfs ruleset claims kept at `path` (the table crated
 // keeps of the private sets it filled through apply_devfs_rules, and for

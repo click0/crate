@@ -14,18 +14,36 @@
 
 #pragma once
 
+#include "ipfw_jail_pure.h"
+
 #include <cstddef>
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace FwLeasePure {
+
+// 1.1.121: the ipfw rules crated added for a lease (set_jail_fw). They
+// are the lease's: release, destroy_jail and a reconcile that finds the
+// jail dead remove them before the slot is free again — until 1.1.120
+// the client removed them, after its lease was gone, and a client that
+// died left them for the next jail drawing the slot.
+struct Fw {
+  bool installed = false;
+  bool sharedNat = false;                        // uses the shared outbound NAT
+  std::vector<unsigned> rules;                   // teardown: ipfw delete N
+  std::vector<unsigned> nats;                    // teardown: ipfw nat N delete
+  std::vector<IpfwJailPure::PortMap> inbound;    // the host ports it forwards
+};
 
 struct Entry {
   int  slot = -1;       // ipfw rule slot (>= 0) or -1 when not requested
   bool fwd4 = false;    // holds a net.inet.ip.forwarding reference
   bool fwd6 = false;    // holds a net.inet6.ip6.forwarding reference
   bool pfil = false;    // 1.1.85: holds a reference on the two bridge pfil sysctls
+  Fw   fw;              // 1.1.121
 };
 
 struct State {
@@ -45,6 +63,11 @@ struct State {
   // the member only with both).
   int origPfilMember = -1;
   int origPfilLocal = -1;
+  // 1.1.121: the shared outbound NAT instance crated set up (its rule
+  // and instance numbers), empty while it is not up. It goes with the
+  // last lease whose rules use it.
+  std::vector<unsigned> sharedRules;
+  std::vector<unsigned> sharedNats;
 };
 
 struct Counts {
@@ -92,8 +115,17 @@ Transition release(State &s, unsigned jid, bool &found);
 
 // Drop every lease whose jid `isLive` rejects. `dropped` receives the
 // count; the transition reports last4/last6 when the counts hit zero.
+// 1.1.121: `droppedEntries`, when given, receives what was dropped (its
+// firewall rules are still to be removed).
 Transition reconcile(State &s, const std::function<bool(unsigned jid)> &isLive,
-                     size_t &dropped);
+                     size_t &dropped,
+                     std::vector<std::pair<unsigned, Entry>> *droppedEntries = nullptr);
+
+// 1.1.121: leases whose installed rules use the shared NAT.
+unsigned sharedNatUsers(const State &s);
+// 1.1.121: the jid of another lease that already forwards a host port
+// `m` claims (same proto, ranges intersect), or 0.
+unsigned inboundClash(const State &s, unsigned jid, const IpfwJailPure::PortMap &m);
 
 // On-disk form (TSV):
 //   # crate fw leases v1
@@ -102,6 +134,9 @@ Transition reconcile(State &s, const std::function<bool(unsigned jid)> &isLive,
 // origra6: 1.1.83. origpfm / origpfl and the lease's fifth field: 1.1.85,
 // written only when a lease holds a pfil reference — a file without one
 // is still readable by an older crated.
+// 1.1.121, after the leases, only when crated installed rules:
+//   sharednat\t<rules csv>\t<nats csv>
+//   fw\t<jid>\t<shared 0|1>\t<rules csv|->\t<nats csv|->\t<inbound port maps|->
 std::string serialize(const State &s);
 bool parse(const std::string &text, State &out, std::string &err);
 

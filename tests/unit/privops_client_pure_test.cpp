@@ -285,6 +285,18 @@ ATF_TEST_CASE_BODY(builders_1141_round_trip) {
     PrivOpsPure::ReleaseFwLeaseReq rr;
     ATF_REQUIRE_EQ(PrivOpsNvPure::parseReleaseFwLease(fr, rr), std::string());
     ATF_REQUIRE_EQ(rr.jid, 9u);
+    // 1.1.121: set_jail_fw round-trips; false booleans and empty strings stay off the wire
+    PrivOpsPure::SetJailFwReq sj;
+    sj.jid = 9; sj.kind = "nat"; sj.epair = "epair4a"; sj.inbound = "udp/5000-5010/5000-5010";
+    sj.outbound = sj.outLan = sj.ipv6 = true;
+    auto fs = PrivOpsClient::buildSetJailFw(sj);
+    ATF_REQUIRE_EQ(fs.at("verb"), std::string("set_jail_fw"));
+    ATF_REQUIRE(fs.count("jail_ip") == 0); ATF_REQUIRE(fs.count("out_dns") == 0);
+    PrivOpsPure::SetJailFwReq sb;
+    ATF_REQUIRE_EQ(PrivOpsNvPure::parseSetJailFw(fs, sb), std::string());
+    ATF_REQUIRE_EQ(sb.epair, sj.epair); ATF_REQUIRE_EQ(sb.inbound, sj.inbound);
+    ATF_REQUIRE(sb.outbound); ATF_REQUIRE(sb.outLan); ATF_REQUIRE(sb.ipv6); ATF_REQUIRE(!sb.outDns);
+    ATF_REQUIRE_EQ(PrivOpsPure::validateSetJailFw(sb), std::string());
     auto i4 = PrivOpsClient::buildSetIfaceInetAddr("epair0a", "10.0.0.1", 24);
     ATF_REQUIRE(i4.count("inet6") == 0);   // wire identical to 0.9.25
     auto i6 = PrivOpsClient::buildSetIfaceInetAddr("epair0a", "fd00::1", 126, true);
