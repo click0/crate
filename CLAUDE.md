@@ -10,7 +10,7 @@ crate — контейнеризатор для FreeBSD: пакує застос
 Linux (так ганяє CI; FreeBSD-специфічний код тут не збирається, лише юніт-тести):
 
 ```sh
-sudo apt-get install -y g++ make libatf-dev kyua
+sudo apt-get install -y g++ make libatf-dev kyua libyaml-cpp-dev pkg-config
 make -j"$(nproc)" test-unit \
   TEST_CXXWARN="-Wall -Wextra -Wno-missing-field-initializers -Werror" \
   KYUA_FLAGS="-v parallelism=$(nproc)"
@@ -72,8 +72,11 @@ CI (`.github/workflows/`):
 - **Патерн `*_pure`**: логіку, яку можна перевірити без FreeBSD, виносять у
   `foo_pure.{h,cpp}` (без syscall-ів jail/ZFS/pf, без I/O), а `foo.cpp`
   робить I/O. Юніт-тести лінкують лише `*_pure`-об'єкти й ідуть на Linux.
-  `lib/spec.cpp` (yaml-cpp) у тести не лінкується — валідацію ключів
-  виносити в `SpecPure`.
+  Виняток — `spec_parse_test` (з 1.1.118): він лінкує сам парсер
+  `lib/spec.cpp` з yaml-cpp і стаб `Util::execCommandGetOutput`
+  (`tests/unit/_test_exec_stub.cpp`), тож Linux потребує
+  `libyaml-cpp-dev`. Нову логіку валідації все одно краще виносити в
+  `SpecPure`.
 
 ## Інваріанти — не ламати
 

@@ -816,6 +816,18 @@ Supported options:
 .Cm net , x11 , ssl-certs , tor , video , gl , no-rm-static-libs ,
 .Cm dbg-ktrace , wireguard , ipsec .
 .Pp
+.Cm gl
+installs mesa-dri and the driver packages of the host's display
+controllers
+.Pq PCI class 0x03 in Nm pciconf Fl l :
+nvidia-driver for NVIDIA, drm-kmod for AMD and Intel
+.Pq both on a hybrid laptop ;
+with none of those, software rendering only.
+Before 1.1.118 every
+.Cm gl
+image got nvidia-driver
+.Pq pciconf was never found .
+.Pp
 See
 .Sx NETWORKING
 for details on the

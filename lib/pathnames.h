@@ -131,6 +131,9 @@
 #ifndef CRATE_PATH_PKG
 #define CRATE_PATH_PKG        "/usr/sbin/pkg"
 #endif
+#ifndef CRATE_PATH_PCICONF
+#define CRATE_PATH_PCICONF    "/usr/sbin/pciconf"   // 1.1.118: options/gl (was "pciconf", which execv never finds)
+#endif
 
 // --- Ports/packages: /usr/local ---
 
