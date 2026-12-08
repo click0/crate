@@ -42,6 +42,13 @@ Makefile's feature flags honour `=0`: README's own example,
     no header, no library installed), and `/usr/include/libzfs.h`
     includes `libshare.h`, which is not installed either. crate drives
     zfs(8), ifconfig(8) and pfctl(8), as every CI and release build does.
+- `WITH_X11` together with `WITH_LIBVNCSERVER` (the port's X11, on by
+  default, with VNCSERVER) did not compile: lib/vnc_server.cpp calls
+  `XDestroyImage`, a macro of `<X11/Xutil.h>`, which it did not include.
+  No CI or release build sets either flag.
+- `WITH_LIBSEAT` (the port's LIBSEAT, on by default) did not link:
+  `<libseat.h>` has no `extern "C"` guards, so lib/drm_session.cpp called
+  the libseat functions by their C++ names. The include is wrapped now.
 - Man pages install under `${PREFIX}/share/man` (`MANDIR`), where the
   ports tree puts them now; `pkg-plist` and the release tarball follow.
 - `HAVE_LIBZFS`, `HAVE_LIBIFCONFIG`, `HAVE_LIBPFCTL`, `HAVE_CAPSICUM`,

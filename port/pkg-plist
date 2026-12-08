@@ -50,6 +50,10 @@ share/crate/logrotate.crate
 %%EXAMPLES%%share/examples/crate/gzip.yml
 %%EXAMPLES%%share/examples/crate/i2pd.yml
 %%EXAMPLES%%share/examples/crate/libreoffice-headless.yml
+%%EXAMPLES%%share/examples/crate/lxqt-desktop-nested.yml
+%%EXAMPLES%%share/examples/crate/lxqt-desktop.yml
+%%EXAMPLES%%share/examples/crate/lxqt-minimal.yml
+%%EXAMPLES%%share/examples/crate/lxqt-wayland.yml
 %%EXAMPLES%%share/examples/crate/matrix-coturn.yml
 %%EXAMPLES%%share/examples/crate/matrix-nginx.yml
 %%EXAMPLES%%share/examples/crate/matrix-synapse.yml

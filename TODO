@@ -701,6 +701,10 @@ The bhyve/VM track is in TODO2.
   renamed. A step with the same setup in freebsd-smoke.yml would gate
   it. port/ carries no distinfo either: `make makesum` once per release
   (release.yml could compute it from the tag's tarball and attach it).
+  No CI job compiles the optional flags either (HAVE_CAPSICUM, WITH_X11,
+  WITH_LIBVNCSERVER, WITH_LIBSEAT): 1.1.117 found WITH_X11 +
+  WITH_LIBVNCSERVER and WITH_LIBSEAT broken. freebsd-build-lite.yml could build once
+  more with every flag the port can turn on.
 * (LOW) freebsd-build.yml (full) is manual-only and has not run since
   2026-06; the functional suite (tests/functional) therefore gates
   nothing. A self-hosted FreeBSD runner would make it a nightly.

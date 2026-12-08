@@ -5,7 +5,11 @@
 #include "drm_session.h"
 
 #ifdef HAVE_LIBSEAT
+// 1.1.117: libseat.h has no extern "C" guards of its own — included bare,
+// the libseat_* calls got C++ names and WITH_LIBSEAT never linked
+extern "C" {
 #include <libseat.h>
+}
 #endif
 
 #include <unistd.h>

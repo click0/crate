@@ -19,6 +19,7 @@
 
 #ifdef HAVE_X11
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>   // 1.1.117: XDestroyImage is a macro there — WITH_X11 + WITH_LIBVNCSERVER did not compile
 #endif
 
 #include <atomic>
