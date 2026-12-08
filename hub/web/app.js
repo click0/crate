@@ -1,18 +1,19 @@
 // crate-hub dashboard — vanilla JS (no bundler, no framework).
 //
-// Polls the hub's read-only F1 endpoints and renders a table view.
-// Mutating actions (start/stop/restart) call the *daemon's* F2 API
-// directly and need an admin Bearer token, which the user pastes
-// into the local-storage prompt the first time they click Action.
+// Polls the hub's read-only endpoints and renders a table view.
+//
+// 1.1.115: the dashboard is read-only. Its start/stop/restart/destroy
+// buttons fetched https://<node>/api/v1/containers/... from the browser
+// with one admin token kept in localStorage for every node; crated sends
+// no CORS headers, so the browser blocked every such cross-origin call,
+// and the buttons never worked. Lifecycle stays with crate(1) on the node
+// or the node's crated API, with a token of the right role.
 //
 // Endpoints used:
 //   GET  /api/v1/aggregate          — summary banner
+//   GET  /api/v1/datacenters        — per-datacenter rollup
 //   GET  /api/v1/nodes              — node list with reachability
 //   GET  /api/v1/containers         — containers grouped by node
-//
-// Mutation (proxied directly to crated; not via hub):
-//   POST <node-host>/api/v1/containers/<name>/{start,stop,restart}
-//   DELETE <node-host>/api/v1/containers/<name>
 
 const REFRESH_MS = 5000;
 
@@ -29,39 +30,6 @@ async function getJson(path) {
   const j = await r.json();
   if (j.status !== 'ok') throw new Error(j.error || 'unknown error');
   return j.data;
-}
-
-// Mutating actions hit the per-node daemon. The hub itself doesn't
-// proxy POST so we can't carry the admin token through it.
-function getAdminToken() {
-  let t = localStorage.getItem('crate-admin-token');
-  if (!t) {
-    t = prompt('Paste an admin Bearer token (will be stored in localStorage):');
-    if (!t) return null;
-    localStorage.setItem('crate-admin-token', t);
-  }
-  return t;
-}
-
-async function nodeAction(nodeHost, name, verb) {
-  const token = getAdminToken();
-  if (!token) return;
-  let url = `https://${nodeHost}/api/v1/containers/${encodeURIComponent(name)}/${verb}`;
-  let method = 'POST';
-  if (verb === 'destroy') {
-    url = `https://${nodeHost}/api/v1/containers/${encodeURIComponent(name)}`;
-    method = 'DELETE';
-  }
-  const r = await fetch(url, {
-    method,
-    headers: { 'Authorization': `Bearer ${token}` },
-  });
-  if (!r.ok) {
-    alert(`${verb} failed: HTTP ${r.status}`);
-    return;
-  }
-  // Force a fresh poll so the table reflects the new state.
-  refresh();
 }
 
 // --- Renderers ---
@@ -130,26 +98,21 @@ function renderContainers(grouped) {
     if (!Array.isArray(containers)) continue;
     for (const c of containers) {
       // 1.1.114: crated lists crate jails with `container` (the container
-      // name), `name` (the kernel's jail name, unique: what the actions
-      // take), `ipv4` / `ipv6` (a vnet jail's own addresses). Before, it
-      // passed `jls --libxo json` on: no name, the host's hostname shown
-      // as the name of every container, and `ipv4` was never read.
+      // name), `name` (the kernel's jail name, unique), `ipv4` / `ipv6`
+      // (a vnet jail's own addresses). Before, it passed `jls --libxo
+      // json` on: no name, the host's hostname shown as the name of every
+      // container, and `ipv4` was never read.
       const jid  = c.jid  || c.JID || '';
       const ip   = c.ipv4 || c.ip4 || c.ip || c.IP || c.ipv6 || '';
       const name = c.container || c.name || c.hostname || '';
-      const target = c.name || name;
+      const jail = c.name || '';
       rows.push(`
         <tr>
           <td>${escapeHtml(nodeName)}</td>
           <td>${escapeHtml(name)}</td>
           <td>${escapeHtml(jid)}</td>
           <td><code>${escapeHtml(ip)}</code></td>
-          <td>
-            <button data-name="${escapeHtml(name)}" data-verb="start">start</button>
-            <button data-name="${escapeHtml(target)}" data-verb="stop">stop</button>
-            <button data-name="${escapeHtml(target)}" data-verb="restart">restart</button>
-            <button class="danger" data-name="${escapeHtml(target)}" data-verb="destroy">destroy</button>
-          </td>
+          <td><code>${escapeHtml(jail)}</code></td>
         </tr>`);
     }
   }
@@ -157,39 +120,6 @@ function renderContainers(grouped) {
     ? rows.join('')
     : '<tr><td colspan="5" class="muted">No containers</td></tr>';
 }
-
-// Wire up button clicks via event delegation. The handler reads
-// `data-name` / `data-verb` so renderContainers() doesn't have to
-// register listeners per button.
-document.addEventListener('click', (ev) => {
-  const btn = ev.target.closest('button[data-verb]');
-  if (!btn) return;
-  // Find which node this row belongs to (first <td> in the row).
-  const tr = btn.closest('tr');
-  if (!tr) return;
-  const nodeCell = tr.querySelector('td');
-  if (!nodeCell) return;
-  // Look up the host for that node by reading the nodes table.
-  const wantedNode = nodeCell.textContent.trim();
-  let host = null;
-  for (const row of $('nodes-body').querySelectorAll('tr')) {
-    const cells = row.querySelectorAll('td');
-    // 1.1.49: cells[1] is the Datacenter column since it was inserted;
-    // the host is cells[2] (every action used to go to https://default/).
-    if (cells.length >= 3 && cells[0].textContent.trim() === wantedNode) {
-      host = cells[2].textContent.trim();
-      break;
-    }
-  }
-  if (!host) {
-    alert(`Cannot find host for node '${wantedNode}'`);
-    return;
-  }
-  if (btn.dataset.verb === 'destroy' &&
-      !confirm(`Destroy ${btn.dataset.name} on ${wantedNode}? This is irreversible.`))
-    return;
-  nodeAction(host, btn.dataset.name, btn.dataset.verb);
-});
 
 // --- Main loop ---
 

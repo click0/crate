@@ -171,9 +171,10 @@ void registerApiRoutes(httplib::Server &srv, Store &store, Poller &poller,
   // GET /api/v1/ha/orders — HA failover decisions for an external
   // consumer (cron + `crate migrate`, or a future `crate ha-execute`).
   // The hub does NOT execute migrations itself — it would need
-  // admin tokens for the per-node daemons, which violates the
-  // 0.6.7 architecture (tokens stay in operator localStorage / a
-  // chmod-600 file). The body is a list, possibly empty when no
+  // admin tokens for the per-node daemons, while it reads the nodes
+  // with viewer tokens (1.1.115: its dashboard is read-only too; the
+  // admin tokens stay with the operator, in a chmod-600 file). The body
+  // is a list, possibly empty when no
   // failovers are needed right now. Deterministic — calling this
   // while node state is unchanged returns the same orders, so
   // consumers won't see flapping.

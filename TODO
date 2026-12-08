@@ -396,17 +396,15 @@ The bhyve/VM track is in TODO2.
   run_gui.cpp setupX11) are one shared bus still — a jail client can
   record other tenants' streams; PipeWire has a security-context
   extension of its own, Pulse would need a per-jail socket.
-* (MED, found by 1.1.80) nothing in CI runs `crate create` or `crate
-  run` on FreeBSD: freebsd-build-lite compiles and runs the unit suite,
-  the full workflow is manual. 1.1.80's findings — create failing on
-  14.5, the jail lookup that never worked, rootless stopping at
-  create_jail, no Wayland socket in any jail — all passed it for
-  months. A FreeBSD guest under plain QEMU (no KVM) is enough
-  (docs/on-hardware-validation.md §0a: -cpu Nehalem, ipv4=on,ipv6=on,
-  the BASIC-CLOUDINIT image): a smoke job that builds, creates a
-  minimal crate, runs and stops it as root and as a user through
-  crated, on the newest release, would have caught every one. Slow
-  (tens of minutes) — nightly or on a label rather than per push.
+* (LOW, left open by 1.1.115) the smoke job (freebsd-smoke.yml, on
+  pull requests and releases) starts one jail with no network, on
+  FreeBSD 14.4 (UFS), as root and through privops. Network modes
+  (nat / bridge / netgraph), ZFS datasets (cow:, base_container:, warm
+  templates), GUI and Wayland, `crate create` of a package-installing
+  spec, and tests/functional are still run by hand
+  (docs/on-hardware-validation.md) or by the manual freebsd-build.yml.
+  A second matrix entry on a ZFS-root 15.x image would cover the
+  datasets.
 * (LOW, left open by 1.1.80) `kill -9` of a `crate run` leaves its jail
   running (persist) and, for gui: auto / wayland, the crate-wl-* /
   crate-au-* directories in XDG_RUNTIME_DIR; `crate clean` removes
@@ -620,27 +618,18 @@ The bhyve/VM track is in TODO2.
 
 === 8. crate-hub ===
 
-* (MED) Dashboard actions still go browser → crated directly with
-  https:// hard-coded, and crated emits no CORS headers, so the
-  cross-origin fetch is blocked. Route start/stop/restart/destroy
-  through the hub (POST /api/v1/nodes/:node/containers/:name/<verb>
-  with the hub holding per-node admin tokens — a trust-model change)
-  or document the dashboard as read-only.
-
 * (LOW) api.cpp /api/v1/ha/orders emits failover
   orders from the hub's own view only (hub-side partition → orders
   while the primary is healthy; mitigated because `crate migrate`
   needs the source).
 * (LOW, bug hunt 1.1.71) the datacenter name is not JSON-escaped
   (datacenter_pure.cpp:59; validateName at :11 is never called;
-  poller.cpp:71): a quote breaks the document, Promise.all (app.js:196)
+  poller.cpp:71): a quote breaks the document, Promise.all (app.js:129)
   fails and the dashboard is empty, and a crafted name injects an object
-  whose nodes_total app.js:110-113 renders unescaped (config-sourced).
+  whose nodes_total app.js:78-81 renders unescaped (config-sourced).
   extractContainerArray counts [ and { together
-  (aggregator_pure.cpp:79-90). crate-hub.8's example config holds admin
-  tokens where viewer ones suffice (routes.cpp:1168,1192), and the
-  config file's mode is never checked; the dashboard keeps one
-  crate-admin-token for every node (app.js:37-41). /admin/prune's
+  (aggregator_pure.cpp:79-90). The config file (node tokens) has its
+  mode never checked. /admin/prune's
   loopback check (api.cpp:231) is no origin check behind a reverse
   proxy; no set_payload_max_length. crate-hub.8: `schedule` runs `crate
   migrate` unless --dry-run, and SYNOPSIS lacks -b. `port:` is ignored

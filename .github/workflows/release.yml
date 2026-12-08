@@ -1,20 +1,27 @@
 name: Release binaries
 
-# Triggered when a version tag is pushed, or run by hand. Two stages:
+# Triggered when a version tag is pushed, or run by hand. Four stages:
 #
-#   1. `notes`  — creates (or updates) the GitHub Release for the tag
-#      and fills its page from CHANGELOG.md: every `## [X.Y.Z]` section
-#      newer than the previous v* tag becomes the release body (one tag
-#      often covers several CHANGELOG versions, e.g. v1.1.57 shipped
-#      1.1.56 + 1.1.57), plus a download table and a compare link to the
-#      previous tag. Fails fast when the tag does not match
-#      the VERSION file (1.1.52: the one version source — lib/version.h,
-#      the port and the CHANGELOG are checked against it by
-#      `make check-version`) — a mis-tag never reaches the Releases page.
-#   2. `build`  — builds `crate`, `crated`, `crate-snmpd` and `crate-hub`
+#   1. `notes`  — resolves the tag and its commit and renders the release
+#      page from CHANGELOG.md: every `## [X.Y.Z]` section newer than the
+#      previous v* tag becomes the release body (one tag often covers
+#      several CHANGELOG versions, e.g. v1.1.57 shipped 1.1.56 + 1.1.57),
+#      plus a download table and a compare link to the previous tag.
+#      Fails fast when the tag does not match the VERSION file (1.1.52:
+#      the one version source — lib/version.h, the port and the CHANGELOG
+#      are checked against it by `make check-version`) — a mis-tag never
+#      reaches the Releases page. It changes nothing (1.1.115: the tag and
+#      the Release moved to `publish`).
+#   2. `smoke`  — 1.1.115: freebsd-smoke.yml on that commit: `crate
+#      create` and `crate run` in a FreeBSD VM, as root and through
+#      crated's privops socket. A release whose jails do not start is
+#      not published.
+#   3. `publish` — sets the tag (when new) and creates or updates the
+#      GitHub Release with the notes of stage 1.
+#   4. `build`  — builds `crate`, `crated`, `crate-snmpd` and `crate-hub`
 #      on a FreeBSD VM for each supported release, packages a tarball +
 #      sha256 and attaches both to that Release (assets only; the body
-#      written by stage 1 is left alone).
+#      written by stage 3 is left alone).
 #
 # Expected tag format: v0.3.1, v1.0.0, v1.1.41. A tag with a suffix
 # (v1.2.0-rc1) is published as a pre-release.
@@ -31,7 +38,8 @@ name: Release binaries
 #     older version can be tagged after a newer one (`target` = its
 #     commit); it is then not marked as the latest release.
 #   * `dry_run` — run the checks and render the release notes (job
-#     summary), set no tag, publish nothing, build nothing.
+#     summary), set no tag, publish nothing, build nothing (and skip the
+#     smoke test).
 # A tag set by this workflow does not start a second run (GitHub does not
 # trigger workflows from pushes made with the workflow's own token).
 
@@ -71,6 +79,10 @@ jobs:
     outputs:
       tag: ${{ steps.ver.outputs.tag }}
       version: ${{ steps.ver.outputs.version }}
+      sha: ${{ steps.ver.outputs.sha }}
+      create: ${{ steps.ver.outputs.create }}
+      latest: ${{ steps.ver.outputs.latest }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -256,29 +268,58 @@ jobs:
             cat release-notes.md
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Keep the notes for the publish job
+        if: ${{ !inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    # 1.1.115: the commit being released starts jails, or nothing is
+    # published. Skipped on a dry run (checks and notes only).
+    needs: notes
+    if: ${{ !inputs.dry_run }}
+    uses: ./.github/workflows/freebsd-smoke.yml
+    with:
+      ref: ${{ needs.notes.outputs.sha }}
+
+  publish:
+    needs: [notes, smoke]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    name: Tag and publish the Release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+
       - name: Set the tag
-        # Last thing before publishing: everything above has passed.
-        if: ${{ steps.ver.outputs.create == 'true' && !inputs.dry_run }}
+        # Last thing before publishing: every check and the smoke test
+        # have passed.
+        if: ${{ needs.notes.outputs.create == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
-            -f "ref=refs/tags/${{ steps.ver.outputs.tag }}" \
-            -f "sha=${{ steps.ver.outputs.sha }}" --jq '.ref + " -> " + .object.sha'
+            -f "ref=refs/tags/${{ needs.notes.outputs.tag }}" \
+            -f "sha=${{ needs.notes.outputs.sha }}" --jq '.ref + " -> " + .object.sha'
 
       - name: Create or update the GitHub Release
-        if: ${{ !inputs.dry_run }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
-          name: crate ${{ steps.ver.outputs.version }}
+          tag_name: ${{ needs.notes.outputs.tag }}
+          name: crate ${{ needs.notes.outputs.version }}
           body_path: release-notes.md
-          prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
-          make_latest: ${{ steps.ver.outputs.latest }}
+          prerelease: ${{ needs.notes.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.notes.outputs.latest }}
           draft: false
 
   build:
-    needs: notes
+    needs: [notes, publish]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 60

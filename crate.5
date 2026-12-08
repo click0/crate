@@ -2583,6 +2583,21 @@ chroots, mode 0700
 .Pq since 1.1.73; they were directly in Pa /var/run/crate .
 .It Pa /var/cache/crate/
 Cache directory.
+.It Pa /var/cache/crate/<release>/base.txz
+The FreeBSD base archive
+.Cm create
+unpacks, downloaded once per release from
+.Lk https://download.freebsd.org/ ,
+else
+.Pq a release past its end of life
+from
+.Lk https://archive.freebsd.org/old-releases/ .
+.Aq release
+is the kernel's
+.Va kern.osrelease
+without its patch level: a 14.4-RELEASE-p3 host takes
+14.4-RELEASE's archive
+.Pq since 1.1.115; before, it asked for a 14.4-RELEASE-p3 archive, which does not exist .
 .It Pa /var/log/crate/
 Log directory.
 .It Pa /var/log/crate/<container>/console.log

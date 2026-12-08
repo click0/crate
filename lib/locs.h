@@ -14,6 +14,5 @@ extern const std::string ctxFwUsersFilePath;
 extern const std::string ctxForwardingFilePath;   // 1.1.83
 extern const std::string ctxGuiRegistryFilePath;
 extern const std::string baseArchive;
-extern const std::string baseArchiveUrl;
 
 }

@@ -101,21 +101,6 @@ tr:hover td { background: rgba(95, 179, 255, 0.05); }
 
 .muted { color: var(--muted); }
 
-button {
-  background: transparent;
-  color: var(--accent);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0.2rem 0.55rem;
-  font-size: 0.8rem;
-  cursor: pointer;
-  font-family: inherit;
-}
-button:hover { border-color: var(--accent); }
-button.danger { color: var(--red); }
-button.danger:hover { border-color: var(--red); }
-button:disabled { opacity: 0.4; cursor: not-allowed; }
-
 footer {
   text-align: center;
   padding: 0.75rem;

@@ -6,6 +6,56 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.115] — 2026-12-08
+
+**CI starts jails at last: a FreeBSD smoke job runs `crate create` and
+`crate run` / `logs` / `stop` / `clean` as root and as an unprivileged
+user through crated's privops socket, on every pull request into main
+and before every release — `release.yml` publishes nothing when it
+fails (TODO §7). It found at once that `crate create` could not download
+base.txz on a patched kernel (14.4-RELEASE-p3: no such archive), an RC
+or BETA (looked for under snapshots/), or a release past its end of
+life (14.2 and 14.3 left download.freebsd.org). And the crate-hub
+dashboard is read-only (TODO §8): its start / stop / restart / destroy
+buttons sent the request from the browser straight to every node's
+crated with one admin token kept in localStorage, and crated sends no
+CORS headers, so the browser refused every one of them.**
+
+#### Added
+
+- `.github/workflows/freebsd-smoke.yml` and `tests/smoke/freebsd-smoke.sh`:
+  a FreeBSD 14.4 VM builds crate and crated, creates a jail of /bin/sh
+  and /bin/sleep, runs it as root (its console log, `crate logs`,
+  `jexec`), stops it and checks that nothing is left (directory, mounts,
+  datasets); then starts crated with the privops socket, puts the runner
+  user in crate-operators and does the same as that user; then
+  `crate clean`. Runs on pull requests into main (not docs-only ones) and
+  from `release.yml`; not on push. The script runs by hand on a
+  disposable FreeBSD host, phase by phase.
+- `release.yml` has four stages: `notes` (checks and the notes; changes
+  nothing), `smoke` (the workflow above on the commit being released),
+  `publish` (sets the tag when new, creates or updates the Release) and
+  `build`. A dry run stops after `notes`, as before.
+
+#### Fixed
+
+- `crate create` downloads base.txz from the release without the kernel's
+  patch level, under releases/ for a RELEASE, an RC or a BETA (snapshots/
+  for the rest), and when download.freebsd.org does not have it, from
+  archive.freebsd.org/old-releases (`BaseArchivePure::urls`). The cache
+  is `/var/cache/crate/<release>/base.txz` without the patch level too,
+  and the download goes to a `.part` file renamed when complete — an
+  interrupted one left a partial base.txz in the cache that every later
+  `create` took as the archive.
+
+#### Changed
+
+- The crate-hub dashboard is read-only: no action buttons, no token, no
+  localStorage; the Containers table shows the kernel jail name where
+  the buttons were. Lifecycle stays with `crate` on the node or the
+  node's crated API. crate-hub.8 says so, and its example config gives
+  each node a viewer token — the hub only reads.
+
 ## [1.1.114] — 2026-12-08
 
 **crate-hub: one slow node no longer freezes the others, its store

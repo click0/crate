@@ -1,0 +1,119 @@
+name: FreeBSD smoke
+
+# 1.1.115: `crate create` and `crate run` on FreeBSD, as root and as an
+# unprivileged user through crated's privops socket
+# (tests/smoke/freebsd-smoke.sh). Until now nothing in CI started a jail:
+# freebsd-build-lite.yml compiles and runs the unit tests, and the full
+# freebsd-build.yml with the functional tests is manual only.
+#
+# It runs on pull requests into main and before every release
+# (release.yml calls it and publishes nothing when it fails) — not on
+# every push: each run downloads base.txz (~200 MB) and boots a VM.
+#
+# FreeBSD 14.4, not 14.2 as the lite job: `crate create` fetches the
+# base.txz of the host's release, and 14.2/14.3 are no longer on
+# download.freebsd.org (crate falls back to archive.freebsd.org since
+# 1.1.115, but the smoke test should not depend on the archive).
+# cross-platform-actions v1.2.0 knows 14.4.
+#
+# Each `shell: cpa.sh {0}` step is a new ssh session into the VM as the
+# unprivileged runner user — which is what the rootless phase needs: the
+# step after `crated` logs in again and so is in crate-operators.
+
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - 'TODO'
+      - 'TODO2'
+      - 'CHANGELOG.md'
+      - 'completions/**'
+      - 'templates/**'
+      - 'crate.5'
+      - 'crated.8'
+      - 'crate-hub.8'
+      - 'crate-snmpd.8'
+      - '.github/workflows/freebsd-build.yml'
+      - '.github/workflows/freebsd-build-lite.yml'
+      - '.github/workflows/linux-unit.yml'
+  workflow_call:
+    inputs:
+      ref:
+        description: 'The commit to test (release.yml: the commit being released)'
+        required: true
+        type: string
+
+concurrency:
+  group: freebsd-smoke-${{ github.event.pull_request.number || inputs.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    name: FreeBSD 14.4 smoke (crate create + run, root and rootless)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      - name: Boot FreeBSD 14.4 VM
+        uses: cross-platform-actions/action@v1.2.0
+        timeout-minutes: 10
+        with:
+          operating_system: freebsd
+          version: '14.4'
+          shell: sh
+          memory: 6G
+          cpu_count: 3
+
+      - name: Install dependencies
+        shell: cpa.sh {0}
+        run: |
+          set -ex
+          sudo pkg install -y pkgconf yaml-cpp rang gmake cpp-httplib
+          uname -a
+          freebsd-version -ku
+          df -h /
+
+      - name: Build crate and crated
+        shell: cpa.sh {0}
+        run: |
+          set -ex
+          gmake -j"$(sysctl -n hw.ncpu)" crate crated
+          ./crate --version | grep -Fx "crate $(cat VERSION)"
+
+      - name: Install
+        shell: cpa.sh {0}
+        run: sudo sh tests/smoke/freebsd-smoke.sh install
+
+      - name: crate create
+        shell: cpa.sh {0}
+        run: sudo sh tests/smoke/freebsd-smoke.sh create
+
+      - name: crate run as root
+        shell: cpa.sh {0}
+        run: sudo sh tests/smoke/freebsd-smoke.sh root
+
+      - name: crated with the privops socket
+        shell: cpa.sh {0}
+        run: sudo sh tests/smoke/freebsd-smoke.sh crated "$(id -un)"
+
+      - name: crate run as an unprivileged user
+        shell: cpa.sh {0}
+        run: sh tests/smoke/freebsd-smoke.sh user
+
+      - name: crate clean
+        shell: cpa.sh {0}
+        run: sudo sh tests/smoke/freebsd-smoke.sh clean
+
+      - name: Logs
+        if: failure()
+        shell: cpa.sh {0}
+        run: sudo sh tests/smoke/freebsd-smoke.sh report
