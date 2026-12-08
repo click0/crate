@@ -12,6 +12,7 @@
 # (gmake crate crated):
 #
 #   sudo sh tests/smoke/freebsd-smoke.sh install         crate, crated -> /usr/local
+#   sudo sh tests/smoke/freebsd-smoke.sh functional      tests/functional under kyua (needs atf-sh)
 #   sudo sh tests/smoke/freebsd-smoke.sh create          crate create (downloads base.txz)
 #   sudo sh tests/smoke/freebsd-smoke.sh root            crate run / logs / stop as root
 #   sudo sh tests/smoke/freebsd-smoke.sh crated <user>   crated with the privops socket; <user> in its group
@@ -95,6 +96,26 @@ install)
   install -m 0755 crated /usr/local/sbin/crated
   crate --version
   crated --version
+  ;;
+
+functional)
+  # 1.1.120: tests/functional (the tree's ./crate) — until now run only by
+  # the manual freebsd-build.yml, so two of its cases failed unnoticed.
+  # Nothing may be skipped: a missing atf-sh or a non-root run would skip
+  # every case and still pass.
+  [ "$(id -u)" = 0 ] || fail "functional runs as root (crate_list_no_jails requires it)"
+  command -v atf-sh > /dev/null 2>&1 || fail "atf-sh is missing (pkg install atf)"
+  [ -x ./crate ] || fail "build crate first (gmake crate)"
+  say "tests/functional with $(./crate --version)"
+  chmod +x tests/functional/crate_info_test
+  _rc=0
+  _out=$(cd tests/functional && kyua test 2>&1) || _rc=$?
+  echo "$_out"
+  if [ "$_rc" -ne 0 ]; then
+    (cd tests/functional && kyua report --verbose) || true
+    fail "tests/functional failed"
+  fi
+  echo "$_out" | grep -q ' 0 skipped)$' || fail "tests/functional skipped cases"
   ;;
 
 create)
@@ -189,7 +210,7 @@ report)
   ;;
 
 *)
-  echo "usage: $0 install|create|root|crated <user>|user|clean|report" >&2
+  echo "usage: $0 install|functional|create|root|crated <user>|user|clean|report" >&2
   exit 2
   ;;
 esac

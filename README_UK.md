@@ -1098,12 +1098,13 @@ make test                     # Зібрати та запустити всі т
 cd tests && kyua test         # Запуск з каталогу tests
 kyua test unit/               # Лише юніт-тести
 kyua test functional/         # Лише функціональні тести
+cd tests/functional && kyua test   # Те саме без збирання юніт-тестів
 kyua report -v                # Детальний звіт
 ```
 
 **Юніт-тести** (C++17, libatf-c++): парсинг специфікацій, мережеві опції, IPv6, життєвий цикл jail, обробка помилок.
 
-**Функціональні тести** (shell-based ATF): CLI-команди (`help`, `version`, `validate`, `list`).
+**Функціональні тести** (shell-based ATF, FreeBSD, `atf-sh` з пакета `atf`): CLI наскрізно — `--help`, `--version`, `validate` (відсутній файл, мінімальна специфікація, невідомий ключ, кожна специфікація з `examples/`), `list` (від root). Вони запускають власний `./crate` дерева, якщо його зібрано, інакше встановлений; `kyua -v test_suites.crate.crate=/шлях/до/crate test` задає інший. CI ганяє їх у FreeBSD smoke-джобі на кожен pull request.
 
 ## Сумісність
 

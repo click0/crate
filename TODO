@@ -362,6 +362,14 @@ The bhyve/VM track is in TODO2.
   directory root" (default /var/run/crate), but the jail directories are
   fixed: /var/run/crate/0 for root, /var/run/crate/<uid> per user. Drop
   the key or make it the runtime root.
+* (LOW, found by 1.1.120) the shipped examples — the profiles `crate
+  run <name>` runs — validate, but 52 of the 53 container specs fail
+  `crate validate --strict`: 46 set no `limits` (neither memoryuse nor
+  maxproc: a runaway process can exhaust the host), 30 take `x11`
+  without an explicit x11/mode (shared: no display isolation), and the
+  lxqt desktops set a gui/resolution that shared / wayland ignore. Only
+  matrix-synapse.yml passes. Give the profiles limits and an explicit
+  mode, then make tests/functional validate them with --strict.
 
 === 6. crate doctor ===
 
@@ -405,9 +413,10 @@ The bhyve/VM track is in TODO2.
   pull requests and releases) starts one jail with no network, on
   FreeBSD 14.4 (UFS), as root and through privops. Network modes
   (nat / bridge / netgraph), ZFS datasets (cow:, base_container:, warm
-  templates), GUI and Wayland, `crate create` of a package-installing
-  spec, and tests/functional are still run by hand
-  (docs/on-hardware-validation.md) or by the manual freebsd-build.yml.
+  templates), GUI and Wayland, and `crate create` of a
+  package-installing spec are still run by hand
+  (docs/on-hardware-validation.md) or by the manual freebsd-build.yml
+  (tests/functional runs in the smoke job since 1.1.120).
   A second matrix entry on a ZFS-root 15.x image would cover the
   datasets.
 * (LOW, left open by 1.1.80) `kill -9` of a `crate run` leaves its jail
@@ -704,8 +713,9 @@ The bhyve/VM track is in TODO2.
   WITH_LIBVNCSERVER and WITH_LIBSEAT broken. freebsd-build-lite.yml could build once
   more with every flag the port can turn on.
 * (LOW) freebsd-build.yml (full) is manual-only and has not run since
-  2026-06; the functional suite (tests/functional) therefore gates
-  nothing. A self-hosted FreeBSD runner would make it a nightly.
+  2026-06. Since 1.1.120 the functional suite runs in the smoke job on
+  every pull request; tests/ci-verify.sh is what only the full job
+  runs. A self-hosted FreeBSD runner would make it a nightly.
 * (LOW) the Linux unit workflow builds the tests but never links crate,
   crated or crate-hub; crate-hub links on Linux (yaml-cpp, sqlite3,
   openssl, cpp-httplib all in apt) and could be built there as a
