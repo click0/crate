@@ -478,8 +478,11 @@ std::string parseReleaseFwLease(const std::string &body,
 std::string parseSetJailFw(const std::string &body, PrivOpsPure::SetJailFwReq &out) {
   if (auto e = requireUnsignedField(body, "jid", out.jid); !e.empty()) return e;
   if (auto e = requireStringField(body, "kind", out.kind); !e.empty()) return e;
-  for (auto f : {std::make_pair("epair", &out.epair), std::make_pair("jail_ip", &out.jailIp),
-                 std::make_pair("inbound", &out.inbound)}) {
+  // A plain array, not an initializer_list of make_pair temporaries:
+  // gcc 13 flags the latter with -Wdangling-reference.
+  const std::pair<const char *, std::string *> fields[] = {
+    {"epair", &out.epair}, {"jail_ip", &out.jailIp}, {"inbound", &out.inbound}};
+  for (const auto &f : fields) {
     std::string r = extractStringField(body, f.first, *f.second);
     if (!r.empty() && r != kPresent) return r;
   }
