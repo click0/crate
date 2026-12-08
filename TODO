@@ -396,6 +396,15 @@ The bhyve/VM track is in TODO2.
   run_gui.cpp setupX11) are one shared bus still — a jail client can
   record other tenants' streams; PipeWire has a security-context
   extension of its own, Pulse would need a per-jail socket.
+* (MED, found by 1.1.115) crate(1) wipes its environment at start
+  (cli/main.cpp:63-66) and keeps a display/locale list only, so fetch(1)
+  never sees HTTP_PROXY / HTTPS_PROXY / NO_PROXY / SSL_CA_CERT_FILE:
+  `crate create` cannot download base.txz on a host behind a proxy or
+  with a private CA (a FreeBSD VM behind a TLS-intercepting proxy:
+  "Authentication error" for both URLs although fetch(1) by hand, with
+  SSL_CA_CERT_FILE, works). Keep those for the download and pkg(8)
+  commands only (an execve with that list), not in the jail's
+  environment.
 * (LOW, left open by 1.1.115) the smoke job (freebsd-smoke.yml, on
   pull requests and releases) starts one jail with no network, on
   FreeBSD 14.4 (UFS), as root and through privops. Network modes
