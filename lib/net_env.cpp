@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include <iostream>
+#include <stdexcept>
 
 namespace NetEnv {
 
@@ -58,7 +59,7 @@ ChrootCopies::ChrootCopies(const std::string &jailPath) {
     try {
       struct stat st;
       if (::stat(host.c_str(), &st) != 0)
-        throw Exception("network environment", STR(host << ": " << strerror(errno)));
+        throw std::runtime_error(STR(host << ": " << strerror(errno)));
       if (S_ISDIR(st.st_mode)) {
         // SSL_CA_CERT_PATH: the hashed links of a certificate directory
         // point anywhere on the host (certctl: /usr/share/certs/...),
