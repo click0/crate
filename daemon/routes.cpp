@@ -242,14 +242,39 @@ static std::vector<std::string> runArgsForContainer(const std::string &container
 static void handleListContainers(httplib::Response &res,
                                  const std::vector<std::string> &allowedPools,
                                  char poolSeparator) {
+  // 1.1.114: the crate jails, by crated (RoutesPure::renderContainersJson)
+  // — `jls --libxo json` had no name, the host's hostname for jails that
+  // keep it, no address of a vnet jail, and every jail of the host.
+  // 1.1.88: a pool-scoped token must not see jails outside its pools
+  // (name, path, IP, hostname were all leaked — the control socket
+  // already filtered); 1.1.114: by the container name, which the jls
+  // output did not even have.
   try {
-    auto jlsOutput = Util::execCommandGetOutput(
-      {CRATE_PATH_JLS, "--libxo", "json"}, "list jails");
-    // 1.1.88: a pool-scoped token must not see jails outside its pools
-    // (name, path, IP, hostname were all leaked — the control socket
-    // already filtered). An unrestricted token (empty allowedPools)
-    // gets the output unchanged.
-    jsonOk(res, RoutesPure::filterContainersByPool(jlsOutput, allowedPools, poolSeparator));
+    std::vector<RoutesPure::ContainerRow> rows;
+    for (const auto &j : JailQuery::getAllJails(/*crateOnly=*/true)) {
+      if (j.dying) continue;
+      RoutesPure::ContainerRow r;
+      r.jid = j.jid;
+      r.name = j.name;
+      r.container = RunPure::containerNameOfJail(j.name, j.path);
+      r.hostname = j.hostname;
+      r.path = j.path;
+      rows.push_back(r);
+    }
+    rows = RoutesPure::filterRowsByPool(rows, allowedPools, poolSeparator);
+    for (auto &r : rows) {
+      auto vnet = JailQuery::getJailParam(r.jid, "vnet");
+      if (vnet == "new" || vnet == "1") {
+        JailQuery::jailAddresses(r.jid, r.ipv4All, r.ipv6All);
+      } else if (auto j = JailQuery::getJailByJid(r.jid); j && !j->ip4.empty()) {
+        std::istringstream is(j->ip4);
+        for (std::string a; std::getline(is, a, ',');)
+          if (!a.empty()) r.ipv4All.push_back(a);
+      }
+      if (!r.ipv4All.empty()) r.ipv4 = r.ipv4All.front();
+      if (!r.ipv6All.empty()) r.ipv6 = r.ipv6All.front();
+    }
+    jsonOk(res, RoutesPure::renderContainersJson(rows));
   } catch (const std::exception &e) {
     jsonError(res, 500, e.what());
   }

@@ -232,7 +232,48 @@ ATF_TEST_CASE_BODY(stream_slots_per_key_share) {
   ATF_REQUIRE_EQ(s.count("tok:a"), 0u);
 }
 
+// 1.1.114: GET /api/v1/containers by crated — names, container names,
+// addresses; the libxo shape kept for the hub and other readers
+ATF_TEST_CASE_WITHOUT_HEAD(containers_json_rows);
+ATF_TEST_CASE_BODY(containers_json_rows) {
+  RoutesPure::ContainerRow web;
+  web.jid = 3;
+  web.name = "3";
+  web.container = "dev-web";
+  web.hostname = "web.example";
+  web.path = "/var/run/crate/0/jail-dev-web-1a2b3c4d";
+  web.ipv4All = {"10.0.0.101", "10.0.0.102"};
+  web.ipv4 = "10.0.0.101";
+  web.ipv6All = {"fd00::5"};
+  web.ipv6 = "fd00::5";
+  RoutesPure::ContainerRow db;
+  db.jid = 7;
+  db.name = "prod-db_pid42";
+  db.container = "prod-db";
+  db.path = "/var/run/crate/0/jail-prod-db-00ff00ff";
+  auto j = RoutesPure::renderContainersJson({web, db});
+  const std::string head = "{\"__version\": \"2\", \"jail-information\": {\"jail\": [";
+  ATF_REQUIRE_EQ(j.compare(0, head.size(), head), 0);
+  ATF_REQUIRE(j.find("\"name\":\"3\",\"container\":\"dev-web\",\"hostname\":\"web.example\"") != std::string::npos);
+  ATF_REQUIRE(j.find("\"ipv4\":\"10.0.0.101\",\"ipv6\":\"fd00::5\",\"ipv4_addrs\":[\"10.0.0.101\",\"10.0.0.102\"],\"ipv6_addrs\":[\"fd00::5\"]") != std::string::npos);
+  ATF_REQUIRE(j.find("\"name\":\"prod-db_pid42\",\"container\":\"prod-db\"") != std::string::npos);
+  ATF_REQUIRE(j.find("\"ipv4\":\"\",\"ipv6\":\"\",\"ipv4_addrs\":[],\"ipv6_addrs\":[]") != std::string::npos);
+  ATF_REQUIRE_EQ(j.substr(j.size() - 3), std::string("]}}"));
+  ATF_REQUIRE_EQ(RoutesPure::renderContainersJson({}),
+                 std::string("{\"__version\": \"2\", \"jail-information\": {\"jail\": []}}"));
+
+  // a pool-scoped token: by the container name (a root-path jail's
+  // kernel name is its jid, which names no pool)
+  auto dev = RoutesPure::filterRowsByPool({web, db}, {"dev"}, '-');
+  ATF_REQUIRE_EQ(dev.size(), (size_t)1);
+  ATF_REQUIRE_EQ(dev[0].container, std::string("dev-web"));
+  ATF_REQUIRE_EQ(RoutesPure::filterRowsByPool({web, db}, {}, '-').size(), (size_t)2);
+  ATF_REQUIRE_EQ(RoutesPure::filterRowsByPool({web, db}, {"*"}, '-').size(), (size_t)2);
+  ATF_REQUIRE(RoutesPure::filterRowsByPool({web, db}, {"stage"}, '-').empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, containers_json_rows);
   ATF_ADD_TEST_CASE(tcs, stream_slots_per_key_share);
   ATF_ADD_TEST_CASE(tcs, filter_containers_unrestricted_is_unchanged);
   ATF_ADD_TEST_CASE(tcs, filter_containers_keeps_only_own_pool);

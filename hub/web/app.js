@@ -93,7 +93,7 @@ function renderNodes(nodes) {
       <td class="${n.reachable ? 'status-ok' : 'status-error'}">
         ${n.reachable ? 'reachable' : 'down'}
       </td>
-      <td>—</td>
+      <td>${typeof n.containers === 'number' ? n.containers : '—'}</td>
       <td class="muted">${n.error ? escapeHtml(n.error) : ''}</td>
     </tr>`).join('');
 }
@@ -129,12 +129,15 @@ function renderContainers(grouped) {
     } catch (_) { /* ignore */ }
     if (!Array.isArray(containers)) continue;
     for (const c of containers) {
-      // Daemon returns whatever `jls --libxo json` produces; pull a
-      // few common fields, fall back gracefully when missing.
-      const host = c.host || c.hostname || c.name || '';
+      // 1.1.114: crated lists crate jails with `container` (the container
+      // name), `name` (the kernel's jail name, unique: what the actions
+      // take), `ipv4` / `ipv6` (a vnet jail's own addresses). Before, it
+      // passed `jls --libxo json` on: no name, the host's hostname shown
+      // as the name of every container, and `ipv4` was never read.
       const jid  = c.jid  || c.JID || '';
-      const ip   = c.ip4  || c.ip   || c.IP || '';
-      const name = c.name || c.host || c.hostname || '';
+      const ip   = c.ipv4 || c.ip4 || c.ip || c.IP || c.ipv6 || '';
+      const name = c.container || c.name || c.hostname || '';
+      const target = c.name || name;
       rows.push(`
         <tr>
           <td>${escapeHtml(nodeName)}</td>
@@ -143,9 +146,9 @@ function renderContainers(grouped) {
           <td><code>${escapeHtml(ip)}</code></td>
           <td>
             <button data-name="${escapeHtml(name)}" data-verb="start">start</button>
-            <button data-name="${escapeHtml(name)}" data-verb="stop">stop</button>
-            <button data-name="${escapeHtml(name)}" data-verb="restart">restart</button>
-            <button class="danger" data-name="${escapeHtml(name)}" data-verb="destroy">destroy</button>
+            <button data-name="${escapeHtml(target)}" data-verb="stop">stop</button>
+            <button data-name="${escapeHtml(target)}" data-verb="restart">restart</button>
+            <button class="danger" data-name="${escapeHtml(target)}" data-verb="destroy">destroy</button>
           </td>
         </tr>`);
     }

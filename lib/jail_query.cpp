@@ -35,6 +35,11 @@ extern "C" {
 #include <sys/wait.h>
 #include <unistd.h>
 #include <sys/ioctl.h>   // 1.1.111: TIOCSCTTY
+#include <sys/socket.h>  // 1.1.114: jailAddresses
+#include <net/if.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
 
 #include <atomic>       // 1.1.41: active-pd registry
 #include <mutex>        // 1.1.78: the jail display snapshot
@@ -279,6 +284,50 @@ std::string getJailParam(int jid, const std::string &paramName) {
   if (jailparam_get(ps.params, ps.count, 0) == -1)
     return "";
   return ps.getString(1);
+}
+
+bool jailAddresses(int jid, std::vector<std::string> &ipv4, std::vector<std::string> &ipv6) {
+  ipv4.clear();
+  ipv6.clear();
+  int p[2];
+  if (::pipe2(p, O_CLOEXEC) != 0) return false;
+  pid_t pid = ::fork();
+  if (pid < 0) { ::close(p[0]); ::close(p[1]); return false; }
+  if (pid == 0) {
+    ::close(p[0]);
+    if (::jail_attach(jid) != 0) ::_exit(1);
+    struct ifaddrs *ifa = nullptr;
+    if (::getifaddrs(&ifa) != 0) ::_exit(2);
+    std::string out;
+    char buf[INET6_ADDRSTRLEN];
+    for (auto *i = ifa; i; i = i->ifa_next) {
+      if (!i->ifa_addr || (i->ifa_flags & IFF_LOOPBACK)) continue;
+      if (i->ifa_addr->sa_family == AF_INET) {
+        auto *sin = (const struct sockaddr_in *)i->ifa_addr;
+        if (::inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) out += std::string("4 ") + buf + "\n";
+      } else if (i->ifa_addr->sa_family == AF_INET6) {
+        auto *sin6 = (const struct sockaddr_in6 *)i->ifa_addr;
+        if (IN6_IS_ADDR_LINKLOCAL(&sin6->sin6_addr)) continue;
+        if (::inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf))) out += std::string("6 ") + buf + "\n";
+      }
+    }
+    (void)!::write(p[1], out.data(), out.size());
+    ::_exit(0);
+  }
+  ::close(p[1]);
+  std::string in;
+  char buf[4096];
+  ssize_t n;
+  while (in.size() < 65536 && ((n = ::read(p[0], buf, sizeof(buf))) > 0 || (n < 0 && errno == EINTR)))
+    if (n > 0) in.append(buf, (size_t)n);
+  ::close(p[0]);
+  int st = 0;
+  while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+  std::istringstream is(in);
+  std::string fam, addr;
+  while (is >> fam >> addr)
+    (fam == "4" ? ipv4 : ipv6).push_back(addr);
+  return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 
 std::optional<JailInfo> findContainer(const std::string &target, unsigned *matches, bool anyOwner) {

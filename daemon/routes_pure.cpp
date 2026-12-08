@@ -245,4 +245,38 @@ unsigned StreamSlots::count(const std::string &key) const {
   return it == byKey_.end() ? 0u : it->second;
 }
 
+std::string renderContainersJson(const std::vector<ContainerRow> &rows) {
+  std::ostringstream o;
+  o << "{\"__version\": \"2\", \"jail-information\": {\"jail\": [";
+  for (size_t i = 0; i < rows.size(); i++) {
+    const auto &r = rows[i];
+    if (i) o << ", ";
+    o << "{\"jid\":" << r.jid
+      << ",\"name\":" << JsonPure::quote(r.name)
+      << ",\"container\":" << JsonPure::quote(r.container)
+      << ",\"hostname\":" << JsonPure::quote(r.hostname)
+      << ",\"path\":" << JsonPure::quote(r.path)
+      << ",\"ipv4\":" << JsonPure::quote(r.ipv4)
+      << ",\"ipv6\":" << JsonPure::quote(r.ipv6)
+      << ",\"ipv4_addrs\":[";
+    for (size_t k = 0; k < r.ipv4All.size(); k++) o << (k ? "," : "") << JsonPure::quote(r.ipv4All[k]);
+    o << "],\"ipv6_addrs\":[";
+    for (size_t k = 0; k < r.ipv6All.size(); k++) o << (k ? "," : "") << JsonPure::quote(r.ipv6All[k]);
+    o << "]}";
+  }
+  o << "]}}";
+  return o.str();
+}
+
+std::vector<ContainerRow> filterRowsByPool(const std::vector<ContainerRow> &rows,
+                                           const std::vector<std::string> &allowedPools,
+                                           char poolSeparator) {
+  if (allowedPools.empty()) return rows;
+  std::vector<ContainerRow> out;
+  for (const auto &r : rows)
+    if (PoolPure::tokenAllowsContainer(allowedPools, PoolPure::inferPool(r.container, poolSeparator)))
+      out.push_back(r);
+  return out;
+}
+
 } // namespace RoutesPure

@@ -90,8 +90,9 @@ std::vector<NodeConfig> loadNodes(const std::string &configPath,
 }
 
 Poller::Poller(const std::vector<NodeConfig> &nodes, Store &store,
-               unsigned pollIntervalSec)
-  : nodes_(nodes), store_(store), pollIntervalSec_(pollIntervalSec)
+               unsigned pollIntervalSec, long retentionHours)
+  : nodes_(nodes), store_(store), pollIntervalSec_(pollIntervalSec),
+    retentionHours_(HistoryPure::clampRetentionHours(retentionHours))
 {
   statuses_.resize(nodes.size());
   for (size_t i = 0; i < nodes.size(); i++) {
@@ -102,19 +103,63 @@ Poller::Poller(const std::vector<NodeConfig> &nodes, Store &store,
 }
 
 void Poller::run() {
+  // 1.1.114: a loop per node, each on its own schedule, each request
+  // bounded (kRequestDeadlineSec): one slow node delays only itself — it
+  // held every other node, and a primary that died meanwhile stayed
+  // "reachable" for the HA orders.
+  std::vector<std::thread> threads;
+  threads.reserve(nodes_.size());
+  for (size_t i = 0; i < nodes_.size(); i++)
+    threads.emplace_back([this, i]() {
+      while (running_) {
+        pollNode(nodes_[i], statuses_[i]);
+        for (unsigned s = 0; s < pollIntervalSec_ && running_; s++)
+          std::this_thread::sleep_for(std::chrono::seconds(1));
+      }
+    });
+  // 1.1.114: the store keeps `retention_hours` (it grew without bound:
+  // only POST /api/v1/admin/prune pruned it)
+  time_t nextPrune = 0;
   while (running_) {
-    for (size_t i = 0; i < nodes_.size(); i++) {
-      if (!running_) break;
-      pollNode(nodes_[i], statuses_[i]);
+    const time_t now = ::time(nullptr);
+    if (now >= nextPrune) {
+      long gone = store_.prune(retentionHours_);
+      if (gone > 0)
+        std::cerr << "crate-hub: store: " << gone << " samples older than " << retentionHours_
+                  << " h pruned" << std::endl;
+      nextPrune = now + 3600;
     }
-    // Wait for next poll cycle
-    for (unsigned s = 0; s < pollIntervalSec_ && running_; s++)
-      std::this_thread::sleep_for(std::chrono::seconds(1));
+    std::this_thread::sleep_for(std::chrono::seconds(1));
   }
+  for (auto &t : threads)
+    t.join();
 }
 
 void Poller::stop() {
   running_ = false;
+}
+
+namespace {
+
+// 1.1.114: one GET, its body capped at kMaxBodyBytes (a node, or a MITM
+// on a plain node, could stream an endless body into memory)
+bool fetch(httplib::Client &cli, const std::string &path, int &status, std::string &body,
+           std::string &err) {
+  status = 0;
+  body.clear();
+  bool tooBig = false;
+  auto res = cli.Get(path,
+    [&](const httplib::Response &r) { status = r.status; return true; },
+    [&](const char *data, size_t len) {
+      if (body.size() + len > kMaxBodyBytes) { tooBig = true; return false; }
+      body.append(data, len);
+      return true;
+    });
+  if (tooBig) { err = path + ": body over " + std::to_string(kMaxBodyBytes >> 20) + " MiB"; return false; }
+  if (!res) { err = path + ": " + httplib::to_string(res.error()); return false; }
+  return true;
+}
+
 }
 
 void Poller::pollNode(const NodeConfig &node, NodeStatus &status) {
@@ -148,62 +193,76 @@ void Poller::pollNode(const NodeConfig &node, NodeStatus &status) {
     } else {
       cli = std::make_unique<httplib::Client>(host, port);
     }
-    cli->set_connection_timeout(5, 0);
-    cli->set_read_timeout(10, 0);
+    cli->set_connection_timeout(kConnectTimeoutSec, 0);
+    cli->set_read_timeout(kReadTimeoutSec, 0);
+    cli->set_max_timeout(std::chrono::seconds(kRequestDeadlineSec));   // 1.1.114: the whole request
 
     if (!node.token.empty())
       cli->set_bearer_token_auth(node.token);
 
     // Fetch /api/v1/host
-    auto hostRes = cli->Get("/api/v1/host");
-    if (hostRes && hostRes->status == 200) {
+    int hostStatus = 0;
+    std::string hostBody, hostErr;
+    bool hostOk = fetch(*cli, "/api/v1/host", hostStatus, hostBody, hostErr) && hostStatus == 200;
+    {
       std::lock_guard<std::mutex> lock(statusMutex_);
-      status.hostInfo = hostRes->body;
-      status.reachable = true;
-      // Reset down-streak on a successful poll.
-      status.firstDownAt = 0;
-    } else {
-      std::lock_guard<std::mutex> lock(statusMutex_);
-      status.reachable = false;
-      if (status.firstDownAt == 0)
-        status.firstDownAt = ::time(nullptr);
+      if (hostOk) {
+        status.hostInfo = hostBody;
+        status.reachable = true;
+        // Reset down-streak on a successful poll.
+        status.firstDownAt = 0;
+      } else {
+        status.reachable = false;
+        if (status.firstDownAt == 0)
+          status.firstDownAt = ::time(nullptr);
+      }
     }
 
-    // Fetch /api/v1/containers
-    auto ctRes = cli->Get("/api/v1/containers");
+    // Fetch /api/v1/containers (1.1.114: not from a node that just
+    // failed the first request — a second full timeout for nothing)
+    int ctStatus = 0;
+    std::string ctBody, ctErr;
+    bool ctOk = hostOk && fetch(*cli, "/api/v1/containers", ctStatus, ctBody, ctErr) && ctStatus == 200;
     std::string hostInfoCopy, containersCopy;
-    bool store = false;
+    bool reachable = false;
+    long count = -1;
     {
       // 1.1.49: every status write under the mutex (lastError and the
       // recordPoll() arguments were read/written unlocked while
       // getNodeStatuses() copied the vector). A failed poll keeps the
-      // previous container list but marks it stale and is NOT recorded
-      // as a fresh sample.
+      // previous container list but marks it stale.
       std::lock_guard<std::mutex> lock(statusMutex_);
-      if (ctRes && ctRes->status == 200) {
-        status.containers = AggregatorPure::extractContainerArray(ctRes->body);
+      if (ctOk) {
+        status.containers = AggregatorPure::extractContainerArray(ctBody);
         status.containersStale = false;
         status.lastError.clear();
-        store = status.reachable;
+        count = (long)AggregatorPure::countTopLevelObjects(status.containers);
       } else {
         status.containersStale = true;
-        status.lastError = ctRes ? "containers: HTTP " + std::to_string(ctRes->status)
-                                 : "containers: no response";
+        if (!hostOk)
+          status.lastError = hostErr.empty() ? "host: HTTP " + std::to_string(hostStatus) : hostErr;
+        else
+          status.lastError = ctErr.empty() ? "containers: HTTP " + std::to_string(ctStatus) : ctErr;
       }
+      reachable = status.reachable && ctOk;
       hostInfoCopy = status.hostInfo;
       containersCopy = status.containers;
     }
 
-    // Store metrics in SQLite (fresh samples only)
-    if (store) store_.recordPoll(node.name, hostInfoCopy, containersCopy);
+    // 1.1.114: every poll is a sample (reachable, the count); the
+    // container JSON is stored when it changed
+    store_.recordPoll(node.name, reachable, count, hostInfoCopy, reachable ? containersCopy : std::string());
 
   } catch (const std::exception &e) {
-    std::lock_guard<std::mutex> lock(statusMutex_);
-    status.reachable = false;
-    status.containersStale = true;
-    if (status.firstDownAt == 0)
-      status.firstDownAt = ::time(nullptr);
-    status.lastError = e.what();
+    {
+      std::lock_guard<std::mutex> lock(statusMutex_);
+      status.reachable = false;
+      status.containersStale = true;
+      if (status.firstDownAt == 0)
+        status.firstDownAt = ::time(nullptr);
+      status.lastError = e.what();
+    }
+    store_.recordPoll(node.name, false, -1, "", "");   // 1.1.114: a down sample too
   }
 }
 

@@ -89,7 +89,7 @@ SNMPD_SRCS = snmpd/main.cpp snmpd/collector.cpp \
 # instead of dragging in libcrate.a (and its FreeBSD-only libraries).
 HUB_SRCS = hub/main.cpp hub/api.cpp hub/poller.cpp hub/store.cpp \
            hub/aggregator_pure.cpp hub/datacenter_pure.cpp \
-           hub/ha_pure.cpp hub/scheduling_pure.cpp
+           hub/ha_pure.cpp hub/scheduling_pure.cpp hub/history_pure.cpp
 
 LIB_OBJS = $(LIB_SRCS:.cpp=.o)
 CLI_OBJS = $(CLI_SRCS:.cpp=.o)
@@ -301,7 +301,7 @@ UNIT_TESTS = util_test spec_test spec_netopt_test lifecycle_test \
              wireguard_runtime_pure_test migrate_pure_test \
              datacenter_pure_test backup_pure_test replicate_pure_test \
              ha_pure_test pool_pure_test warm_pure_test \
-             retune_pure_test throttle_pure_test dns_filter_pure_test run_dataset_pure_test cow_pure_test console_log_pure_test snmpd_mib_view_test \
+             retune_pure_test throttle_pure_test dns_filter_pure_test run_dataset_pure_test cow_pure_test console_log_pure_test snmpd_mib_view_test hub_history_pure_test \
              privops_pure_test privops_wire_pure_test \
              privops_nv_pure_test privops_client_pure_test \
              privops_authz_pure_test \
@@ -417,7 +417,7 @@ TEST_LINK_SRCS = lib/util_pure.cpp lib/err.cpp lib/json_pure.cpp lib/netaddr_pur
                  daemon/socket_perms_pure.cpp \
                  hub/aggregator_pure.cpp \
                  hub/datacenter_pure.cpp hub/ha_pure.cpp \
-                 hub/scheduling_pure.cpp \
+                 hub/scheduling_pure.cpp hub/history_pure.cpp \
                  snmpd/mib_pure.cpp snmpd/mib_view_pure.cpp
 
 # Map every src to a .o under TEST_OBJ_DIR keeping the source's
