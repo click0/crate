@@ -480,9 +480,22 @@ security boundary:
    registry/prefix checks while the kernel mounted or created somewhere
    else. The client side (`lib/run_gui.cpp`) likewise `lstat()`s each
    nullfs mount target inside the jail and refuses anything but an empty
-   regular file it created itself. Residual: a symlink swapped in
-   between the check and the syscall — closing that needs fd-based
-   mounts (`O_RESOLVE_BENEATH`), tracked in `TODO`.
+   regular file it created itself.
+   *Done (1.1.119):* the check and the syscall no longer meet by path.
+   The handlers open `target`, `source`, `mount_path` and the
+   `create_jail` `path` from `/` without following a symlink and keep
+   the descriptor (`lib/mount_at`). They nmount from a child standing
+   in the target (`fspath` "."), run `devfs -m .` and `jail -c path=.`
+   standing in it, compare the nullfs source's inode and generation
+   after the mount (and unmount again on a mismatch), and unmount by
+   fsid after checking what is mounted there. A component swapped for
+   a symlink after the check changes nothing. In a FreeBSD 14.5 VM, a
+   tenant racing 400 `mount_nullfs` and 150 `create_jail` requests
+   landed 16 mounts and 14 jail roots on a host directory with 1.1.118,
+   and none with 1.1.119. Residual: a nullfs mount onto a *file*
+   (`files/share` across file systems) still names its leaf; it is
+   checked before and after the mount and undone when the leaf turned
+   into a symlink, but it exists for that moment.
 
 3. **Fail closed on identity loss.** On any path that authorizes, a
    `getpeereid` failure must deny. *Done (1.1.19):* the libnv listener

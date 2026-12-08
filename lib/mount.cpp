@@ -4,7 +4,7 @@
 #include "mount.h"
 #include "privops_client.h"
 #include "mounts_pure.h"   // 1.1.77: normalizeMountPoint
-#include "runtime_paths_pure.h"   // 1.1.77: crateJailRootOf
+#include "mount_at.h"   // 1.1.119: mounts on a held mount point
 #include "util.h"
 #include "err.h"
 #include <rang.hpp>
@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <limits.h>   // PATH_MAX (1.1.77)
 
+#include <memory>
 #include <vector>
 #include <iostream>
 
@@ -88,63 +89,28 @@ void Mount::mount() {
 
   // 1.1.77: nmount(2) follows a symlink anywhere in fspath, and the jail
   // tree can hold one (a --warm-base clone, an archive, the jail's own
-  // processes — the shares are mounted after /etc/rc ran): a link on
-  // the way put the mount over a host directory. The mount point must
-  // resolve to itself — the rule crated has applied to the same mounts
-  // under rootless since 1.1.35. (Checked here, then used by path: a
-  // jail process swapping a component in between still wins; TODO §2.)
-  // Only the part inside the jail is the jail's to shape: the way to the
-  // jail root is the host's and is taken as it resolves (a host whose
-  // /var or /var/run is a symlink still mounts).
-  {
+  // processes — the shares are mounted after /etc/rc ran): a link on the
+  // way put the mount over a host directory. Only the part inside the
+  // jail is the jail's to shape: the way to the jail root is the host's
+  // and is taken as it resolves (a host whose /var or /var/run is a
+  // symlink still mounts).
+  // 1.1.119: and no longer checked first and used by path after — the
+  // mount point is held open and mounted on through that descriptor
+  // (MountAt), so a component swapped in between changes nothing
+  // (TODO §2). The nullfs source is the operator's host path: resolved,
+  // then held the same way and checked after the mount.
+  MountAt::Point at(fspath, MountAt::Walk::JailRootResolved);
+  std::unique_ptr<MountAt::Point> source;
+  if (::strcmp(fstype, "nullfs") == 0 && !target.empty()) {
     char real[PATH_MAX];
-    if (::realpath(fspath.c_str(), real) == nullptr)
-      ERR("mount point '" << fspath << "': " << strerror(errno))
-    std::string expect = fspath;
-    const std::string jailRoot = RuntimePathsPure::crateJailRootOf(fspath);
-    if (!jailRoot.empty()) {
-      char realRoot[PATH_MAX];
-      if (::realpath(jailRoot.c_str(), realRoot) == nullptr)
-        ERR("jail root '" << jailRoot << "': " << strerror(errno))
-      expect = std::string(realRoot) + fspath.substr(jailRoot.size());
-    }
-    if (expect != real)
-      ERR("mount point '" << fspath << "' resolves to '" << real
-          << "': a symlink on the way is not followed")
+    if (::realpath(target.c_str(), real) == nullptr)
+      ERR("nullfs source '" << target << "': " << strerror(errno))
+    source = std::make_unique<MountAt::Point>(real, MountAt::Walk::NoSymlinks);
   }
-
-  // Legacy nmount(2) path — unchanged from pre-0.9.19.
-  std::vector<struct iovec> iov;
-  auto param = [&iov](const char *name, void *val, size_t len) {
-    auto i = iov.size();
-    iov.resize(i + 2);
-    iov[i].iov_base = ::strdup(name);
-    iov[i].iov_len = ::strlen(name) + 1;
-    i++;
-    iov[i].iov_base = val;
-    iov[i].iov_len = len == (size_t)-1 ?
-                       val != nullptr ?
-                         strlen((const char*)val) + 1
-                         :
-                         0
-                       :
-                       len;
-  };
-  char errmsg[255] = {0};
-  errmsg[0] = '\0';
-  param("fstype", (void*)fstype,         (size_t)-1);
-  param("fspath", (void*)fspath.c_str(), (size_t)-1);
-  if (!target.empty())
-    param("target", (void*)target.c_str(), (size_t)-1);
-  for (auto &kv : params_)   // 1.1.63: tmpfs size/uid/gid/mode
-    param(kv.first.c_str(), (void*)kv.second.c_str(), (size_t)-1);
-  param("errmsg", errmsg,                sizeof(errmsg));
-  int res = ::nmount(&iov[0], iov.size(), flags);
-  // Free strdup'd names BEFORE checking error — prevents leak if ERR throws
-  for (unsigned i = 0; i < iov.size(); i += 2)
-    ::free(iov[i].iov_base);
-  if (res != 0)
-    ERR("nmount of '" << target << "' on '" << fspath << "' failed: " << strerror(errno) << (errmsg[0] ? STR(" (" << errmsg << ")") : ""))
+  std::vector<std::pair<std::string, std::string>> params = params_;   // 1.1.63: tmpfs size/uid/gid/mode
+  if (!source && !target.empty())
+    params.insert(params.begin(), {"target", target});   // unionfs: its upper layer
+  MountAt::nmount(at, fstype, params, flags, source.get());
   mounted = true;
 }
 
@@ -166,13 +132,14 @@ void Mount::unmount(bool doThrow) {
     return;
   }
 
-  // Legacy unmount(2) path.
-  int res = ::unmount(fspath.c_str(), 0/*flags*/);
-  if (res == -1) {
+  // Legacy unmount(2) path. 1.1.119: by the fsid of what is mounted on
+  // the mount point, opened as for the mount (MountAt::unmount).
+  std::string why;
+  if (MountAt::unmount(fspath, MountAt::Walk::JailRootResolved, 0/*flags*/, why) != 0) {
     if (doThrow)
-      ERR("unmount of '" << fspath << "' failed: " << strerror(errno))
+      ERR("unmount of '" << fspath << "' failed: " << why)
     else
-      WARN("unmount of '" << fspath << "' failed: " << strerror(errno))
+      WARN("unmount of '" << fspath << "' failed: " << why)
   }
   mounted = false;
 }

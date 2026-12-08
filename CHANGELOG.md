@@ -6,6 +6,53 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.119] — 2026-12-08
+
+**A tenant can no longer win the race between crated's path check and
+the mount (TODO §2 MED). crated checked each path argument with
+realpath() and then handed the same string to nmount(2), jail(8) or
+devfs(8), which looked it up again and followed whatever symlink the
+caller had swapped in meanwhile. In a FreeBSD 14.5 VM, a tenant racing
+400 `mount_nullfs` requests got 16 mounts over a host directory, and
+150 `create_jail` requests made a host directory the root of 14 jails —
+a jail the caller enters as root. With 1.1.119: none. crate(1)'s own
+mounts, which the jail's processes could race the same way, go the same
+way.**
+
+#### Fixed
+
+- `lib/mount_at` (new) holds the mount point open and works through the
+  descriptor:
+  - the path is walked without following a symlink (FsBeneath; under a
+    crate jail root, crate(1) takes the root itself as it resolves);
+  - nmount(2) runs in a child that fchdir()s to the mount point and
+    passes `fspath` "." — the kernel mounts on that vnode and records its
+    global path. A child, because the working directory is the
+    process's and crated serves privops on several threads;
+  - the nullfs source is opened the same way; after the mount the child
+    compares the inode and generation it sees through the mount point
+    with the source's and unmounts again (by fsid) on a mismatch;
+  - a file mount point is its parent plus the leaf, lstat()ed before
+    and after the mount (undone if it became a symlink);
+  - unmount opens the mount point the same way, checks with fstatfs()
+    that a file system is mounted exactly there, and unmounts it by
+    fsid (`MNT_BYFSID`).
+- crated: `mount_nullfs`, `unmount_nullfs`, `mount_tmpfs`,
+  `mount_devfs`, `apply_devfs_ruleset`, `add_devfs_unhide_rule`,
+  `apply_devfs_rules` and `create_jail` use it — devfs(8) as `devfs -m .`
+  and jail(8) as `jail -c path=.`, both run standing in the held
+  directory. A `ruleset 4` swapped onto another devfs (the host's
+  `/dev`) and a jail rooted in a host directory are gone with it.
+- crate(1): `Mount::mount` / `unmount` (shares, tmpfs, devfs, the X11 /
+  Wayland / audio socket directories, the create-time chroot) use it
+  too. Its check since 1.1.77 caught a symlink that was there; one
+  swapped in after the check is now harmless too.
+
+#### Changed
+
+- docs/trust-model.md (and `.uk.md`): the residual of the 1.1.35
+  canonicalisation is closed; what still names a path is listed.
+
 ## [1.1.118] — 2026-12-08
 
 **The spec parser has unit tests of its own (TODO §13 MED), and they

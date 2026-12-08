@@ -125,22 +125,18 @@ The bhyve/VM track is in TODO2.
 
 === 2. crated privops / HTTP — security ===
 
-* (MED, residual of the 1.1.35 canonicalisation) the realpath() check
-  and the nmount()/jail -c/devfs call are two steps; a symlink swapped
-  in between still wins the race. Closing it needs fd-based operation:
-  open(O_RESOLVE_BENEATH) relative to the caller's prefix and
-  nmount with "fspath" replaced by an fd ("fd" iov) / jail path via
-  fdescfs, or at least a second realpath() after the operation with
-  rollback. Same for crate(1)'s own nmount(2) on the root path: since
-  1.1.77 Mount refuses a mount point that does not resolve to itself and
-  the targets are made through FsBeneath, but the mount then goes by
-  path — and the shares, tmpfs and socket mounts come after /etc/rc,
-  with the jail's processes running. Without an fd-based nmount:
-  fchdir() to the target directory (opened through FsBeneath) and
-  nmount fspath "." (the kernel turns it into the global path of that
-  vnode); file targets would still need parent + name. Low practical
-  exposure (needs a compromised jail racing its own operator's `crate
-  run`), but the only remaining gap in the path chain.
+* (LOW, left open by 1.1.119) the mounts, unmounts, devfs rulesets and
+  create_jail of crated, and crate(1)'s own mounts and unmounts, go
+  through a descriptor of the target now (lib/mount_at). What still
+  names a path: a nullfs mount onto a FILE (files/share across file
+  systems, run.cpp NullfsBindHostToJail) names its leaf — it is
+  lstat()ed before and after the nmount and unmounted again (by fsid)
+  if it turned into a symlink, but the mount exists for that moment;
+  and crate(1)'s root path still passes the jail root to jail_setv and
+  /dev to `devfs -m` by path — both before the jail has processes, on
+  /var/run/crate/0 (0700, root's), so nothing inside can race them.
+  `jail_setv(path=".")` after fchdir works (checked on 14.5) if that
+  ever changes.
 
 * (by design, documented) a pool-scoped ADMIN token can POST
   /imports/:name + /containers/:name/start for a name in its pool and
