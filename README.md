@@ -1133,12 +1133,13 @@ make test                     # Build and run all tests
 cd tests && kyua test         # Run from tests directory
 kyua test unit/               # Unit tests only
 kyua test functional/         # Functional tests only
+cd tests/functional && kyua test   # The same without building the unit tests
 kyua report -v                # Verbose report
 ```
 
 **Unit tests** (C++17, libatf-c++): spec parsing, network options, IPv6, jail lifecycle, error handling.
 
-**Functional tests** (shell-based ATF): CLI commands (`help`, `version`, `validate`, `list`).
+**Functional tests** (shell-based ATF, FreeBSD, `atf-sh` from the `atf` package): the CLI end to end — `--help`, `--version`, `validate` (a missing file, a minimal spec, an unknown key, every spec in `examples/`), `list` (as root). They run the tree's own `./crate` when it is built, the installed one otherwise; `kyua -v test_suites.crate.crate=/path/to/crate test` names another. CI runs them in the FreeBSD smoke job on every pull request.
 
 ## Compatibility
 

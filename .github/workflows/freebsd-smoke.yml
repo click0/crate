@@ -77,7 +77,8 @@ jobs:
         shell: cpa.sh {0}
         run: |
           set -ex
-          sudo pkg install -y pkgconf yaml-cpp rang gmake cpp-httplib
+          # 1.1.120: atf for atf-sh, the interpreter of tests/functional
+          sudo pkg install -y pkgconf yaml-cpp rang gmake cpp-httplib atf
           uname -a
           freebsd-version -ku
           df -h /
@@ -92,6 +93,11 @@ jobs:
       - name: Install
         shell: cpa.sh {0}
         run: sudo sh tests/smoke/freebsd-smoke.sh install
+
+      # 1.1.120: tests/functional on the tree's ./crate (kyua; nothing skipped)
+      - name: Functional tests
+        shell: cpa.sh {0}
+        run: sudo sh tests/smoke/freebsd-smoke.sh functional
 
       - name: crate create
         shell: cpa.sh {0}

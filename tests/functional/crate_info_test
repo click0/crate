@@ -2,6 +2,40 @@
 # ATF functional tests for 'crate' CLI commands
 #
 # Run: cd tests && kyua test
+#
+# 1.1.120: the binary under test is the tree's own ./crate when it was
+# built (`make test`, the port's `make test`), the installed
+# /usr/local/bin/crate otherwise; `kyua test -v
+# test_suites.crate.crate=/path/to/crate` names another. Before, every
+# case ran /usr/local/bin/crate — whatever was installed, not what was
+# just built. And two cases never passed: atf_check without -o / -e
+# wants the stream empty, while `crate list` prints "No running crate
+# containers." and `crate validate` of a missing file says why.
+
+# Set CRATE to the binary under test, or skip the case.
+use_crate()
+{
+	if atf_config_has crate; then
+		CRATE=$(atf_config_get crate)
+	elif [ -x "$(atf_get_srcdir)/../../crate" ]; then
+		CRATE=$(atf_get_srcdir)/../../crate
+	else
+		CRATE=/usr/local/bin/crate
+	fi
+	[ -x "$CRATE" ] || atf_skip "no crate binary ($CRATE)"
+}
+
+# The examples next to the binary under test: the tree's examples/ for
+# the tree's ./crate, the installed ones otherwise.
+examples_dir()
+{
+	if [ -d "$(atf_get_srcdir)/../../examples" ] && \
+	   [ "$CRATE" = "$(atf_get_srcdir)/../../crate" ]; then
+		echo "$(atf_get_srcdir)/../../examples"
+	else
+		echo /usr/local/share/examples/crate
+	fi
+}
 
 atf_test_case crate_help
 crate_help_head()
@@ -10,36 +44,95 @@ crate_help_head()
 }
 crate_help_body()
 {
-	if [ ! -x /usr/local/bin/crate ]; then
-		atf_skip "crate binary not installed"
-	fi
-	atf_check -s exit:0 -o match:"usage:" /usr/local/bin/crate --help
+	use_crate
+	atf_check -s exit:0 -o match:"usage:" "$CRATE" --help
 }
 
 atf_test_case crate_version
 crate_version_head()
 {
-	atf_set "descr" "crate --version exits successfully"
+	atf_set "descr" "crate --version prints 'crate X.Y.Z'"
 }
 crate_version_body()
 {
-	if [ ! -x /usr/local/bin/crate ]; then
-		atf_skip "crate binary not installed"
-	fi
-	atf_check -s exit:0 -o match:"crate" /usr/local/bin/crate --version
+	use_crate
+	atf_check -s exit:0 -o match:"^crate [0-9]+\.[0-9]+\.[0-9]+$" "$CRATE" --version
 }
 
 atf_test_case crate_validate_missing_file
 crate_validate_missing_file_head()
 {
-	atf_set "descr" "crate validate with non-existent file fails"
+	atf_set "descr" "crate validate with non-existent file fails and says why"
 }
 crate_validate_missing_file_body()
 {
-	if [ ! -x /usr/local/bin/crate ]; then
-		atf_skip "crate binary not installed"
-	fi
-	atf_check -s not-exit:0 /usr/local/bin/crate validate /nonexistent/spec.yml
+	use_crate
+	atf_check -s not-exit:0 \
+	    -e match:"cannot open spec file: /nonexistent/spec.yml" \
+	    "$CRATE" validate /nonexistent/spec.yml
+}
+
+atf_test_case crate_validate_spec
+crate_validate_spec_head()
+{
+	atf_set "descr" "crate validate accepts a minimal spec"
+}
+crate_validate_spec_body()
+{
+	use_crate
+	cat > min.yml <<EOF
+pkg:
+    install: [nginx]
+run:
+    command: /usr/local/sbin/nginx
+EOF
+	atf_check -s exit:0 -o match:"Spec 'min.yml' is valid" -e ignore \
+	    "$CRATE" validate min.yml
+}
+
+atf_test_case crate_validate_unknown_key
+crate_validate_unknown_key_head()
+{
+	atf_set "descr" "crate validate refuses an unknown top-level key and names it"
+}
+crate_validate_unknown_key_body()
+{
+	use_crate
+	cat > bad.yml <<EOF
+pkg:
+    install: [nginx]
+nosuchkey: 1
+EOF
+	atf_check -s not-exit:0 -o ignore -e match:"unknown top-level element 'nosuchkey'" \
+	    "$CRATE" validate bad.yml
+}
+
+atf_test_case crate_validate_examples
+crate_validate_examples_head()
+{
+	atf_set "descr" "every shipped example spec validates (they are the profiles of 'crate run <name>')"
+}
+crate_validate_examples_body()
+{
+	use_crate
+	dir=$(examples_dir)
+	[ -d "$dir" ] || atf_skip "no examples ($dir)"
+	n=0
+	failed=""
+	for f in "$dir"/*.yml; do
+		[ -f "$f" ] || continue
+		# a stack file (crate stack up), not a container spec
+		grep -q '^containers:' "$f" && continue
+		n=$((n + 1))
+		if ! "$CRATE" validate "$f" > out 2>&1; then
+			echo "--- $(basename "$f")"
+			cat out
+			failed="$failed $(basename "$f")"
+		fi
+	done
+	[ "$n" -gt 0 ] || atf_skip "no example specs in $dir"
+	[ -z "$failed" ] || atf_fail "examples that do not validate:$failed"
+	echo "$n example specs validate"
 }
 
 atf_test_case crate_list_no_jails
@@ -50,10 +143,9 @@ crate_list_no_jails_head()
 }
 crate_list_no_jails_body()
 {
-	if [ ! -x /usr/local/bin/crate ]; then
-		atf_skip "crate binary not installed"
-	fi
-	atf_check -s exit:0 /usr/local/bin/crate list
+	use_crate
+	# no containers: "No running crate containers."; others' jails: a table
+	atf_check -s exit:0 -o ignore "$CRATE" list
 }
 
 atf_init_test_cases()
@@ -61,5 +153,8 @@ atf_init_test_cases()
 	atf_add_test_case crate_help
 	atf_add_test_case crate_version
 	atf_add_test_case crate_validate_missing_file
+	atf_add_test_case crate_validate_spec
+	atf_add_test_case crate_validate_unknown_key
+	atf_add_test_case crate_validate_examples
 	atf_add_test_case crate_list_no_jails
 }

@@ -6,6 +6,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.120] — 2026-12-08
+
+**The functional tests (tests/functional) pass again, test the crate
+just built, and run on every pull request. Two of their four cases had
+never passed — `crate list` and `crate validate` of a missing file
+print a line, and atf_check without `-o` / `-e` wants the stream empty
+— which nobody saw: the suite ran only in the manual freebsd-build.yml.
+The port's `make test` (1.1.117) runs it and found them.**
+
+- **The binary under test.** The tree's own `./crate` when it is built
+  (`make test`, the port's `make test`), the installed one otherwise;
+  `kyua -v test_suites.crate.crate=/path/to/crate test` names another.
+  Before, every case ran `/usr/local/bin/crate`, whatever was
+  installed.
+- **New cases.** `crate validate` of a minimal spec, of one with an
+  unknown top-level key (refused, the key named), and of every
+  container spec in `examples/` — the profiles `crate run <name>` runs
+  (53 today; stack files are left out). `--version` must print
+  `crate X.Y.Z`; a missing spec file must say so.
+- **CI.** The FreeBSD smoke job (`freebsd-smoke.yml`, on pull requests
+  and before releases) installs atf and runs the suite as root through
+  a new `functional` phase of `tests/smoke/freebsd-smoke.sh`; a skipped
+  case fails it, so a missing atf-sh cannot pass silently.
+- **README pair.** The testing section says what the functional tests
+  cover and how to run them without building the unit tests.
+- **TODO.** A new LOW item: 52 of the 53 example specs fail `crate
+  validate --strict` (no limits, x11 without an explicit mode).
+
 ## [1.1.119] — 2026-12-08
 
 **A tenant can no longer win the race between crated's path check and
