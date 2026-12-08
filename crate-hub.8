@@ -33,17 +33,17 @@ SQLite store, and serves an aggregated REST API plus an embedded
 web dashboard. It is the single pane of glass for an operator
 running containers on multiple hosts.
 .Pp
-The hub itself does not proxy mutating requests
-.Po
-.Ic POST
-to start/stop/restart a container, etc.
-.Pc :
-the dashboard hits each node's
+The hub is a read-only aggregator: it only reads from the nodes
+.Pq Ic GET Pa /api/v1/host , Pa /api/v1/containers ,
+so a
+.Em viewer
+token per node is enough, and neither the hub nor its dashboard
+starts, stops or destroys a container.
+That is done with
+.Xr crate 1
+on the node, or through the node's
 .Xr crated 8
-directly so the
-.Em admin
-Bearer token never leaves the operator's browser. The hub is
-read-mostly aggregator.
+API with a token of the right role.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
@@ -164,12 +164,12 @@ retention_hours: 48
 nodes:
   - name:  alpha
     host:  alpha.example.com:9800   # or host: + port:; IPv6 as [fd00::5]:9800
-    token: <admin-token-for-alpha>
+    token: <viewer-token-for-alpha>   # the hub only reads
     datacenter: eu-1
   - name:  beta
     host:  beta.example.com
     port:  9800
-    token: <admin-token-for-beta>
+    token: <viewer-token-for-beta>
     tls:   true                     # HTTPS to a crated with a server certificate
     ca_cert: /usr/local/etc/ssl/crate-ca.pem
     # tls_cert / tls_key: client certificate for mTLS (implies tls: true)
@@ -186,7 +186,7 @@ The node's server certificate is always verified when TLS is used
 .Pq against Va ca_cert when set, else the system store .
 Without
 .Va tls
-the admin token travels in cleartext; keep such nodes on a trusted
+the token travels in cleartext; keep such nodes on a trusted
 network.
 .Sh SECURITY
 The hub API has no authentication of its own.
@@ -199,10 +199,8 @@ trusted operators can reach.
 exposes node host:port values and last-error strings;
 .Pa /api/v1/admin/prune
 is accepted from loopback only.
-Dashboard start/stop/restart/destroy buttons talk to the node daemons
-directly with the admin token stored in the browser, so each
-.Xr crated 8
-must be reachable from the browser and permit the hub's origin.
+The dashboard is read-only and holds no token
+.Pq since 1.1.115 .
 .Sh WEB DASHBOARD
 The
 .Pa /usr/local/share/crate-hub/web
@@ -217,18 +215,23 @@ The page polls
 .Pa /api/v1/nodes ,
 and
 .Pa /api/v1/containers
-every five seconds. Mutating actions
-.Pq Ic start , Ic stop , Ic restart , Ic destroy
-hit the per-node
+every five seconds and shows, read-only, the datacenters, the nodes
+and every node's containers
+.Pq name, jid, address, kernel jail name .
+.Pp
+Before 1.1.115 it had start/stop/restart/destroy buttons that sent the
+request from the browser straight to
+.Li https:// Ns Ar node Ns Pa /api/v1/containers/...
+with one admin token kept in the browser's
+.Ar localStorage
+for every node;
 .Xr crated 8
-directly via
-.Ic fetch ;
-the operator pastes an admin Bearer token on first use and the
-browser keeps it in
-.Ar localStorage .
+sends no CORS headers, so the browser refused every such request.
+They were removed rather than routed through the hub, which would have
+to hold an admin token for every node.
 .Pp
 This embedded dashboard is intentionally minimal — node + container
-visibility, datacenter rollups, and one-click lifecycle buttons.
+visibility and datacenter rollups.
 A full datacenter administration UI
 .Pq DC create/rename, drag-drop node moves, per-DC quotas,
 .Pq attached logs/console

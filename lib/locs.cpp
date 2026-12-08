@@ -15,11 +15,7 @@ const std::string ctxFwUsersFilePath = std::string(jailDirectoryPath) + "/ctx-fi
 const std::string ctxForwardingFilePath = std::string(jailDirectoryPath) + "/ctx-forwarding";   // 1.1.83
 const std::string ctxGuiRegistryFilePath = std::string(jailDirectoryPath) + "/ctx-gui-registry";
 const std::string baseArchive = std::string(Locations::cacheDirectoryPath) + "/base.txz";
-// Use "releases/" for release versions, "snapshots/" for CURRENT/STABLE
-const std::string baseArchiveUrl = STRg("https://download.freebsd.org/"
-                                        << (Util::getSysctlString("kern.osrelease").find("-RELEASE") != std::string::npos
-                                            ? "releases" : "snapshots")
-                                        << "/" << Util::getSysctlString("hw.machine") << "/"
-                                        << Util::getSysctlString("kern.osrelease") << "/base.txz");
+// 1.1.115: baseArchiveUrl is gone — BaseArchivePure::urls (several URLs,
+// the kernel's patch level dropped)
 
 }

@@ -12,6 +12,7 @@
 #include "runtime_paths_pure.h"   // 1.1.73: rootJailsRoot
 #include "log_pure.h"
 #include "thin_jail_pure.h"   // 1.1.58: base/mode: host-ro
+#include "base_archive_pure.h" // 1.1.115: where base.txz is published
 #include "dir_lock.h"         // 1.1.69: the chroot directory is locked against `crate clean`
 #include "passwd_pure.h"      // 1.1.64: run/user account lookup
 #include "util.h"
@@ -22,6 +23,7 @@
 
 #include <sys/stat.h>
 #include <sys/mount.h>
+#include <sys/wait.h>    // 1.1.115: WIFEXITED (the base.txz download)
 #include <unistd.h>
 #include <limits.h>   // 1.1.106: PATH_MAX
 #include <errno.h>
@@ -549,9 +551,12 @@ bool createCrate(const Args &args, const Spec &spec) {
     bootstrapJailViaPkgbase(jailPath, args.logProgress);
   } else {
     // download the base archive with version-specific caching
-    // Cache path: /var/cache/crate/<osrelease>/base.txz
+    // Cache path: /var/cache/crate/<release>/base.txz
+    // 1.1.115: <release> without the kernel's patch level (base.txz is
+    // published per release), so a patched kernel neither misses the
+    // download nor fetches the same archive again
     auto osrelease = Util::getSysctlString("kern.osrelease");
-    auto versionedCacheDir = STR(Locations::cacheDirectoryPath << "/" << osrelease);
+    auto versionedCacheDir = STR(Locations::cacheDirectoryPath << "/" << BaseArchivePure::releaseOf(osrelease));
     auto versionedArchive = versionedCacheDir + "/base.txz";
 
     // Check version-specific cache first, then legacy path
@@ -563,8 +568,29 @@ bool createCrate(const Args &args, const Spec &spec) {
     } else {
       // Download to version-specific cache directory
       Util::execCommand({"/bin/mkdir", "-p", versionedCacheDir}, "create cache dir");
-      std::cout << "downloading base.txz from " << Locations::baseArchiveUrl << " ..." << std::endl;
-      Util::execCommand({CRATE_PATH_FETCH, "-o", versionedArchive, Locations::baseArchiveUrl}, "download base.txz");
+      // 1.1.115: the URLs in turn (BaseArchivePure::urls — the release's,
+      // then archive.freebsd.org's), into a .part file renamed when
+      // complete: an interrupted download left a partial base.txz in the
+      // cache, which every later create took as the archive
+      const auto urls = BaseArchivePure::urls(osrelease, Util::getSysctlString("hw.machine"));
+      const auto partial = versionedArchive + ".part";
+      bool downloaded = false;
+      for (const auto &url : urls) {
+        std::cout << "downloading base.txz from " << url << " ..." << std::endl;
+        int st = Util::execCommandGetStatus({CRATE_PATH_FETCH, "-o", partial, url}, "download base.txz");
+        if (WIFEXITED(st) && WEXITSTATUS(st) == 0 && ::rename(partial.c_str(), versionedArchive.c_str()) == 0) {
+          downloaded = true;
+          break;
+        }
+        (void)::unlink(partial.c_str());
+      }
+      if (!downloaded) {
+        std::ostringstream tried;
+        for (const auto &url : urls)
+          tried << " " << url;
+        ERR("could not download base.txz of " << BaseArchivePure::releaseOf(osrelease) << " (tried:" << tried.str()
+            << "); put one at " << versionedArchive << ", or use --use-pkgbase")
+      }
       std::cout << "base.txz has finished downloading (cached at " << versionedArchive << ")" << std::endl;
       archivePath = versionedArchive;
       // Evict old cache entries after storing a new one

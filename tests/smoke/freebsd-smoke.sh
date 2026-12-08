@@ -1,0 +1,195 @@
+#!/bin/sh
+#
+# tests/smoke/freebsd-smoke.sh — 1.1.115: `crate create` and `crate run`
+# on a real FreeBSD host, as root and as an unprivileged user through
+# crated's privops socket. Before it nothing in CI started a jail: the lite
+# workflow compiles and runs the unit tests, the full one is manual.
+#
+# .github/workflows/freebsd-smoke.yml runs it on pull requests and before
+# a release. By hand: on a DISPOSABLE FreeBSD host (it installs crate and
+# crated into /usr/local, starts a crated with its own config and adds a
+# user to the crate-operators group), from the top of a built tree
+# (gmake crate crated):
+#
+#   sudo sh tests/smoke/freebsd-smoke.sh install         crate, crated -> /usr/local
+#   sudo sh tests/smoke/freebsd-smoke.sh create          crate create (downloads base.txz)
+#   sudo sh tests/smoke/freebsd-smoke.sh root            crate run / logs / stop as root
+#   sudo sh tests/smoke/freebsd-smoke.sh crated <user>   crated with the privops socket; <user> in its group
+#   sh tests/smoke/freebsd-smoke.sh user                 the same as <user>, in a NEW login (the group)
+#   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
+#   sudo sh tests/smoke/freebsd-smoke.sh report          the logs (after a failure)
+
+set -eu
+
+D=/var/tmp/crate-smoke              # the spec, the .crate, the logs
+CONF=$D/crated.conf
+GROUP=crate-operators
+NAME=smoke                          # the container: smoke.crate
+
+say()  { echo; echo "=== $*"; }
+fail() { echo "::error::smoke: $*"; exit 1; }
+
+# waitfor <seconds> <command...>: true once the command succeeds
+waitfor() {
+  _n=$1; shift
+  while [ "$_n" -gt 0 ]; do
+    "$@" && return 0
+    sleep 1
+    _n=$((_n - 1))
+  done
+  return 1
+}
+
+# findjail <path prefix>: J, P of the running jail whose path starts so
+findjail() {
+  _l=$(jls -q jid path | awk -v p="$1" 'index($2, p) == 1 { print $1, $2; exit }')
+  [ -n "$_l" ] || return 1
+  J=${_l%% *}
+  P=${_l#* }
+}
+nojail()  { ! jls -j "$1" > /dev/null 2>&1; }
+gone()    { ! kill -0 "$1" 2> /dev/null; }
+logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
+
+# run_and_stop <jails dir> <console log> <run log>: one detached
+# `crate run`, its jail, its console log, `crate logs`, `crate stop`, and
+# nothing left behind
+run_and_stop() {
+  _dir=$1 _log=$2 _out=$3
+  nohup crate run -f "$D/$NAME.crate" > "$_out" 2>&1 &
+  _pid=$!
+  waitfor 300 findjail "$_dir/jail-$NAME-" || { cat "$_out"; fail "no jail under $_dir after 300 s"; }
+  echo "jid $J at $P (crate run pid $_pid)"
+  waitfor 120 logged "$_log" smoke-ok || { cat "$_out"; fail "no smoke-ok in $_log"; }
+  grep smoke-ok "$_log"
+  if [ "$(id -u)" = 0 ]; then
+    [ "$(jexec "$J" /bin/sh -c 'echo $((6 * 7))')" = 42 ] || fail "jexec into $J"
+  fi
+  crate logs "$NAME" -n 20 | grep -q smoke-ok || fail "crate logs $NAME has no smoke-ok"
+  echo "crate logs $NAME: ok"
+
+  say "crate stop $J"
+  crate stop "$J"
+  waitfor 120 nojail "$J" || fail "jail $J still there 120 s after crate stop"
+  waitfor 120 gone "$_pid" || fail "crate run ($_pid) still running 120 s after the jail went"
+  set +e; wait "$_pid"; _rc=$?; set -e
+  echo "crate run exited with $_rc"
+  tail -n 5 "$_out"
+  waitfor 30 logged "$_log" "$NAME: exited with code" || fail "no end marker in $_log"
+  [ ! -e "$P" ] || { ls -la "$P"; fail "$P is left behind"; }
+  if mount -p | awk '{ print $2 }' | grep -q "/jail-$NAME-"; then
+    mount -p | grep "/jail-$NAME-"; fail "mounts are left behind"
+  fi
+  if command -v zfs > /dev/null 2>&1 && zfs list -H -o name 2> /dev/null | grep -q "/jail-$NAME-"; then
+    zfs list -H -o name | grep "/jail-$NAME-"; fail "datasets are left behind"
+  fi
+  echo "nothing left behind"
+}
+
+phase=${1:-}
+case "$phase" in
+install)
+  [ "$(id -u)" = 0 ] || fail "install runs as root"
+  [ -x ./crate ] && [ -x ./crated ] || fail "build crate and crated first (gmake crate crated)"
+  install -m 0755 crate /usr/local/bin/crate
+  install -m 0755 crated /usr/local/sbin/crated
+  crate --version
+  crated --version
+  ;;
+
+create)
+  [ "$(id -u)" = 0 ] || fail "create runs as root"
+  say "crate create on $(uname -r) ($(uname -m))"
+  mkdir -p "$D"; chmod 0755 "$D"
+  # a jail of a shell and sleep(1): no network, no packages
+  cat > "$D/$NAME.yml" <<'EOF'
+base:
+    keep:
+        - /bin/sh
+        - /bin/sleep
+run:
+    command: "/bin/sh -c 'echo smoke-ok; exec /bin/sleep 900'"
+EOF
+  crate validate "$D/$NAME.yml"
+  rm -f "$D/$NAME.crate"
+  crate create -s "$D/$NAME.yml" -o "$D/$NAME.crate" 2>&1 | tee "$D/create.log" | tail -n 20
+  [ -s "$D/$NAME.crate" ] || fail "crate create made no $D/$NAME.crate"
+  chmod 0644 "$D/$NAME.crate"
+  ls -la "$D/$NAME.crate"
+  tar -tf "$D/$NAME.crate" > "$D/members.txt"
+  grep -q 'CRATE.SPEC$' "$D/members.txt" || fail "no +CRATE.SPEC in the crate"
+  grep -q 'bin/sh$' "$D/members.txt" || fail "no bin/sh in the crate"
+  grep -q 'bin/sleep$' "$D/members.txt" || fail "no bin/sleep in the crate"
+  echo "$(wc -l < "$D/members.txt" | tr -d ' ') members"
+  ;;
+
+root)
+  [ "$(id -u)" = 0 ] || fail "root runs as root"
+  say "crate run as root"
+  run_and_stop /var/run/crate/0 "/var/log/crate/$NAME/console.log" "$D/root.run.log"
+  ;;
+
+crated)
+  [ "$(id -u)" = 0 ] || fail "crated runs as root"
+  U=${2:-}
+  [ -n "$U" ] && id "$U" > /dev/null 2>&1 || fail "crated <user>: name an existing user"
+  say "crated with the privops socket; $U in $GROUP"
+  pw groupshow "$GROUP" > /dev/null 2>&1 || pw groupadd "$GROUP"
+  pw groupmod "$GROUP" -m "$U"
+  pw groupshow "$GROUP"
+  mkdir -p "$D/user"; chown "$U" "$D/user"
+  cat > "$CONF" <<EOF
+listen:
+    unix: /var/run/crate/crated.sock
+    tcp_port: 9800
+    tcp_bind: 127.0.0.1
+log:
+    file: $D/crated.log
+    level: info
+privops_socket: /var/run/crate/crated-privops.sock
+privops_socket_group: $GROUP
+privops_socket_mode: "0660"
+rootless:
+    per_user: true
+    path_master_prefix: /var/run/crate
+EOF
+  crated -c "$CONF"
+  waitfor 30 test -S /var/run/crate/crated-privops.sock || { cat "$D/crated.log" 2> /dev/null; fail "no privops socket"; }
+  ls -la /var/run/crate/crated-privops.sock
+  ;;
+
+user)
+  [ "$(id -u)" != 0 ] || fail "user runs as an unprivileged user"
+  id -Gn | tr ' ' '\n' | grep -qx "$GROUP" || fail "$(id -un) is not in $GROUP in this login"
+  say "crate run as $(id -un) (uid $(id -u)) through privops"
+  run_and_stop "/var/run/crate/$(id -u)" "/var/run/crate/$(id -u)/logs/$NAME/console.log" "$D/user/run.log"
+  ;;
+
+clean)
+  [ "$(id -u)" = 0 ] || fail "clean runs as root"
+  say "crate clean"
+  crate clean
+  [ -f /var/run/crate/crated.pid ] && kill "$(cat /var/run/crate/crated.pid)" 2> /dev/null || true
+  if jls -q path | grep -q "/jail-$NAME-"; then jls; fail "jails are left"; fi
+  if ls -d /var/run/crate/*/jail-$NAME-* > /dev/null 2>&1; then
+    ls -ld /var/run/crate/*/jail-$NAME-*; fail "jail directories are left"
+  fi
+  echo "clean"
+  ;;
+
+report)
+  for f in "$D"/create.log "$D"/root.run.log "$D"/user/run.log "$D"/crated.log \
+           /var/log/crate/$NAME/console.log /var/run/crate/*/logs/$NAME/console.log; do
+    [ -f "$f" ] || continue
+    echo "----- $f"; tail -n 60 "$f"
+  done
+  echo "----- jls"; jls || true
+  echo "----- mounts under /var/run/crate"; mount -p | grep /var/run/crate || true
+  echo "----- df"; df -h || true
+  ;;
+
+*)
+  echo "usage: $0 install|create|root|crated <user>|user|clean|report" >&2
+  exit 2
+  ;;
+esac
