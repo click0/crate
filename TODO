@@ -212,6 +212,13 @@ The bhyve/VM track is in TODO2.
   `outboundWan` is read only by the IPv6 NAT66 line. Fix: with no `wan`,
   NAT only to the LAN (with `lan`) and `deny ip from <jail> to any out
   xmit <gw>` after it; the same for the IPv6 rule.
+* (LOW, found checking 1.1.121) an `inbound-tcp` / `inbound-udp`
+  forward does not answer a client on the host's own LAN unless
+  `outbound:` has `lan`: the jail's replies hit its `deny ip from
+  <jail> to <lan>` (seen in a VM, 11 replies denied). The reply to an
+  inbound connection is not an outbound connection. Fix with the item
+  above: let the slot's IN NAT instance's replies (from the jail's
+  forwarded ports) through before the bans.
 * (LOW) ipfw_ops.cpp:85 treats EINVAL from IP_FW_XGET as "native API
   available" — EINVAL can also mean an unsupported opcode on an older
   kernel; needs a FreeBSD check before changing.
