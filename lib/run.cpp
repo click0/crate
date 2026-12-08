@@ -2479,7 +2479,10 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           // 1.1.38: warn when another crate anchor already forwards one
           // of our host ports — pf takes the first match, so the second
           // rdr never fires. Best-effort: listing anchors needs /dev/pf.
-          warnOnRdrHostPortCollision(optionNet, anchor);
+          // 1.1.122: under crated it refuses a forwarded port another jail
+          // has (409); the listing would only print pfctl's EACCES
+          if (!rootlessNet)
+            warnOnRdrHostPortCollision(optionNet, anchor);
           try {
             // 1.1.122: crated finds the host's address and interface itself
             pfReq.nat66Epair = epair.ifaceA;

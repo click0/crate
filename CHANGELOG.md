@@ -50,7 +50,10 @@ a per-user caller gets 403 for `add_pf_rule` / `remove_pf_rule`.**
   values of every piece loaded so far (a load replaces the anchor);
   a crated without the verb gets the text through `add_pf_rule` as
   before. A crate(1) older than 1.1.122 under `rootless.per_user` gets
-  403 for its pf rules: upgrade both together.
+  403 for its pf rules: upgrade both together. Through crated it no
+  longer lists the other anchors' rdr rules before an IPv6 forward
+  (crated refuses a taken port with 409; unprivileged, the listing only
+  printed `pfctl: /dev/pf: Permission denied`).
 - **Docs.** trust-model.md (and `.uk.md`): Plane 1's item 3 keeps the
   interface verbs only; crated.8 CAVEATS; crate.5 (the firewall policy,
   `inbound-tcp`).
