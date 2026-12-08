@@ -31,13 +31,37 @@ Crate використовує трирівневий захист від ата
 
 При запуску, перед будь-якими іншими операціями, crate:
 
-1. Зберігає `TERM`, `DISPLAY`, `WAYLAND_DISPLAY`, `LANG`, `XAUTHORITY`
-2. Очищує все оточення (`environ = empty_env`)
-3. Встановлює безпечний `PATH` з `_PATH_DEFPATH` (`/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin`)
-4. Відновлює лише збережені безпечні змінні
+1. Зберігає `TERM`, `DISPLAY`, `WAYLAND_DISPLAY`, `LANG`, `XAUTHORITY`, `NO_COLOR`,
+   `XDG_RUNTIME_DIR`, `XDG_CURRENT_DESKTOP`
+2. Відкладає змінні проксі й TLS для fetch(3) (з 1.1.116, див. нижче)
+3. Очищує все оточення (`environ = empty_env`)
+4. Встановлює безпечний `PATH` з `_PATH_DEFPATH` (`/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin`),
+   `HOME` з бази паролів і `SHELL=/bin/sh`
+5. Відновлює лише змінні, збережені на кроці 1
 
 Це запобігає успадкуванню `LD_PRELOAD`, `LD_LIBRARY_PATH` та інших небезпечних
 змінних дочірніми процесами.
+
+Змінні кроку 2 — ті, які fetch(3) читає, щоб дістатися до сервера:
+`HTTP_PROXY`, `http_proxy`, `HTTP_PROXY_AUTH`, `NO_PROXY`, `no_proxy`,
+`SOCKS5_PROXY`, `FETCH_BIND_ADDRESS` і `SSL_*` (`SSL_CA_CERT_FILE`,
+`SSL_CA_CERT_PATH`, `SSL_CLIENT_CERT_FILE`, `SSL_CLIENT_KEY_FILE`,
+`SSL_CRL_FILE`, `SSL_NO_TLS1*`, `SSL_NO_VERIFY_HOSTNAME`, `SSL_NO_VERIFY_PEER`).
+У власне оточення crate, яке успадковують jail-и, вони не повертаються. Їх
+отримують лише команди `crate create`, що завантажують, — через оточення
+`execve` (не через argv, де `ps` показав би пароль проксі):
+
+- fetch(1) для base.txz і для специфікації чи шаблону, заданих URL;
+- pkg(8) хоста для `--use-pkgbase`;
+- pkg(8) у chroot під час створення. Файл чи каталог, який називає змінна
+  (CA-бандл), — шлях хоста, недосяжний із chroot: його копіюють у приватний
+  каталог `/tmp` chroot на час команд pkg(8) і видаляють перед пакуванням
+  образу.
+
+Зауважте: проксі для `https://` fetch(3) бере з `HTTP_PROXY`; `HTTPS_PROXY`
+не читають ні fetch(1), ні pkg(8). Ніщо інше — `crate run`, хуки,
+`crate update --pkg-only` (pkg(8) усередині запущеного jail, через мережу
+jail) — цих змінних не бачить.
 
 ### 3. `execv` замість `execvp`
 

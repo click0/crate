@@ -16,7 +16,7 @@
 .\"    without specific prior written permission.
 .\"
 .\"
-.Dd October 28, 2026
+.Dd December 8, 2026
 .Dt CRATE 5
 .Os
 .Sh NAME
@@ -2555,6 +2555,52 @@ The merged specification is written next to the archive as
 (generated, do not edit) and is what
 .Pa +CRATE.SPEC
 contains.
+.Sh ENVIRONMENT
+.Nm
+clears its environment at start and keeps
+.Ev TERM , DISPLAY , WAYLAND_DISPLAY , LANG , XAUTHORITY , NO_COLOR ,
+.Ev XDG_RUNTIME_DIR
+and
+.Ev XDG_CURRENT_DESKTOP ;
+.Ev PATH ,
+.Ev HOME
+and
+.Ev SHELL
+are set anew.
+.Pp
+Since 1.1.116 the variables that
+.Xr fetch 3
+reads to reach a server \(em
+.Ev HTTP_PROXY , http_proxy , HTTP_PROXY_AUTH , NO_PROXY , no_proxy ,
+.Ev SOCKS5_PROXY , FETCH_BIND_ADDRESS , SSL_CA_CERT_FILE , SSL_CA_CERT_PATH ,
+.Ev SSL_CLIENT_CERT_FILE , SSL_CLIENT_KEY_FILE , SSL_CRL_FILE ,
+.Ev SSL_NO_TLS1 , SSL_NO_TLS1_1 , SSL_NO_TLS1_2 , SSL_NO_TLS1_3 ,
+.Ev SSL_NO_VERIFY_HOSTNAME
+and
+.Ev SSL_NO_VERIFY_PEER
+\(em are passed to the commands of
+.Cm create
+that download, and to nothing else:
+.Xr fetch 1
+of base.txz and of a specification or template given as a URL, the host's
+.Xr pkg 8
+for
+.Fl -use-pkgbase ,
+and
+.Xr pkg 8
+in the create-time chroot.
+For the chroot, a file or directory such a variable names (a CA bundle) is
+copied into a private directory of the chroot's
+.Pa /tmp
+and removed before the image is packed.
+A jail, a hook and
+.Cm update Fl -pkg-only
+do not see them.
+.Xr fetch 3
+takes the proxy of an https URL from
+.Ev HTTP_PROXY ;
+.Ev HTTPS_PROXY
+is not read.
 .Sh FILES
 .Bl -tag -width "/usr/local/etc/crate.d/*.yml"
 .It Pa /usr/local/etc/crate.yml

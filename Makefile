@@ -39,6 +39,7 @@ LIB_SRCS = lib/spec.cpp lib/spec_pure.cpp lib/json_pure.cpp lib/netaddr_pure.cpp
            lib/throttle_pure.cpp lib/throttle.cpp \
            lib/dns_filter_pure.cpp lib/run_dataset_pure.cpp lib/cow_pure.cpp lib/cow.cpp \
            lib/console_log_pure.cpp lib/console_log.cpp lib/base_archive_pure.cpp \
+           lib/net_env_pure.cpp lib/net_env.cpp \
            lib/doctor_pure.cpp lib/doctor.cpp \
            lib/vmwrap_pure.cpp lib/vmwrap.cpp \
            lib/ip_alloc_pure.cpp lib/network_lease.cpp \
@@ -302,6 +303,7 @@ UNIT_TESTS = util_test spec_test spec_netopt_test lifecycle_test \
              datacenter_pure_test backup_pure_test replicate_pure_test \
              ha_pure_test pool_pure_test warm_pure_test \
              retune_pure_test throttle_pure_test dns_filter_pure_test run_dataset_pure_test cow_pure_test console_log_pure_test snmpd_mib_view_test hub_history_pure_test base_archive_pure_test \
+             net_env_pure_test \
              privops_pure_test privops_wire_pure_test \
              privops_nv_pure_test privops_client_pure_test \
              privops_authz_pure_test \
@@ -398,6 +400,7 @@ TEST_LINK_SRCS = lib/util_pure.cpp lib/err.cpp lib/json_pure.cpp lib/netaddr_pur
                  lib/audit_per_user_pure.cpp \
                  lib/throttle_pure.cpp lib/doctor_pure.cpp lib/dns_filter_pure.cpp lib/run_dataset_pure.cpp lib/cow_pure.cpp \
                  lib/console_log_pure.cpp lib/vmwrap_pure.cpp lib/base_archive_pure.cpp \
+                 lib/net_env_pure.cpp \
                  lib/ip_alloc_pure.cpp lib/ip6_alloc_pure.cpp \
                  lib/spec_registry_pure.cpp \
                  lib/zfs_dataset_pure.cpp \
