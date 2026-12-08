@@ -744,7 +744,51 @@ ATF_TEST_CASE_BODY(nat66_anchor_lines) {
   ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 80, 80, "10.0.0.101", 80, 80).empty());
 }
 
+// 1.1.122: the whole anchor from values — what crated loads for
+// set_jail_pf: translation first, then the policy
+ATF_TEST_CASE_WITHOUT_HEAD(jail_anchor_from_values);
+ATF_TEST_CASE_BODY(jail_anchor_from_values) {
+  using namespace AutoFwPure;
+  std::string err;
+  JailAnchor b;
+  b.extIface = "vtnet0"; b.snatIp = "10.66.0.12";
+  ATF_REQUIRE_EQ(composeJailAnchor(b, err), formatSnatAnchorLine("vtnet0", "10.66.0.12"));
+  ATF_REQUIRE(err.empty());
+  // the SNAT line and a block policy: the same text crate(1) loaded itself
+  b.policy = true; b.ifaces = {"epair3a"}; b.policyDefault = "block"; b.allowTcp = {443};
+  std::string perr;
+  const auto policy = composeFirewallPolicyRules({}, {443}, {}, "block", {"epair3a"}, false, perr);
+  ATF_REQUIRE_EQ(composeJailAnchor(b, err), formatSnatAnchorLine("vtnet0", "10.66.0.12") + policy);
+  // NAT66 + rdr6 with a policy
+  JailAnchor n;
+  n.ext6 = "vtnet0"; n.host6 = "2001:db8::15"; n.jail6 = "fd00:c7a7:e::102"; n.out6 = true;
+  n.rdr6 = {{"tcp", 8080, 8080, 80, 80}, {"udp", 5000, 5010, 5000, 5010}};
+  auto text = composeJailAnchor(n, err);
+  ATF_REQUIRE(err.empty());
+  ATF_REQUIRE_EQ(text, formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "2001:db8::15")
+                     + formatRdr6AnchorLine("tcp", "2001:db8::15", 8080, 8080, "fd00:c7a7:e::102", 80, 80)
+                     + formatRdr6AnchorLine("udp", "2001:db8::15", 5000, 5010, "fd00:c7a7:e::102", 5000, 5010));
+  n.out6 = false;   // rdr6 only (inbound without outbound wan)
+  ATF_REQUIRE(composeJailAnchor(n, err).find("nat on") == std::string::npos);
+  ATF_REQUIRE(err.empty());
+  // nothing passes through unchecked
+  auto bad = b; bad.extIface = "em0 all pass";   ATF_REQUIRE(composeJailAnchor(bad, err).empty()); ATF_REQUIRE(!err.empty());
+  bad = b; bad.snatIp = "any";                   ATF_REQUIRE(composeJailAnchor(bad, err).empty()); ATF_REQUIRE(!err.empty());
+  bad = b; bad.ifaces = {};                      ATF_REQUIRE(composeJailAnchor(bad, err).empty()); ATF_REQUIRE(!err.empty());
+  bad = b; bad.blockIp = {"evil.example"};       ATF_REQUIRE(composeJailAnchor(bad, err).empty()); ATF_REQUIRE(!err.empty());
+  auto bn = n; bn.host6 = "";                    ATF_REQUIRE(composeJailAnchor(bn, err).empty()); ATF_REQUIRE(!err.empty());
+  bn = n; bn.rdr6 = {{"tcp", 0, 80, 80, 80}};    ATF_REQUIRE(composeJailAnchor(bn, err).empty()); ATF_REQUIRE(!err.empty());
+  bn = n; bn.jail6 = "";                         ATF_REQUIRE(composeJailAnchor(bn, err).empty()); ATF_REQUIRE(!err.empty());
+  JailAnchor none;
+  ATF_REQUIRE(composeJailAnchor(none, err).empty()); ATF_REQUIRE(!err.empty());
+  // a policy of `default: allow` with nothing in it loads nothing
+  JailAnchor allow;
+  allow.policy = true; allow.ifaces = {"epair3a"}; allow.policyDefault = "allow";
+  ATF_REQUIRE(composeJailAnchor(allow, err).empty()); ATF_REQUIRE(!err.empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, jail_anchor_from_values);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, firewall_policy_scoped_to_jail);
   ATF_ADD_TEST_CASE(tcs, policy_cidr_validation);
   ATF_ADD_TEST_CASE(tcs, iface_typical_accepted);

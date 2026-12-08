@@ -158,7 +158,9 @@ differs by transport:
   `anchor` is crate's per-jail `crate/<kernel jail name>`, so it is
   gated like `destroy_jail`'s name (`DenyForeignAnchor` for another
   tenant's jail, for the root `crate` anchor and for any non-crate
-  anchor); `attach_zfs` / `detach_zfs` gate the `jid` end as well as
+  anchor). *1.1.122:* a per-user caller keeps `flush_pf_anchor` only;
+  the text verbs are `DenyHostFirewall` (see 3 below). `attach_zfs` /
+  `detach_zfs` gate the `jid` end as well as
   the dataset. The jid→owner registry is **reconciled** against the
   live kernel at startup and on every lookup hit (a jid that is gone or
   now carries a different name drops its row), and `destroy_jail`
@@ -171,7 +173,8 @@ host-wide by design. *1.1.121:* the free-form ipfw verbs
 (`add_ipfw_rule`, `remove_ipfw_rule`, `configure_ipfw_nat`,
 `delete_ipfw_nat`) are no longer among them: a per-user caller gets
 `403` (`DenyHostFirewall`) and asks `set_jail_fw` for its jail's rules
-instead (see 3 below).
+instead (see 3 below); *1.1.122:* likewise `add_pf_rule` /
+`remove_pf_rule`, replaced by `set_jail_pf`.
 The **interface-named** verbs (`configure_iface`'s `ifname`,
 `teardown_iface`, `bridge_add_member` / `bridge_del_member`'s `member`,
 the iface of `reclaim_iface_from_vnet`, `set_iface_up`,
@@ -223,7 +226,20 @@ remain uid-blind; the gate runs ahead of them.
 >    the slot is free, and crated brings the shared NAT up with its first
 >    user and down with its last. A forwarded host port must lie in
 >    crated.conf `rootless.inbound_ports` (none by default) and not be
->    forwarded to another jail already. `create_epair` and
+>    forwarded to another jail already. *The pf side closed in 1.1.122*:
+>    `add_pf_rule` and `remove_pf_rule` are refused as well, and crated
+>    composes the jail's anchor `crate/<jail>` itself (`set_jail_pf`,
+>    `AutoFwPure::composeJailAnchor`) from values — the bridge jail's
+>    pool address (checked against `network_pool` and the caller's block
+>    of it), the NAT-mode epair (the jail's IPv6 is its peer's ULA), the
+>    `firewall:` policy on the caller's own epair halves, block-ip as
+>    addresses only. The anchor's name is the jid's kernel name, the
+>    external interface and the host's IPv6 address are crated's own
+>    look at the host, an rdr6 host port goes through
+>    `rootless.inbound_ports` like an ipfw forward, and the anchor
+>    belongs to the lease (flushed at release, `destroy_jail` and the
+>    reconcile of a dead jail). Nothing of the request reaches pf as
+>    text, and no hostname reaches pfctl. `create_epair` and
 >    `create_bridge` add host interfaces. (`create_bridge` takes a name
 >    of the form `bridge<N>` or, since 1.1.82, `crate<N>`; with
 >    `pool_gateway` the daemon gives the new bridge the gateway address
@@ -242,20 +258,20 @@ remain uid-blind; the gate runs ahead of them.
 > pins `set_iface_inet_addr` to a point-to-point prefix.
 >
 > **This is still not a full boundary against a hostile operator**, because
-> the rest of 3 — the pf and interface verbs — remains: the pf rule text
-> a tenant loads into its own anchor is free-form (`block drop quick
-> all`, `rdr` a host port, `dup-to`), `bridge_add_member` names any host
-> bridge, there is no per-uid quota, and nothing separates one tenant's
-> jails from another's on the data plane. (1.1.121 closed the ipfw part:
-> free-form ipfw rules, the client-created shared NAT and a freed slot's
-> rules outliving it.) Those reach the host and through it every tenant.
+> the rest of 3 — the interface verbs — remains: `bridge_add_member`
+> names any host bridge, there is no per-uid quota, and nothing
+> separates one tenant's jails from another's on the data plane.
+> (1.1.121 closed the ipfw part: free-form ipfw rules, the
+> client-created shared NAT and a freed slot's rules outliving it;
+> 1.1.122 the pf part: free-form anchor text — `block drop quick all`,
+> `rdr` of a host port, `route-to` / `dup-to`.) Those reach the host and
+> through it every tenant.
 >
 > Handing an operator privops access is, for those verbs, still handing
 > them the old setuid `crate(1)`. Mutually distrusting operators get a
 > pool-scoped control socket or bearer token only (Plane 2). The
-> remaining step — daemon-composed pf anchors, a bridge allow-list,
-> per-uid quotas and data-plane isolation between tenants — is tracked
-> in TODO §1.
+> remaining step — a bridge allow-list, per-uid quotas and data-plane
+> isolation between tenants — is tracked in TODO §1.
 
 ### Per-user namespacing is convenience, not a boundary
 
@@ -528,7 +544,8 @@ pending gate: the genuinely host-global verbs (`set_iface_up`,
 `create_epair`, `create_bridge` — shared host state with no tenant
 target; the interface-named verbs are gated since 1.1.43, the free-form
 ipfw verbs are refused to a per-user caller since 1.1.121
-(`set_jail_fw` composes its jail's rules), and the shared firewall
+(`set_jail_fw` composes its jail's rules), the free-form pf verbs since
+1.1.122 (`set_jail_pf` composes its jail's anchor), and the shared firewall
 *state* — ipfw slot,
 forwarding refcount — moved into the daemon as the jid-gated
 `acquire_fw_lease` / `release_fw_lease` pair in 1.1.57, so a tenant

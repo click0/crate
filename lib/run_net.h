@@ -57,6 +57,9 @@ std::string jailNameserver(bool *viaForwarder = nullptr);
 // 1.1.121: the jail's ipfw rules through crated's set_jail_fw (crated
 // composes, keeps and removes them). false: crated predates the verb.
 bool setJailFwPrivops(const PrivOpsPure::SetJailFwReq &req);
+// 1.1.122: the jail's pf anchor through crated's set_jail_pf (crated
+// composes, loads and flushes it). false: crated predates the verb.
+bool setJailPfPrivops(const PrivOpsPure::SetJailPfReq &req);
 // 1.1.121: the spec's inbound-tcp / inbound-udp as port maps
 std::vector<IpfwJailPure::PortMap> inboundPortMaps(const Spec::NetOptDetails &net);
 

@@ -599,6 +599,7 @@ ATF_TEST_CASE_BODY(dispatch_covers_every_verb) {
     Verb::MountTmpfs,                                             // 1.1.63
     Verb::MountDevfs,                                             // 1.1.76
     Verb::SetJailFw,                                              // 1.1.121
+    Verb::SetJailPf,                                              // 1.1.122
   };
   for (auto v : verbs) {
     auto r = parseValidateAndDispatch(v, "{}");
@@ -857,6 +858,20 @@ ATF_TEST_CASE_BODY(parse_1141_verbs_and_rctl_limits) {
   ATF_REQUIRE_EQ(parseValidateAndDispatch(Verb::SetJailFw, R"({"jid":9,"kind":"bridge","jail_ip":"me"})").status, 400);
   ATF_REQUIRE_EQ(formatSetJailFwSuccess(9, 3, {10031, 50031}),
                  std::string(R"({"jid":9,"slot":3,"rules":[10031,50031]})"));
+  // 1.1.122: set_jail_pf
+  PrivOpsPure::SetJailPfReq pf;
+  ATF_REQUIRE_EQ(parseSetJailPf(R"({"jid":9,"nat66_epair":"epair2a","nat66_out":true,"rdr6":"tcp/8080/80","ifaces":"epair2a","block_ip":"10.0.0.0/8","allow_tcp":"80,443","allow_udp":"53","default":"block","dhcp":true})", pf),
+                 std::string());
+  ATF_REQUIRE_EQ(pf.jid, 9u); ATF_REQUIRE_EQ(pf.nat66Epair, std::string("epair2a"));
+  ATF_REQUIRE(pf.nat66Out); ATF_REQUIRE(pf.dhcp);
+  ATF_REQUIRE_EQ(pf.rdr6, std::string("tcp/8080/80")); ATF_REQUIRE_EQ(pf.allowTcp, std::string("80,443"));
+  ATF_REQUIRE_EQ(pf.policyDefault, std::string("block")); ATF_REQUIRE(pf.snatIp.empty());
+  ATF_REQUIRE(!parseSetJailPf(R"({"snat_ip":"10.66.0.3"})", pf).empty());   // jid
+  ATF_REQUIRE_EQ(parseValidateAndDispatch(Verb::SetJailPf, R"({"jid":9,"snat_ip":"10.66.0.3"})").status, 501);
+  ATF_REQUIRE_EQ(parseValidateAndDispatch(Verb::SetJailPf, R"({"jid":9,"snat_ip":"any"})").status, 400);
+  ATF_REQUIRE_EQ(parseValidateAndDispatch(Verb::SetJailPf, R"({"jid":9})").status, 400);
+  ATF_REQUIRE_EQ(formatSetJailPfSuccess(9, "crate/web_pid4", 3),
+                 std::string(R"({"jid":9,"anchor":"crate/web_pid4","lines":3})"));
   long v = -5;
   ATF_REQUIRE_EQ(extractLongField(formatAcquireFwLeaseSuccess(9, -1, 2, 2, 0), "slot", v), std::string(kPresent));
   ATF_REQUIRE_EQ(v, -1L);

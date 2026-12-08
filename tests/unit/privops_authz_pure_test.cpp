@@ -136,7 +136,8 @@ ATF_TEST_CASE_BODY(authorize_host_global_verbs_allowed) {
   // (still group-gated at the socket; host-wide by design).
   // 1.1.36: add_pf_rule left this group — its anchor names a jail (see
   // pf_anchor_verbs_name_scoped); an empty anchor is now a deny.
-  ATF_REQUIRE(authorize(Verb::AddPfRule, "", "", e)        == Decision::DenyForeignAnchor);
+  // 1.1.122: and then the gate closed it altogether (set_jail_pf)
+  ATF_REQUIRE(authorize(Verb::AddPfRule, "", "", e)        == Decision::DenyHostFirewall);
   // 1.1.121: the free-form ipfw verbs left it too (set_jail_fw)
   ATF_REQUIRE(authorize(Verb::AddIpfwRule, "", "", e)      == Decision::DenyHostFirewall);
   ATF_REQUIRE(authorize(Verb::CreateEpair, "", "", e)      == Decision::Allow);
@@ -698,7 +699,9 @@ ATF_TEST_CASE_BODY(pf_anchor_verbs_name_scoped) {
   auto e = env1000();
   auto mine    = fixedOwner(77, "web_pid1", 1000);
   auto foreign = fixedOwner(77, "web_pid1", 1001);
-  for (Verb v : {Verb::AddPfRule, Verb::RemovePfRule, Verb::FlushPfAnchor}) {
+  // 1.1.122: add_pf_rule / remove_pf_rule are DenyHostFirewall now
+  // (pf_text_verbs_closed_set_jail_pf_gated); flush stays name-scoped
+  for (Verb v : {Verb::FlushPfAnchor}) {
     // own jail's anchor -> Allow
     ATF_REQUIRE(authorize(v, reqAnchor("crate/web_pid1"), e, mine) == Decision::Allow);
     // another tenant's jail anchor -> Deny (flush/inject into their rules)
@@ -951,8 +954,46 @@ ATF_TEST_CASE_BODY(ipfw_verbs_closed_set_jail_fw_gated) {
   ATF_REQUIRE(authorize(Verb::SetJailFw, reqIface("epair5a", 78), e, l) == Decision::DenyUnownedJid);
 }
 
+// 1.1.122: pf's free-form text is closed the same way; set_jail_pf is
+// gated by the jail (strictly) and by every interface it names
+ATF_TEST_CASE_WITHOUT_HEAD(pf_text_verbs_closed_set_jail_pf_gated);
+ATF_TEST_CASE_BODY(pf_text_verbs_closed_set_jail_pf_gated) {
+  auto e = env1000();
+  auto own = fixedOwner(77, "web_pid1", 1000);
+  for (Verb v : {Verb::AddPfRule, Verb::RemovePfRule})
+    ATF_REQUIRE(authorize(v, reqAnchor("crate/web_pid1"), e, own) == Decision::DenyHostFirewall);
+  ATF_REQUIRE(std::string(decisionReason(Decision::DenyHostFirewall)).find("set_jail_pf")
+              != std::string::npos);
+  ATF_REQUIRE(std::string(decisionReason(Decision::DenyUnownedJid)).find("set_jail_pf")
+              != std::string::npos);
+
+  auto l = fixedOwner(77, "web_pid1", 1000);
+  l.byIface = [](const std::string &n) -> Owner {
+    Owner o;
+    if (n == "epair5a" || n == "epair6a") { o.known = true; o.uid = 1000; }
+    if (n == "epair9a") { o.known = true; o.uid = 1001; }
+    return o;
+  };
+  auto req = [](std::vector<std::string> ifs, unsigned jid) {
+    Request r; r.jid = jid; r.ifnames = std::move(ifs); return r;
+  };
+  // own jail: no interface (a bridge jail's SNAT), own epairs
+  ATF_REQUIRE(authorize(Verb::SetJailPf, req({}, 77), e, l) == Decision::Allow);
+  ATF_REQUIRE(authorize(Verb::SetJailPf, req({"epair5a", "epair6a"}, 77), e, l) == Decision::Allow);
+  // one foreign / unregistered half, or a host NIC, in the list
+  ATF_REQUIRE(authorize(Verb::SetJailPf, req({"epair5a", "epair9a"}, 77), e, l) == Decision::DenyForeignIface);
+  ATF_REQUIRE(authorize(Verb::SetJailPf, req({"epair7a"}, 77), e, l) == Decision::DenyForeignIface);
+  ATF_REQUIRE(authorize(Verb::SetJailPf, req({"epair5a", "em0"}, 77), e, l) == Decision::DenyHostIface);
+  // another tenant's jail, or one in no registry
+  auto theirs = fixedOwner(77, "web_pid1", 1001);
+  theirs.byIface = l.byIface;
+  ATF_REQUIRE(authorize(Verb::SetJailPf, req({"epair5a"}, 77), e, theirs) == Decision::DenyForeignJid);
+  ATF_REQUIRE(authorize(Verb::SetJailPf, req({}, 78), e, l) == Decision::DenyUnownedJid);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, ipfw_verbs_closed_set_jail_fw_gated);   // 1.1.121
+  ATF_ADD_TEST_CASE(tcs, pf_text_verbs_closed_set_jail_pf_gated);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, devfs_rules_only_private_range);          // 1.1.70
   ATF_ADD_TEST_CASE(tcs, devfs_rules_owner_of_the_ruleset);        // 1.1.70
   ATF_ADD_TEST_CASE(tcs, devfs_unhide_rule_refused_for_tenants);   // 1.1.70

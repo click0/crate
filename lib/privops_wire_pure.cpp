@@ -494,6 +494,22 @@ std::string parseSetJailFw(const std::string &body, PrivOpsPure::SetJailFwReq &o
   return "";
 }
 
+// 1.1.122
+std::string parseSetJailPf(const std::string &body, PrivOpsPure::SetJailPfReq &out) {
+  if (auto e = requireUnsignedField(body, "jid", out.jid); !e.empty()) return e;
+  const std::pair<const char *, std::string *> fields[] = {
+    {"snat_ip", &out.snatIp}, {"nat66_epair", &out.nat66Epair}, {"rdr6", &out.rdr6},
+    {"ifaces", &out.ifaces}, {"block_ip", &out.blockIp}, {"allow_tcp", &out.allowTcp},
+    {"allow_udp", &out.allowUdp}, {"default", &out.policyDefault}};
+  for (const auto &f : fields) {
+    std::string r = extractStringField(body, f.first, *f.second);
+    if (!r.empty() && r != kPresent) return r;
+  }
+  extractBoolField(body, "nat66_out", out.nat66Out);
+  extractBoolField(body, "dhcp", out.dhcp);
+  return "";
+}
+
 std::string parseConfigureIpfwNat(const std::string &body,
                                   PrivOpsPure::ConfigureIpfwNatReq &out) {
   if (auto e = requireUnsignedField(body, "number", out.number); !e.empty()) return e;
@@ -1085,6 +1101,13 @@ std::string formatSetJailFwSuccess(unsigned jid, int slot, const std::vector<uns
   return o.str();
 }
 
+// 1.1.122
+std::string formatSetJailPfSuccess(unsigned jid, const std::string &anchor, unsigned lines) {
+  std::ostringstream o;
+  o << "{\"jid\":" << jid << ",\"anchor\":\"" << anchor << "\",\"lines\":" << lines << "}";
+  return o.str();
+}
+
 std::string formatExecInJailSuccess(unsigned jid, long pid) {
   std::ostringstream o;
   o << "{\"started\":true,\"jid\":" << jid << ",\"pid\":" << pid << "}";
@@ -1191,6 +1214,8 @@ DispatchResult parseValidateAndDispatch(PrivOpsPure::Verb v,
       return runVerb<AcquireFwLeaseReq>(body, v, parseAcquireFwLease, validateAcquireFwLease);
     case Verb::SetJailFw:   // 1.1.121
       return runVerb<SetJailFwReq>(body, v, parseSetJailFw, validateSetJailFw);
+    case Verb::SetJailPf:   // 1.1.122
+      return runVerb<SetJailPfReq>(body, v, parseSetJailPf, validateSetJailPf);
     case Verb::ReleaseFwLease:
       return runVerb<ReleaseFwLeaseReq>(body, v, parseReleaseFwLease, validateReleaseFwLease);
     case Verb::ApplyDevfsRules:   // 1.1.62

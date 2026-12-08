@@ -433,7 +433,26 @@ A host port such a caller forwards to its NAT-mode jail must lie in
 .Ar rootless.inbound_ports
 .Pq ports or lo-hi ranges; none by default
 and must not be forwarded to another jail already.
-The pf anchor text such a caller loads is still free-form.
+Since 1.1.122 the same holds for pf: such a caller no longer gets
+.Ar add_pf_rule
+or
+.Ar remove_pf_rule ;
+.Nm
+composes the jail's anchor
+.Pa crate/<jail>
+itself
+.Pq Ar set_jail_pf
+\(em the SNAT line of a bridge jail on
+.Ar network_pool ,
+the NAT66 and rdr6 lines of a NAT-mode jail with
+.Ar ipv6 ,
+the
+.Sy firewall
+policy on the caller's own epair halves \(em and flushes it with the
+lease.
+An rdr6 host port goes through
+.Ar rootless.inbound_ports
+as well.
 .El
 .Sh SEE ALSO
 .Xr crate 5 ,

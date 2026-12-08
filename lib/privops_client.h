@@ -184,6 +184,8 @@ PrivOpsNvPure::FieldMap buildAcquireFwLease(unsigned jid, bool slot, bool fwd4, 
 PrivOpsNvPure::FieldMap buildReleaseFwLease(unsigned jid);
 // 1.1.121: the jail's ipfw rules, composed by crated (Verb::SetJailFw)
 PrivOpsNvPure::FieldMap buildSetJailFw(const PrivOpsPure::SetJailFwReq &r);
+// 1.1.122: the jail's pf anchor, composed by crated (Verb::SetJailPf)
+PrivOpsNvPure::FieldMap buildSetJailPf(const PrivOpsPure::SetJailPfReq &r);
 
 // 1.1.8: configure an ipfw NAT instance. `config` is the body
 // following `ipfw nat <number> config` (one line, no shell metas).

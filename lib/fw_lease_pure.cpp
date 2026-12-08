@@ -126,11 +126,28 @@ unsigned sharedNatUsers(const State &s) {
 
 unsigned inboundClash(const State &s, unsigned jid, const IpfwJailPure::PortMap &m) {
   for (auto &kv : s.leases) {
-    if (kv.first == jid || !kv.second.fw.installed) continue;
-    for (auto &o : kv.second.fw.inbound)
+    if (kv.first == jid) continue;
+    if (kv.second.fw.installed)
+      for (auto &o : kv.second.fw.inbound)
+        if (IpfwJailPure::hostPortsOverlap(o, m)) return kv.first;
+    for (auto &o : kv.second.pf.rdr6)   // 1.1.122
       if (IpfwJailPure::hostPortsOverlap(o, m)) return kv.first;
   }
   return 0;
+}
+
+bool isJailAnchor(const std::string &anchor) {
+  static const std::string kPrefix = "crate/";
+  if (anchor.size() <= kPrefix.size() || anchor.size() > kPrefix.size() + 255
+      || anchor.compare(0, kPrefix.size(), kPrefix) != 0)
+    return false;
+  const std::string name = anchor.substr(kPrefix.size());
+  if (name[0] == '.' || name[0] == '-') return false;
+  for (char c : name)
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+          || c == '_' || c == '.' || c == '-'))
+      return false;
+  return true;
 }
 
 namespace {
@@ -185,6 +202,13 @@ std::string serialize(const State &s) {
     o << "fw\t" << kv.first << '\t' << (fw.sharedNat ? 1 : 0) << '\t' << csv(fw.rules)
       << '\t' << csv(fw.nats) << '\t' << (in.empty() ? "-" : in) << '\n';
   }
+  // 1.1.122: the anchors crated loaded
+  for (auto &kv : s.leases) {
+    const Pf &pf = kv.second.pf;
+    if (pf.anchor.empty()) continue;
+    const auto r6 = IpfwJailPure::formatPortMaps(pf.rdr6);
+    o << "pf\t" << kv.first << '\t' << pf.anchor << '\t' << (r6.empty() ? "-" : r6) << '\n';
+  }
   return o.str();
 }
 
@@ -230,6 +254,23 @@ bool parse(const std::string &text, State &out, std::string &err) {
         return false;
       }
       it->second.fw = fw;
+      continue;
+    }
+    if (f[0] == "pf") {   // 1.1.122
+      long long jid;
+      Pf pf;
+      if (f.size() != 4 || !parseInt(f[1], 1, kMaxJid, jid) || !isJailAnchor(f[2])
+          || !(f[3] == "-" || IpfwJailPure::parsePortMaps(f[3], pf.rdr6).empty())) {
+        err = "line " + std::to_string(lineNo) + ": bad pf line";
+        return false;
+      }
+      pf.anchor = f[2];
+      auto it = st.leases.find((unsigned)jid);
+      if (it == st.leases.end() || !it->second.pf.anchor.empty()) {
+        err = "line " + std::to_string(lineNo) + ": pf line for no lease, or a second one, of jid " + f[1];
+        return false;
+      }
+      it->second.pf = pf;
       continue;
     }
     if (origLine) {

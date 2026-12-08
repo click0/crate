@@ -74,7 +74,10 @@ FwLeaseRegistry::Result FwLeaseRegistry::release(unsigned jid) {
   bool found = false;
   // 1.1.121: the lease's rules go before the lease (and its slot) does
   auto it = state_.leases.find(jid);
-  if (it != state_.leases.end()) removeFwLocked_(it->second);
+  if (it != state_.leases.end()) {
+    removeFwLocked_(it->second);
+    removePfLocked_(it->second);   // 1.1.122
+  }
   auto t = FwLeasePure::release(state_, jid, found);
   if (found) {
     applyTransitionLocked_(t);
@@ -107,7 +110,10 @@ size_t FwLeaseRegistry::reconcileLocked_() {
   std::vector<std::pair<unsigned, FwLeasePure::Entry>> gone;
   auto t = FwLeasePure::reconcile(state_, probe_, dropped, &gone);
   if (dropped) {
-    for (auto &d : gone) removeFwLocked_(d.second);   // 1.1.121
+    for (auto &d : gone) {
+      removeFwLocked_(d.second);   // 1.1.121
+      removePfLocked_(d.second);   // 1.1.122
+    }
     applyTransitionLocked_(t);
     maybeDropSharedNatLocked_();
     persistLocked_();
@@ -133,6 +139,13 @@ void FwLeaseRegistry::runIgnoringLocked_(const std::vector<std::vector<std::stri
 void FwLeaseRegistry::removeFwLocked_(const FwLeasePure::Entry &e) {
   if (!e.fw.installed) return;
   runIgnoringLocked_(IpfwJailPure::teardown(e.fw.rules, e.fw.nats));
+}
+
+// 1.1.122: best effort, like the ipfw side
+void FwLeaseRegistry::removePfLocked_(const FwLeasePure::Entry &e) const {
+  if (e.pf.anchor.empty() || !fwIo_.pfFlush) return;
+  try { (void)fwIo_.pfFlush(e.pf.anchor); }
+  catch (const std::exception &) {}
 }
 
 void FwLeaseRegistry::maybeDropSharedNatLocked_() {
@@ -205,6 +218,49 @@ std::string FwLeaseRegistry::installFw(
   fw.rules = in.plan.rules;
   fw.nats = in.plan.nats;
   fw.inbound = in.inbound;
+  persistLocked_();
+  status = 200;
+  return "";
+}
+
+// --- 1.1.122: the lease's pf anchor ---
+
+std::string FwLeaseRegistry::installPf(
+    unsigned jid, const std::string &anchor,
+    const std::function<std::string(const FwLeasePure::State &, const FwLeasePure::Entry &,
+                                    PfInstall &)> &compose,
+    int &status) {
+  std::lock_guard<std::mutex> g(m_);
+  status = 409;
+  auto it = state_.leases.find(jid);
+  if (it == state_.leases.end())
+    return "jid " + std::to_string(jid) + " holds no firewall lease (acquire_fw_lease first)";
+  if (!fwIo_.pfLoad || !fwIo_.pfFlush) {
+    status = 503;
+    return "crated has no pf to load an anchor with";
+  }
+  status = 400;
+  if (!FwLeasePure::isJailAnchor(anchor))
+    return "'" + anchor + "' is not a crate/<jail> anchor";
+  PfInstall in;
+  if (auto e = compose(state_, it->second, in); !e.empty())
+    return e;
+  // a jail renamed since (it cannot be, but the record says what was
+  // loaded): the old anchor goes
+  if (!it->second.pf.anchor.empty() && it->second.pf.anchor != anchor)
+    removePfLocked_(it->second);
+  status = 500;
+  std::string err;
+  try { err = fwIo_.pfLoad(anchor, in.text); }
+  catch (const std::exception &ex) { err = ex.what(); }
+  if (!err.empty()) {
+    try { (void)fwIo_.pfFlush(anchor); } catch (const std::exception &) {}
+    it->second.pf = FwLeasePure::Pf();
+    persistLocked_();
+    return err;
+  }
+  it->second.pf.anchor = anchor;
+  it->second.pf.rdr6 = in.rdr6;
   persistLocked_();
   status = 200;
   return "";

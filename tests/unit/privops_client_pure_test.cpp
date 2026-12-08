@@ -297,6 +297,20 @@ ATF_TEST_CASE_BODY(builders_1141_round_trip) {
     ATF_REQUIRE_EQ(sb.epair, sj.epair); ATF_REQUIRE_EQ(sb.inbound, sj.inbound);
     ATF_REQUIRE(sb.outbound); ATF_REQUIRE(sb.outLan); ATF_REQUIRE(sb.ipv6); ATF_REQUIRE(!sb.outDns);
     ATF_REQUIRE_EQ(PrivOpsPure::validateSetJailFw(sb), std::string());
+    // 1.1.122: set_jail_pf round-trips the same way
+    PrivOpsPure::SetJailPfReq pj;
+    pj.jid = 9; pj.snatIp = "10.66.0.7"; pj.ifaces = "epair4a,epair6a"; pj.blockIp = "10.0.0.0/8";
+    pj.allowTcp = "443"; pj.policyDefault = "block"; pj.dhcp = true;
+    auto fpj = PrivOpsClient::buildSetJailPf(pj);
+    ATF_REQUIRE_EQ(fpj.at("verb"), std::string("set_jail_pf"));
+    ATF_REQUIRE(fpj.count("nat66_epair") == 0); ATF_REQUIRE(fpj.count("nat66_out") == 0);
+    ATF_REQUIRE(fpj.count("allow_udp") == 0);
+    PrivOpsPure::SetJailPfReq pb;
+    ATF_REQUIRE_EQ(PrivOpsNvPure::parseSetJailPf(fpj, pb), std::string());
+    ATF_REQUIRE_EQ(pb.snatIp, pj.snatIp); ATF_REQUIRE_EQ(pb.ifaces, pj.ifaces);
+    ATF_REQUIRE_EQ(pb.blockIp, pj.blockIp); ATF_REQUIRE_EQ(pb.allowTcp, pj.allowTcp);
+    ATF_REQUIRE_EQ(pb.policyDefault, pj.policyDefault); ATF_REQUIRE(pb.dhcp); ATF_REQUIRE(!pb.nat66Out);
+    ATF_REQUIRE_EQ(PrivOpsPure::validateSetJailPf(pb), std::string());
     auto i4 = PrivOpsClient::buildSetIfaceInetAddr("epair0a", "10.0.0.1", 24);
     ATF_REQUIRE(i4.count("inet6") == 0);   // wire identical to 0.9.25
     auto i6 = PrivOpsClient::buildSetIfaceInetAddr("epair0a", "fd00::1", 126, true);

@@ -1724,6 +1724,16 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   std::vector<std::string> policyIfaces;
   bool policyDhcp = false;          // the jail renews a DHCP lease through one of them
   std::string policyTranslation;    // the nat/rdr text already in the anchor: a load replaces it
+  // 1.1.122: the same anchor as crated composes it (set_jail_pf): each
+  // piece below adds its values once it is in, and every load sends the
+  // lot — a load replaces the anchor. Without crated, or with one older
+  // than the verb, the text goes as before.
+  PrivOpsPure::SetJailPfReq pfReq;
+  pfReq.jid = (unsigned)jid;
+  auto loadJailAnchor = [&](const std::string &anchor, const std::string &text) {
+    if (rootlessNet && RunNet::setJailPfPrivops(pfReq)) return;
+    addPfRulePrivopsOrLocal(anchor, text);
+  };
   // pf sees a bridge member's packets on the member only with both
   // sysctls on (seen on 14.5: with pfil_member alone a jail on a
   // network_pool still reached its gateway and beyond past a `block in
@@ -2030,7 +2040,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
             auto anchor = std::string("crate/") + jailXname;
             PfctlOps::warnIfCrateAnchorsMissing();   // 1.1.82: nat-anchor too
             try {
-              addPfRulePrivopsOrLocal(anchor, rule);
+              pfReq.snatIp = ipBare;   // 1.1.122
+              loadJailAnchor(anchor, rule);
               bridgePfTranslation = rule;   // 1.1.74: see its declaration
               LOG("auto-fw[pf]: rules added to anchor " << anchor
                   << " (" << ipBare << " -> " << externalIface << ")")
@@ -2047,6 +2058,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
                 });
               }
             } catch (const std::exception &ex) {
+              pfReq.snatIp.clear();   // 1.1.122: not in the anchor
               std::cerr << rang::fg::yellow
                         << "auto-fw[pf]: SNAT/rdr load failed: " << ex.what()
                         << " — outbound traffic may not work; configure pf manually"
@@ -2467,9 +2479,16 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           // 1.1.38: warn when another crate anchor already forwards one
           // of our host ports — pf takes the first match, so the second
           // rdr never fires. Best-effort: listing anchors needs /dev/pf.
-          warnOnRdrHostPortCollision(optionNet, anchor);
+          // 1.1.122: under crated it refuses a forwarded port another jail
+          // has (409); the listing would only print pfctl's EACCES
+          if (!rootlessNet)
+            warnOnRdrHostPortCollision(optionNet, anchor);
           try {
-            addPfRulePrivopsOrLocal(anchor, natPfTranslation);
+            // 1.1.122: crated finds the host's address and interface itself
+            pfReq.nat66Epair = epair.ifaceA;
+            pfReq.nat66Out = optionNet->allowOutbound() && optionNet->outboundWan;
+            pfReq.rdr6 = IpfwJailPure::formatPortMaps(RunNet::inboundPortMaps(*optionNet));
+            loadJailAnchor(anchor, natPfTranslation);
             LOG("net/ipv6[pf]: " << epipeIp6B << " translated to " << hostIP6 << " on " << ext6)
             destroyPfAnchor.reset([anchor, &args]() {
               LOG("flushing pf anchor '" << anchor << "'")
@@ -2477,6 +2496,9 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
             });
           } catch (const std::exception &ex) {
             natPfTranslation.clear();
+            pfReq.nat66Epair.clear();   // 1.1.122
+            pfReq.nat66Out = false;
+            pfReq.rdr6.clear();
             std::cerr << rang::fg::yellow << "net/ipv6[pf]: the NAT66/rdr rules could not be loaded: "
                       << ex.what() << " — " << ulaNote << rang::style::reset << std::endl;
           }
@@ -2584,7 +2606,23 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       try {
         // translation first: pf wants nat/rdr before the filter rules,
         // and a load replaces whatever the anchor held (1.1.74)
-        addPfRulePrivopsOrLocal(composed.anchor, policyTranslation + composed.rulesText);
+        // 1.1.122: the policy's values for set_jail_pf
+        auto csv = [](const auto &items) {
+          std::string out;
+          for (const auto &it : items) {
+            std::ostringstream one;
+            one << it;
+            out += (out.empty() ? "" : ",") + one.str();
+          }
+          return out;
+        };
+        pfReq.ifaces = csv(policyIfaces);
+        pfReq.blockIp = csv(spec.firewallPolicy->blockIp);
+        pfReq.allowTcp = csv(spec.firewallPolicy->allowTcp);
+        pfReq.allowUdp = csv(spec.firewallPolicy->allowUdp);
+        pfReq.policyDefault = spec.firewallPolicy->defaultPolicy;
+        pfReq.dhcp = policyDhcp;
+        loadJailAnchor(composed.anchor, policyTranslation + composed.rulesText);
       } catch (const std::exception &e) {
         ERR("firewall: the spec's policy needs pf (kldload pf, and `anchor \"crate/*\"` in "
             "pf.conf) and could not be loaded: " << e.what())

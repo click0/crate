@@ -10,6 +10,7 @@
 #include "mounts_pure.h"   // 1.1.63: mount_tmpfs field validators
 #include "devices_pure.h"  // 1.1.86: apply_devfs_rules glob allow-list
 #include "ipfw_jail_pure.h"  // 1.1.121: set_jail_fw
+#include "auto_fw_pure.h"    // 1.1.122: set_jail_pf
 #include "netaddr_pure.h"
 #include "run_pure.h"       // 1.1.121: epairUnit
 
@@ -119,6 +120,7 @@ const char *verbName(Verb v) {
     case Verb::AcquireFwLease:       return "acquire_fw_lease";
     case Verb::ReleaseFwLease:       return "release_fw_lease";
     case Verb::SetJailFw:            return "set_jail_fw";   // 1.1.121
+    case Verb::SetJailPf:            return "set_jail_pf";   // 1.1.122
     case Verb::ApplyDevfsRules:      return "apply_devfs_rules";
     case Verb::MountTmpfs:           return "mount_tmpfs";
     case Verb::MountDevfs:           return "mount_devfs";
@@ -166,6 +168,7 @@ Verb parseVerb(const std::string &name) {
   if (name == "acquire_fw_lease")        return Verb::AcquireFwLease;
   if (name == "release_fw_lease")        return Verb::ReleaseFwLease;
   if (name == "set_jail_fw")             return Verb::SetJailFw;        // 1.1.121
+  if (name == "set_jail_pf")             return Verb::SetJailPf;        // 1.1.122
   if (name == "apply_devfs_rules")       return Verb::ApplyDevfsRules;
   if (name == "mount_tmpfs")             return Verb::MountTmpfs;
   if (name == "mount_devfs")             return Verb::MountDevfs;
@@ -1097,6 +1100,85 @@ std::string validateSetJailFw(const SetJailFwReq &r) {
   } else {
     return "set_jail_fw: kind must be nat or bridge, got '" + r.kind + "'";
   }
+  return "";
+}
+
+// 1.1.122: set_jail_pf's lists. At most 64 entries each — a policy, not
+// a table.
+std::string splitPfList(const std::string &csv, std::vector<std::string> &out) {
+  out.clear();
+  if (csv.empty()) return "";
+  std::string cur;
+  for (size_t i = 0; i <= csv.size(); i++) {
+    if (i == csv.size() || csv[i] == ',') {
+      if (cur.empty()) return "empty entry in '" + csv + "'";
+      out.push_back(cur);
+      cur.clear();
+    } else {
+      cur.push_back(csv[i]);
+    }
+  }
+  if (out.size() > 64) return "more than 64 entries";
+  return "";
+}
+
+std::string parsePfPorts(const std::string &csv, std::vector<unsigned> &out) {
+  out.clear();
+  std::vector<std::string> items;
+  if (auto e = splitPfList(csv, items); !e.empty()) return e;
+  for (const auto &it : items) {
+    unsigned long v = 0;
+    if (it.empty() || it.size() > 5 || it.find_first_not_of("0123456789") != std::string::npos
+        || (v = std::strtoul(it.c_str(), nullptr, 10)) < 1 || v > 65535)
+      return "port '" + it + "' is not 1..65535";
+    out.push_back((unsigned)v);
+  }
+  return "";
+}
+
+// 1.1.122: the request's shape; crated composes the anchor from it
+// (AutoFwPure::composeJailAnchor checks every value again).
+std::string validateSetJailPf(const SetJailPfReq &r) {
+  if (auto e = validateJid(r.jid); !e.empty()) return e;
+  bool any = false;
+  if (!r.snatIp.empty()) {
+    if (!NetAddrPure::isV4(r.snatIp)) return "set_jail_pf: snat_ip '" + r.snatIp + "' is not IPv4";
+    any = true;
+  }
+  if (!r.nat66Epair.empty()) {
+    unsigned unit = 0;
+    if (!RunPure::epairUnit(r.nat66Epair, unit) || r.nat66Epair.back() != 'a')
+      return "set_jail_pf: nat66_epair must be the host-side half epair<N>a, got '" + r.nat66Epair + "'";
+    std::vector<IpfwJailPure::PortMap> maps;
+    if (auto e = IpfwJailPure::parsePortMaps(r.rdr6, maps); !e.empty()) return "set_jail_pf: rdr6: " + e;
+    if (!r.nat66Out && maps.empty()) return "set_jail_pf: nat66_epair without nat66_out or rdr6";
+    any = true;
+  } else if (r.nat66Out || !r.rdr6.empty()) {
+    return "set_jail_pf: nat66_out / rdr6 without nat66_epair";
+  }
+  std::vector<std::string> ifaces, cidrs;
+  std::vector<unsigned> ports;
+  if (auto e = splitPfList(r.ifaces, ifaces); !e.empty()) return "set_jail_pf: ifaces: " + e;
+  if (r.policyDefault.empty()) {
+    if (!ifaces.empty() || !r.blockIp.empty() || !r.allowTcp.empty() || !r.allowUdp.empty() || r.dhcp)
+      return "set_jail_pf: policy fields without default (block or allow)";
+  } else {
+    if (r.policyDefault != "block" && r.policyDefault != "allow")
+      return "set_jail_pf: default must be block or allow, got '" + r.policyDefault + "'";
+    if (ifaces.empty()) return "set_jail_pf: a policy needs the jail's host-side interfaces (ifaces)";
+    for (const auto &ifn : ifaces) {
+      unsigned unit = 0;
+      if (!RunPure::epairUnit(ifn, unit) || ifn.back() != 'a')
+        return "set_jail_pf: ifaces: '" + ifn + "' is not a host-side epair half epair<N>a";
+    }
+    if (auto e = splitPfList(r.blockIp, cidrs); !e.empty()) return "set_jail_pf: block_ip: " + e;
+    for (const auto &c : cidrs)
+      if (auto e = AutoFwPure::validatePolicyCidr(c); !e.empty()) return "set_jail_pf: block_ip: " + e;
+    if (auto e = parsePfPorts(r.allowTcp, ports); !e.empty()) return "set_jail_pf: allow_tcp: " + e;
+    if (auto e = parsePfPorts(r.allowUdp, ports); !e.empty()) return "set_jail_pf: allow_udp: " + e;
+    any = true;
+  }
+  if (!any) return "set_jail_pf: nothing to load (no snat_ip, nat66_epair or policy)";
   return "";
 }
 

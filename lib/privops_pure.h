@@ -294,6 +294,16 @@ enum class Verb {
   // configure_ipfw_nat, which a per-user caller no longer gets.
   // jid-gated strictly, and the epair must be the caller's.
   SetJailFw,
+
+  // 1.1.122 (TODO §1 HIGH): the jail's pf anchor crate/<jail>, composed
+  // by crated (AutoFwPure::composeJailAnchor) from values — the bridge
+  // jail's pool address (SNAT), the NAT-mode epair (NAT66 + rdr6) and
+  // the `firewall:` policy on the jail's host-side interfaces — and kept
+  // with the jail's fw lease, which flushes it. Replaces add_pf_rule /
+  // remove_pf_rule, whose free-form text a per-user caller no longer
+  // gets. jid-gated strictly; every interface named must be the
+  // caller's epair half.
+  SetJailPf,
 };
 
 // Returns the verb's canonical wire-format token (lowercase, no
@@ -524,6 +534,22 @@ struct SetJailFwReq {
   bool ipv6 = false;       // nat: the epair's IPv6 pair is configured
 };
 
+// 1.1.122: set_jail_pf (see Verb::SetJailPf). Lists travel comma-
+// separated. The anchor is crated's: crate/<kernel name of jid>.
+struct SetJailPfReq {
+  unsigned jid = 0;
+  std::string snatIp;       // bridge jail on the network pool: its IPv4 (SNAT)
+  std::string nat66Epair;   // NAT mode with ipv6: the host-side half epair<N>a
+  bool nat66Out = false;    // ... the nat line (outbound to the WAN)
+  std::string rdr6;         // ... forwarded ports, IpfwJailPure::formatPortMaps form
+  std::string ifaces;       // the policy's host-side interfaces (epair<N>a,...)
+  std::string blockIp;      // the policy's block-ip CIDRs
+  std::string allowTcp;     // the policy's allowed ports
+  std::string allowUdp;
+  std::string policyDefault;   // "block" | "allow"; "" = no policy
+  bool dhcp = false;        // the jail renews a DHCP lease through one of them
+};
+
 // 1.1.62: apply_devfs_rules (see Verb::ApplyDevfsRules). `rules` travels
 // as "argc" + "rule0".."rule<argc-1>" string fields, like exec_in_jail's
 // argv. Each rule is one devfs rulespec without the leading "add".
@@ -701,6 +727,10 @@ std::string validateCreateBridge(const CreateBridgeReq &r);
 std::string validateAcquireFwLease(const AcquireFwLeaseReq &r);
 std::string validateReleaseFwLease(const ReleaseFwLeaseReq &r);
 std::string validateSetJailFw(const SetJailFwReq &r);   // 1.1.121
+std::string validateSetJailPf(const SetJailPfReq &r);   // 1.1.122
+// 1.1.122: set_jail_pf's comma lists ("" = none). "" or the error.
+std::string splitPfList(const std::string &csv, std::vector<std::string> &out);
+std::string parsePfPorts(const std::string &csv, std::vector<unsigned> &out);
 std::string validateApplyDevfsRules(const ApplyDevfsRulesReq &r);   // 1.1.62
 std::string validateMountTmpfs(const MountTmpfsReq &r);             // 1.1.63
 std::string validateMountDevfs(const MountDevfsReq &r);             // 1.1.76

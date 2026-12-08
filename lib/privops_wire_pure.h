@@ -226,6 +226,8 @@ std::string parseAcquireFwLease(const std::string &body,
                                 PrivOpsPure::AcquireFwLeaseReq &out);   // 1.1.57
 std::string parseSetJailFw(const std::string &body,
                            PrivOpsPure::SetJailFwReq &out);   // 1.1.121
+std::string parseSetJailPf(const std::string &body,
+                           PrivOpsPure::SetJailPfReq &out);   // 1.1.122
 std::string parseReleaseFwLease(const std::string &body,
                                 PrivOpsPure::ReleaseFwLeaseReq &out);   // 1.1.57
 
@@ -450,6 +452,8 @@ std::string formatCreateBridgeSuccess(const std::string &name);
 // told it was not the first and ran without the shared rule.
 // 1.1.121: 200 OK of set_jail_fw — the slot and the rule numbers installed.
 std::string formatSetJailFwSuccess(unsigned jid, int slot, const std::vector<unsigned> &rules);
+// 1.1.122: 200 OK of set_jail_pf — the anchor loaded and its line count.
+std::string formatSetJailPfSuccess(unsigned jid, const std::string &anchor, unsigned lines);
 std::string formatAcquireFwLeaseSuccess(unsigned jid, int slot,
                                         unsigned fwd4Users, unsigned fwd6Users,
                                         unsigned natUsers);

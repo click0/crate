@@ -37,6 +37,7 @@ ATF_TEST_CASE_BODY(verb_token_roundtrips_for_every_verb) {
     Verb::MountTmpfs,                                             // 1.1.63
     Verb::MountDevfs,                                             // 1.1.76
     Verb::SetJailFw,                                              // 1.1.121
+    Verb::SetJailPf,                                              // 1.1.122
   };
   for (Verb v : verbs) {
     std::string token = verbName(v);
@@ -1359,8 +1360,67 @@ ATF_TEST_CASE_BODY(set_jail_fw_validation) {
   b = br; b.inbound = "tcp/80/80";         ATF_REQUIRE(!validateSetJailFw(b).empty());
 }
 
+// 1.1.122: set_jail_pf — values only; crated composes the anchor
+ATF_TEST_CASE_WITHOUT_HEAD(set_jail_pf_validation);
+ATF_TEST_CASE_BODY(set_jail_pf_validation) {
+  ATF_REQUIRE_EQ(verbName(Verb::SetJailPf), std::string("set_jail_pf"));
+  ATF_REQUIRE(parseVerb("set_jail_pf") == Verb::SetJailPf);
+  SetJailPfReq r;
+  r.jid = 7;
+  ATF_REQUIRE(!validateSetJailPf(r).empty());                          // nothing to load
+  r.snatIp = "10.66.0.12";                ATF_REQUIRE_EQ(validateSetJailPf(r), std::string());
+  for (auto bad : {"10.66.0.0/24", "any", "fd00::1", "10.66.0.12 -> (em0)", "host.example"}) {
+    auto b = r; b.snatIp = bad;           ATF_REQUIRE(!validateSetJailPf(b).empty());
+  }
+  // NAT66
+  SetJailPfReq n;
+  n.jid = 7; n.nat66Epair = "epair3a"; n.nat66Out = true;
+  ATF_REQUIRE_EQ(validateSetJailPf(n), std::string());
+  n.rdr6 = "tcp/8080/80 udp/5000-5010/5000-5010";
+  ATF_REQUIRE_EQ(validateSetJailPf(n), std::string());
+  auto b = n; b.nat66Out = false; b.rdr6 = "";   ATF_REQUIRE(!validateSetJailPf(b).empty());
+  b = n; b.nat66Epair = "epair3b";        ATF_REQUIRE(!validateSetJailPf(b).empty());
+  b = n; b.nat66Epair = "em0";            ATF_REQUIRE(!validateSetJailPf(b).empty());
+  b = n; b.rdr6 = "tcp/22";               ATF_REQUIRE(!validateSetJailPf(b).empty());
+  b = n; b.nat66Epair = "";               ATF_REQUIRE(!validateSetJailPf(b).empty());   // out / rdr6 alone
+  // the policy
+  SetJailPfReq p;
+  p.jid = 7; p.policyDefault = "block"; p.ifaces = "epair3a,epair5a";
+  p.blockIp = "10.0.0.0/8,fd00::/8"; p.allowTcp = "80,443"; p.allowUdp = "53"; p.dhcp = true;
+  ATF_REQUIRE_EQ(validateSetJailPf(p), std::string());
+  b = p; b.policyDefault = "pass";        ATF_REQUIRE(!validateSetJailPf(b).empty());
+  b = p; b.policyDefault = "";            ATF_REQUIRE(!validateSetJailPf(b).empty());   // fields without default
+  b = p; b.ifaces = "";                   ATF_REQUIRE(!validateSetJailPf(b).empty());
+  b = p; b.ifaces = "epair3a,em0";        ATF_REQUIRE(!validateSetJailPf(b).empty());   // host NIC
+  b = p; b.ifaces = "epair3a,";           ATF_REQUIRE(!validateSetJailPf(b).empty());
+  b = p; b.ifaces = "epair3a,epair3b";    ATF_REQUIRE(!validateSetJailPf(b).empty());   // jail side
+  b = p; b.blockIp = "10.0.0.0/8,evil.example";
+                                          ATF_REQUIRE(!validateSetJailPf(b).empty());   // no hostnames
+  b = p; b.blockIp = "any";               ATF_REQUIRE(!validateSetJailPf(b).empty());
+  b = p; b.allowTcp = "80,0";             ATF_REQUIRE(!validateSetJailPf(b).empty());
+  b = p; b.allowTcp = "65536";            ATF_REQUIRE(!validateSetJailPf(b).empty());
+  b = p; b.allowUdp = "53 quick";         ATF_REQUIRE(!validateSetJailPf(b).empty());
+  b = p; b.jid = 0;                       ATF_REQUIRE(!validateSetJailPf(b).empty());
+  std::string many;
+  for (int i = 1; i <= 65; i++) many += (i > 1 ? "," : "") + std::to_string(i);
+  b = p; b.allowTcp = many;               ATF_REQUIRE(!validateSetJailPf(b).empty());   // a policy, not a table
+  // all three together (a NAT jail with ipv6 and a policy)
+  SetJailPfReq all = n;
+  all.policyDefault = "allow"; all.ifaces = "epair3a";
+  ATF_REQUIRE_EQ(validateSetJailPf(all), std::string());
+  // the list helpers
+  std::vector<std::string> items;
+  ATF_REQUIRE_EQ(splitPfList("", items), std::string()); ATF_REQUIRE(items.empty());
+  ATF_REQUIRE_EQ(splitPfList("a,b", items), std::string()); ATF_REQUIRE_EQ(items.size(), 2u);
+  std::vector<unsigned> ports;
+  ATF_REQUIRE_EQ(parsePfPorts("22,65535", ports), std::string());
+  ATF_REQUIRE_EQ(ports.size(), 2u); ATF_REQUIRE_EQ(ports[1], 65535u);
+  ATF_REQUIRE(!parsePfPorts("-1", ports).empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, set_jail_fw_validation);   // 1.1.121
+  ATF_ADD_TEST_CASE(tcs, set_jail_pf_validation);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, exec_failure_text);
   ATF_ADD_TEST_CASE(tcs, apply_devfs_rules_validation);
   ATF_ADD_TEST_CASE(tcs, mount_tmpfs_validation);

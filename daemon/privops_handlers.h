@@ -278,6 +278,9 @@ PrivOpsWirePure::DispatchResult handleReleaseFwLease(const PrivOpsPure::ReleaseF
 // block of network_pool).
 PrivOpsWirePure::DispatchResult handleSetJailFw(const PrivOpsPure::SetJailFwReq &r, uint32_t uid,
                                                 bool perUser);
+// 1.1.122: the jail's pf anchor, composed and loaded by crated (set_jail_pf).
+PrivOpsWirePure::DispatchResult handleSetJailPf(const PrivOpsPure::SetJailPfReq &r, uint32_t uid,
+                                                bool perUser);
 
 // 0.9.29: register the daemon's `rctl_umbrella:` config. Called
 // once at daemon startup. The umbrella rules apply after a

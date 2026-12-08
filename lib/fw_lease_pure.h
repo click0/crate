@@ -38,12 +38,20 @@ struct Fw {
   std::vector<IpfwJailPure::PortMap> inbound;    // the host ports it forwards
 };
 
+// 1.1.122: the pf anchor crated loaded for a lease (set_jail_pf), flushed
+// with the lease like the ipfw rules above.
+struct Pf {
+  std::string anchor;                            // crate/<jail>; "" = none
+  std::vector<IpfwJailPure::PortMap> rdr6;       // the host ports its rdr6 lines take
+};
+
 struct Entry {
   int  slot = -1;       // ipfw rule slot (>= 0) or -1 when not requested
   bool fwd4 = false;    // holds a net.inet.ip.forwarding reference
   bool fwd6 = false;    // holds a net.inet6.ip6.forwarding reference
   bool pfil = false;    // 1.1.85: holds a reference on the two bridge pfil sysctls
   Fw   fw;              // 1.1.121
+  Pf   pf;              // 1.1.122
 };
 
 struct State {
@@ -125,7 +133,12 @@ Transition reconcile(State &s, const std::function<bool(unsigned jid)> &isLive,
 unsigned sharedNatUsers(const State &s);
 // 1.1.121: the jid of another lease that already forwards a host port
 // `m` claims (same proto, ranges intersect), or 0.
+// 1.1.122: its rdr6 lines (pf) count too.
 unsigned inboundClash(const State &s, unsigned jid, const IpfwJailPure::PortMap &m);
+
+// 1.1.122: "crate/<name>", the name a jail's (1..255 of [A-Za-z0-9_.-],
+// not starting with '.' or '-').
+bool isJailAnchor(const std::string &anchor);
 
 // On-disk form (TSV):
 //   # crate fw leases v1
@@ -137,6 +150,8 @@ unsigned inboundClash(const State &s, unsigned jid, const IpfwJailPure::PortMap 
 // 1.1.121, after the leases, only when crated installed rules:
 //   sharednat\t<rules csv>\t<nats csv>
 //   fw\t<jid>\t<shared 0|1>\t<rules csv|->\t<nats csv|->\t<inbound port maps|->
+// 1.1.122, likewise:
+//   pf\t<jid>\t<anchor>\t<rdr6 port maps|->
 std::string serialize(const State &s);
 bool parse(const std::string &text, State &out, std::string &err);
 
