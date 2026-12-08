@@ -72,9 +72,13 @@ std::string FwLeaseRegistry::acquire(unsigned jid, bool wantSlot, bool want4, bo
 FwLeaseRegistry::Result FwLeaseRegistry::release(unsigned jid) {
   std::lock_guard<std::mutex> g(m_);
   bool found = false;
+  // 1.1.121: the lease's rules go before the lease (and its slot) does
+  auto it = state_.leases.find(jid);
+  if (it != state_.leases.end()) removeFwLocked_(it->second);
   auto t = FwLeasePure::release(state_, jid, found);
   if (found) {
     applyTransitionLocked_(t);
+    maybeDropSharedNatLocked_();
     persistLocked_();
   }
   auto c = FwLeasePure::counts(state_);
@@ -100,12 +104,110 @@ size_t FwLeaseRegistry::reconcile() {
 size_t FwLeaseRegistry::reconcileLocked_() {
   if (!probe_) return 0;
   size_t dropped = 0;
-  auto t = FwLeasePure::reconcile(state_, probe_, dropped);
+  std::vector<std::pair<unsigned, FwLeasePure::Entry>> gone;
+  auto t = FwLeasePure::reconcile(state_, probe_, dropped, &gone);
   if (dropped) {
+    for (auto &d : gone) removeFwLocked_(d.second);   // 1.1.121
     applyTransitionLocked_(t);
+    maybeDropSharedNatLocked_();
     persistLocked_();
   }
   return dropped;
+}
+
+// --- 1.1.121: the lease's ipfw rules ---
+
+void FwLeaseRegistry::setFwIo(FwIo io) {
+  std::lock_guard<std::mutex> g(m_);
+  fwIo_ = std::move(io);
+}
+
+void FwLeaseRegistry::runIgnoringLocked_(const std::vector<std::vector<std::string>> &cmds) const {
+  if (!fwIo_.ipfw) return;
+  for (auto &c : cmds) {
+    try { (void)fwIo_.ipfw(c); }
+    catch (const std::exception &) {}
+  }
+}
+
+void FwLeaseRegistry::removeFwLocked_(const FwLeasePure::Entry &e) {
+  if (!e.fw.installed) return;
+  runIgnoringLocked_(IpfwJailPure::teardown(e.fw.rules, e.fw.nats));
+}
+
+void FwLeaseRegistry::maybeDropSharedNatLocked_() {
+  if (state_.sharedRules.empty() && state_.sharedNats.empty()) return;
+  if (FwLeasePure::sharedNatUsers(state_) > 0) return;
+  runIgnoringLocked_(IpfwJailPure::teardown(state_.sharedRules, state_.sharedNats));
+  state_.sharedRules.clear();
+  state_.sharedNats.clear();
+}
+
+std::string FwLeaseRegistry::installFw(
+    unsigned jid,
+    const std::function<std::string(const FwLeasePure::State &, const FwLeasePure::Entry &,
+                                    FwInstall &)> &compose,
+    int &status) {
+  std::lock_guard<std::mutex> g(m_);
+  status = 409;
+  auto it = state_.leases.find(jid);
+  if (it == state_.leases.end() || it->second.slot < 0)
+    return "jid " + std::to_string(jid) + " holds no firewall lease with a slot (acquire_fw_lease first)";
+  if (!fwIo_.ipfw) {
+    status = 503;
+    return "crated has no ipfw to install rules with";
+  }
+  // a second call for the same jail replaces the first
+  removeFwLocked_(it->second);
+  it->second.fw = FwLeasePure::Fw();
+
+  FwInstall in;
+  if (auto e = compose(state_, it->second, in); !e.empty()) {
+    maybeDropSharedNatLocked_();
+    persistLocked_();
+    return e;
+  }
+  status = 500;
+  // whatever the slot's numbers still hold (a crated or a crate that
+  // died before 1.1.121 kept no record of it) goes first
+  runIgnoringLocked_(IpfwJailPure::teardown(in.plan.rules, in.plan.nats));
+
+  auto run = [this](const IpfwJailPure::Plan &p, std::string &err) {
+    for (auto &c : p.cmds) {
+      try { err = fwIo_.ipfw(c); }
+      catch (const std::exception &ex) { err = ex.what(); }
+      if (!err.empty()) return false;
+    }
+    return true;
+  };
+  std::string err;
+  bool broughtShared = false;
+  if (in.plan.sharedNat && state_.sharedRules.empty() && state_.sharedNats.empty()) {
+    runIgnoringLocked_(IpfwJailPure::teardown(in.sharedUp.rules, in.sharedUp.nats));
+    if (!run(in.sharedUp, err)) {
+      runIgnoringLocked_(IpfwJailPure::teardown(in.sharedUp.rules, in.sharedUp.nats));
+      persistLocked_();
+      return "the shared NAT: " + err;
+    }
+    state_.sharedRules = in.sharedUp.rules;
+    state_.sharedNats = in.sharedUp.nats;
+    broughtShared = true;
+  }
+  if (!run(in.plan, err)) {
+    runIgnoringLocked_(IpfwJailPure::teardown(in.plan.rules, in.plan.nats));
+    if (broughtShared) maybeDropSharedNatLocked_();
+    persistLocked_();
+    return err;
+  }
+  auto &fw = it->second.fw;
+  fw.installed = true;
+  fw.sharedNat = in.plan.sharedNat;
+  fw.rules = in.plan.rules;
+  fw.nats = in.plan.nats;
+  fw.inbound = in.inbound;
+  persistLocked_();
+  status = 200;
+  return "";
 }
 
 size_t FwLeaseRegistry::size() const {

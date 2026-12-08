@@ -15,6 +15,7 @@
 #include "../lib/iface_owner_registry.h"   // 1.1.43
 #include "../lib/fw_lease_registry.h"     // 1.1.57
 #include "../lib/jail_query.h"
+#include "../lib/pathnames.h"        // 1.1.121: CRATE_PATH_IPFW
 
 #include "err.h"
 #include "version.h"   // 1.1.80: generated from VERSION by the Makefile
@@ -298,6 +299,24 @@ int main(int argc, char **argv) {
       auto j = JailQuery::getJailByJid((int)jid);
       return j && !j->dying;
     });
+    // 1.1.121: the lease's ipfw rules (set_jail_fw) are crated's to add
+    // and remove: release, destroy_jail and the reconcile below take them
+    // out before a slot is free again
+    {
+      FwLeaseRegistry::FwIo fwIo;
+      fwIo.ipfw = [](const std::vector<std::string> &args) -> std::string {
+        std::vector<std::string> argv{CRATE_PATH_IPFW, "-q"};
+        argv.insert(argv.end(), args.begin(), args.end());
+        try {
+          Util::execCommand(argv, "ipfw");
+        } catch (const std::exception &e) {
+          return e.what();
+        }
+        return "";
+      };
+      fwLeaseRegistry.setFwIo(fwIo);
+    }
+    Crated::setInboundPortsConfig(config.rootlessInboundPorts);
     if (size_t dropped = fwLeaseRegistry.reconcile())
       std::cerr << "crated: fw_lease_registry: dropped " << dropped
                 << " lease" << (dropped == 1 ? "" : "s") << " of dead jails" << std::endl;

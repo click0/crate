@@ -1494,6 +1494,9 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   RunAtEnd releaseFwLeaseAtEnd;
   int      fwLeaseSlot = -1;
   unsigned fwLeaseNatUsers = 0;   // 1.1.83: was the fwd4 count
+  // 1.1.121: crated composed and keeps this jail's ipfw rules (set_jail_fw):
+  // they and the shared NAT go with the lease, not with this process
+  bool     fwByDaemon = false;
   const bool rootlessNet = spec.optionExists("net") && !PrivOpsClient::detectSocketPath().empty();
   // 1.1.83: who needs the host to route. NAT mode does, and so does a
   // bridge jail addressed from network_pool (the pool's gateway is on the
@@ -1565,7 +1568,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     if (wantSlot && fwLeaseSlot < 0)
       ERR("privops acquire_fw_lease returned no firewall slot")
     LOG("fw lease: slot=" << fwLeaseSlot << " nat_users=" << fwLeaseNatUsers)
-    releaseFwLeaseAtEnd.reset([jid, usesSharedNat, &args]() {
+    releaseFwLeaseAtEnd.reset([jid, usesSharedNat, &fwByDaemon, &args]() {
       std::string sock = PrivOpsClient::detectSocketPath();
       if (sock.empty()) return;
       auto resp = PrivOpsClient::sendRequest(sock, PrivOpsClient::buildReleaseFwLease((unsigned)jid));
@@ -1578,7 +1581,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       long users4 = 1;
       PrivOpsWirePure::extractLongField(resp.body, "fwd4_users", users4);
       PrivOpsWirePure::extractLongField(resp.body, "nat_users", users4);   // 1.1.83
-      if (usesSharedNat && users4 == 0) {
+      // 1.1.121: crated's own when it composed the rules (set_jail_fw)
+      if (usesSharedNat && users4 == 0 && !fwByDaemon) {
         LOG("fw lease: last NAT user, removing the shared outbound rule")
         try { RunNet::removeCommonOutRule(); }
         catch (const std::exception &e) { WARN("remove shared outbound rule: " << e.what()) }
@@ -2086,7 +2090,16 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
                   fwSlots->unlock();
                 });
               }
-              ipfwAutoFwCleanup = RunNet::setupBridgeIpfwNat(ipBare, gw, fwSlot, sharedMode);
+              // 1.1.121: crated's set_jail_fw when it has it
+              if (rootlessNet) {
+                PrivOpsPure::SetJailFwReq fwReq;
+                fwReq.jid = (unsigned)jid;
+                fwReq.kind = "bridge";
+                fwReq.jailIp = ipBare;
+                fwByDaemon = RunNet::setJailFwPrivops(fwReq);
+              }
+              if (!fwByDaemon)
+                ipfwAutoFwCleanup = RunNet::setupBridgeIpfwNat(ipBare, gw, fwSlot, sharedMode);
               LOG("auto-fw[ipfw]: " << ipBare << " -> " << gw.hostIP << " on " << gw.iface
                   << " (shared NAT, slot " << fwSlot << ")")
             } catch (const std::exception &ex) {
@@ -2302,32 +2315,25 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       else
         LOG("host IPv6 address: " << hostIP6 << "/" << hostIP6Prefix)
     }
-    auto nameserverIp = Net::getNameserverIp();
-
     // 1.1.83: a host on local_unbound resolves through 127.0.0.1. Copied
     // into the jail that address is the jail itself, and the DNS rule
     // below was written for a packet that never leaves: the jail had no
     // DNS. It gets the resolvers unbound forwards to instead.
+    // 1.1.121: RunNet::jailNameserver — crated picks the same one for the
+    // DNS rule it composes (set_jail_fw)
+    bool viaForwarder = false;
+    auto nameserverIp = RunNet::jailNameserver(&viaForwarder);
     std::string jailResolvConf;
-    if (optionNet->outboundDns && RunPure::isLoopbackResolver(nameserverIp)) {
-      std::string forwardConf;
-      {
-        std::ifstream f("/var/unbound/forward.conf");
-        if (f.is_open()) { std::ostringstream b; b << f.rdbuf(); forwardConf = b.str(); }
-      }
-      auto forwarders = RunPure::unboundForwarders(forwardConf);
-      if (forwarders.empty()) {
-        std::cerr << rang::fg::yellow
-                  << "net: this host resolves through " << nameserverIp << ", which the jail cannot reach, and "
-                     "/var/unbound/forward.conf names no IPv4 forwarder to use instead — the jail will have "
-                     "no DNS. Put a reachable `nameserver` first in /etc/resolv.conf."
-                  << rang::style::reset << std::endl;
-      } else {
-        LOG("host resolver is " << nameserverIp << " (local_unbound); the jail uses its forwarder " << forwarders[0])
-        nameserverIp = forwarders[0];
-        // the first one only: the rules below let the jail reach one resolver
-        jailResolvConf = "nameserver " + forwarders[0] + "\n";
-      }
+    if (optionNet->outboundDns && nameserverIp.empty()) {
+      std::cerr << rang::fg::yellow
+                << "net: this host resolves through " << Net::getNameserverIp() << ", which the jail cannot "
+                   "reach, and /var/unbound/forward.conf names no IPv4 forwarder to use instead — the jail "
+                   "will have no DNS. Put a reachable `nameserver` first in /etc/resolv.conf."
+                << rang::style::reset << std::endl;
+    } else if (optionNet->outboundDns && viaForwarder) {
+      LOG("host resolver is local_unbound; the jail uses its forwarder " << nameserverIp)
+      // the first one only: the rules below let the jail reach one resolver
+      jailResolvConf = "nameserver " + nameserverIp + "\n";
     }
 
     if (optionNet->outboundDns) {
@@ -2396,8 +2402,27 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       // 1.1.83: the host's IPv6 LAN, for `outbound` without `lan`
       auto hostLan6 = (!v6addr.empty() && !hostIP6.empty())
                         ? hostIP6 + "/" + std::to_string(hostIP6Prefix) : std::string();
-      destroyFirewallRulesAtEnd = RunNet::setupFirewallRules(spec, epair, gw, fwSlot, nameserverIp,
-                                                             v6addr, v6iface, sharedMode, hostLan6);
+      // 1.1.121: crated composes the rules from what the run needs and
+      // keeps them with the lease; a crated older than set_jail_fw (or
+      // root without crated) gets the rules as before
+      if (rootlessNet) {
+        PrivOpsPure::SetJailFwReq fwReq;
+        fwReq.jid = (unsigned)jid;
+        fwReq.kind = "nat";
+        fwReq.epair = epair.ifaceA;
+        fwReq.inbound = IpfwJailPure::formatPortMaps(RunNet::inboundPortMaps(*optionNet));
+        fwReq.outbound = optionNet->allowOutbound();
+        fwReq.outDns = fwReq.outbound && optionNet->outboundDns;
+        fwReq.outHost = fwReq.outbound && optionNet->outboundHost;
+        fwReq.outLan = fwReq.outbound && optionNet->outboundLan;
+        fwReq.ipv6 = !v6addr.empty();
+        fwByDaemon = RunNet::setJailFwPrivops(fwReq);
+        if (fwByDaemon)
+          LOG("firewall rules: composed by crated (slot " << fwSlot << ")")
+      }
+      if (!fwByDaemon)
+        destroyFirewallRulesAtEnd = RunNet::setupFirewallRules(spec, epair, gw, fwSlot, nameserverIp,
+                                                               v6addr, v6iface, sharedMode, hostLan6);
       if (!v6addr.empty())
         LOG("IPv6 firewall rules configured for " << v6addr)
     }

@@ -5,6 +5,8 @@
 
 #include "util.h"
 #include "spec.h"
+#include "ipfw_jail_pure.h"
+#include "privops_pure.h"
 
 #include <string>
 #include <vector>
@@ -35,6 +37,32 @@ struct BridgeInfo {
 
 // Detect host's default gateway interface, IP, and LAN
 GatewayInfo detectGateway();
+
+// 1.1.121: the host's IPv6 side for NAT mode — the interface of the IPv6
+// default route (`fallbackIface` when there is none) and its first
+// global address. Shared by run.cpp and crated (set_jail_fw).
+struct Gateway6 {
+  std::string iface;
+  std::string ip;          // "" = no global address
+  unsigned prefix = 0;
+  bool fromFallback = false;
+};
+Gateway6 detectGateway6(const std::string &fallbackIface);
+
+// 1.1.121: the resolver a NAT-mode jail is given: the host's first
+// nameserver or, when that is local_unbound's loopback, the first IPv4
+// forwarder of /var/unbound/forward.conf ("" when there is none).
+std::string jailNameserver(bool *viaForwarder = nullptr);
+
+// 1.1.121: the jail's ipfw rules through crated's set_jail_fw (crated
+// composes, keeps and removes them). false: crated predates the verb.
+bool setJailFwPrivops(const PrivOpsPure::SetJailFwReq &req);
+// 1.1.121: the spec's inbound-tcp / inbound-udp as port maps
+std::vector<IpfwJailPure::PortMap> inboundPortMaps(const Spec::NetOptDetails &net);
+
+// 1.1.121: the ipfw rule layout (§18) — crated composes set_jail_fw
+// with its own, CRATE_IPFW_* of crated's environment.
+IpfwJailPure::Layout ipfwLayout();
 
 // Create an epair interface pair and assign IPs (NAT mode)
 EpairInfo createEpair(int jid, const std::string &jidStr,

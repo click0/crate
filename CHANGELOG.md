@@ -6,6 +6,66 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.121] — 2026-12-08
+
+**A tenant in the privops group can no longer write the host's ipfw
+ruleset (TODO §1 HIGH, the ipfw part). Until now `crate run` sent crated
+`add_ipfw_rule` / `configure_ipfw_nat` with free-form text, any rule
+number and any NAT instance: a per-user caller could `ipfw add 1 deny
+ip from any to any` and cut the host off, `redirect_port` the host's
+port 22 to its own jail, or delete another jail's rules and the shared
+NAT. Now crated composes a jail's ipfw rules itself, from a structured
+request, keeps them with the jail's firewall lease and removes them
+with it; a per-user caller gets 403 for the free-form verbs.**
+
+- **`set_jail_fw` (new privops verb).** The request says what the run
+  needs: NAT mode (its epair, forwarded ports, the `outbound` flags,
+  IPv6) or a bridge jail on the network pool (its address). crated
+  takes the rest itself: the rule numbers from the slot of the jail's
+  lease, the jail's address from its epair (never the request's), the
+  host's default-route interface, address, LAN and the jail's resolver
+  from its own look at the host.
+  - The rules are `lib/ipfw_jail_pure` — the same ones
+    `RunNet::setupFirewallRules` added through 1.1.120 (a unit test
+    holds them to that); root's socket-less `crate run` executes the
+    same plan.
+  - Gate: the jail must be the caller's (strictly, no bootstrap
+    concession) and so must the epair.
+- **The rules belong to the lease.** `release_fw_lease`, `destroy_jail`
+  and the reconcile of a dead jail (at `acquire_fw_lease` and at
+  crated's start) remove them before the slot is free again — before,
+  the client removed them after its lease was gone, and a client that
+  died left them for the next jail drawing the slot. crated brings the
+  shared outbound NAT (50000) up with its first user and down with its
+  last; before, whichever client the lease called "first" created it.
+  The lease file (`/var/db/crate/fw_leases.tsv`) records the rules, so
+  a restarted crated still removes them. A crated older than 1.1.121
+  cannot read a lease file with such lines.
+- **Forwarded host ports.** A per-user caller may forward only host
+  ports crated.conf lists in `rootless.inbound_ports` (ports or lo-hi
+  ranges; none by default) — a forwarded port takes what arrives for
+  the host on it — and none that another jail forwards already (409).
+  Root and a deployment without `rootless.per_user` are not limited.
+- **Free-form ipfw verbs closed.** `add_ipfw_rule`, `remove_ipfw_rule`,
+  `configure_ipfw_nat` and `delete_ipfw_nat` are refused to a per-user
+  caller (`DenyHostFirewall`); they stay root's.
+- **crated.conf.** `rootless.inbound_ports`; `share_source_prefixes`
+  and `inbound_ports` are read in the top-level form too — the sample
+  has shown `share_source_prefixes` at the top level since 1.1.86, and
+  crated ignored it there.
+- **crate(1).** Asks `set_jail_fw` whenever crated runs (and falls back
+  to the old verbs for a crated that does not know it). The jail's
+  resolver comes from `RunNet::jailNameserver`, which crated uses for
+  the DNS rule too.
+- **Docs.** trust-model.md (and `.uk.md`): the ipfw part of Plane 1's
+  item 3 is closed; crated.8 CAVEATS; crate.5 `inbound-tcp`; the sample
+  config.
+- **TODO.** §1 keeps the pf anchor text, bridges, quotas and
+  data-plane isolation. New: (MED) `outbound:` without `wan` still
+  reaches the WAN in NAT mode; (LOW) a jail can send from a spoofed
+  address on its epair; (LOW) the host's address is read once per
+  jail.
+
 ## [1.1.120] — 2026-12-08
 
 **The functional tests (tests/functional) pass again, test the crate

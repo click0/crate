@@ -167,6 +167,8 @@ std::string parseDeleteIpfwNat(const FieldMap &m,
                                PrivOpsPure::DeleteIpfwNatReq &out);
 std::string parseAcquireFwLease(const FieldMap &m,
                                 PrivOpsPure::AcquireFwLeaseReq &out);   // 1.1.57
+std::string parseSetJailFw(const FieldMap &m,
+                           PrivOpsPure::SetJailFwReq &out);   // 1.1.121
 std::string parseReleaseFwLease(const FieldMap &m,
                                 PrivOpsPure::ReleaseFwLeaseReq &out);   // 1.1.57
 std::string parseCreateBridge(const FieldMap &m,

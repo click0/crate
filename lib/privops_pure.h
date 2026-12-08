@@ -283,6 +283,17 @@ enum class Verb {
   // caller); apply_devfs_rules narrows it next, before the jail exists.
   // The unmount at teardown is unmount_nullfs.
   MountDevfs,
+
+  // 1.1.121 (TODO §1 HIGH): the ipfw rules of a jail's firewall slot,
+  // composed by crated (lib/ipfw_jail_pure) from what the run asks for —
+  // NAT mode (its epair, forwarded ports, outbound flags, IPv6) or a
+  // bridge jail on the network pool (its address) — and owned by the
+  // jail's fw lease: release_fw_lease, destroy_jail and the reconcile of
+  // a dead jail remove them, and the shared outbound NAT comes and goes
+  // with its first and last user. Replaces add_ipfw_rule /
+  // configure_ipfw_nat, which a per-user caller no longer gets.
+  // jid-gated strictly, and the epair must be the caller's.
+  SetJailFw,
 };
 
 // Returns the verb's canonical wire-format token (lowercase, no
@@ -499,6 +510,20 @@ struct ReleaseFwLeaseReq {
   unsigned jid = 0;
 };
 
+// 1.1.121: set_jail_fw (see Verb::SetJailFw).
+struct SetJailFwReq {
+  unsigned jid = 0;
+  std::string kind;        // "nat" | "bridge"
+  std::string epair;       // nat: the host-side half (epair<N>a) — the jail's address is its peer's
+  std::string jailIp;      // bridge: the jail's address on the network pool
+  std::string inbound;     // nat: forwarded ports, IpfwJailPure::formatPortMaps form
+  bool outbound = false;   // nat: the jail may go out (through the shared NAT)
+  bool outDns = false;
+  bool outHost = false;
+  bool outLan = false;
+  bool ipv6 = false;       // nat: the epair's IPv6 pair is configured
+};
+
 // 1.1.62: apply_devfs_rules (see Verb::ApplyDevfsRules). `rules` travels
 // as "argc" + "rule0".."rule<argc-1>" string fields, like exec_in_jail's
 // argv. Each rule is one devfs rulespec without the leading "add".
@@ -675,6 +700,7 @@ std::string validateDeleteIpfwNat(const DeleteIpfwNatReq &r);
 std::string validateCreateBridge(const CreateBridgeReq &r);
 std::string validateAcquireFwLease(const AcquireFwLeaseReq &r);
 std::string validateReleaseFwLease(const ReleaseFwLeaseReq &r);
+std::string validateSetJailFw(const SetJailFwReq &r);   // 1.1.121
 std::string validateApplyDevfsRules(const ApplyDevfsRulesReq &r);   // 1.1.62
 std::string validateMountTmpfs(const MountTmpfsReq &r);             // 1.1.63
 std::string validateMountDevfs(const MountDevfsReq &r);             // 1.1.76

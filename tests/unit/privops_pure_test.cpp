@@ -36,6 +36,7 @@ ATF_TEST_CASE_BODY(verb_token_roundtrips_for_every_verb) {
     Verb::ApplyDevfsRules,                                        // 1.1.62
     Verb::MountTmpfs,                                             // 1.1.63
     Verb::MountDevfs,                                             // 1.1.76
+    Verb::SetJailFw,                                              // 1.1.121
   };
   for (Verb v : verbs) {
     std::string token = verbName(v);
@@ -1329,7 +1330,37 @@ ATF_TEST_CASE_BODY(exec_failure_text) {
   ATF_REQUIRE_EQ(PrivOpsPure::execFailurePrefix("/bin/nosuch"), "crate: /bin/nosuch: ");
 }
 
+// 1.1.121: set_jail_fw — the request's shape; crated composes the rules
+ATF_TEST_CASE_WITHOUT_HEAD(set_jail_fw_validation);
+ATF_TEST_CASE_BODY(set_jail_fw_validation) {
+  ATF_REQUIRE_EQ(verbName(Verb::SetJailFw), std::string("set_jail_fw"));
+  ATF_REQUIRE(parseVerb("set_jail_fw") == Verb::SetJailFw);
+  SetJailFwReq n;
+  n.jid = 7; n.kind = "nat"; n.epair = "epair3a"; n.outbound = n.outDns = true;
+  ATF_REQUIRE_EQ(validateSetJailFw(n), std::string());
+  n.inbound = "tcp/8080/80";               ATF_REQUIRE_EQ(validateSetJailFw(n), std::string());
+  n.outbound = n.outDns = false;           ATF_REQUIRE_EQ(validateSetJailFw(n), std::string());   // inbound only
+  n.inbound = "";                          ATF_REQUIRE(!validateSetJailFw(n).empty());           // nothing
+  n.outbound = true;
+  for (auto bad : {"epair3b", "em0", "epair3a; rm", "epair", ""}) {
+    auto b = n; b.epair = bad;             ATF_REQUIRE(!validateSetJailFw(b).empty());
+  }
+  auto b = n; b.jailIp = "10.0.0.7";       ATF_REQUIRE(!validateSetJailFw(b).empty());   // nat: never the caller's address
+  b = n; b.inbound = "tcp/22";             ATF_REQUIRE(!validateSetJailFw(b).empty());
+  b = n; b.outbound = false; b.outHost = true; b.inbound = "tcp/1/1";
+                                           ATF_REQUIRE(!validateSetJailFw(b).empty());
+  b = n; b.jid = 0;                        ATF_REQUIRE(!validateSetJailFw(b).empty());
+  b = n; b.kind = "pf";                    ATF_REQUIRE(!validateSetJailFw(b).empty());
+  SetJailFwReq br;
+  br.jid = 7; br.kind = "bridge"; br.jailIp = "10.66.0.12";
+  ATF_REQUIRE_EQ(validateSetJailFw(br), std::string());
+  b = br; b.jailIp = "any";                ATF_REQUIRE(!validateSetJailFw(b).empty());
+  b = br; b.epair = "epair3a";             ATF_REQUIRE(!validateSetJailFw(b).empty());
+  b = br; b.inbound = "tcp/80/80";         ATF_REQUIRE(!validateSetJailFw(b).empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, set_jail_fw_validation);   // 1.1.121
   ATF_ADD_TEST_CASE(tcs, exec_failure_text);
   ATF_ADD_TEST_CASE(tcs, apply_devfs_rules_validation);
   ATF_ADD_TEST_CASE(tcs, mount_tmpfs_validation);

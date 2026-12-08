@@ -224,6 +224,8 @@ std::string parseCreateBridge(const std::string &body,
                               PrivOpsPure::CreateBridgeReq &out);
 std::string parseAcquireFwLease(const std::string &body,
                                 PrivOpsPure::AcquireFwLeaseReq &out);   // 1.1.57
+std::string parseSetJailFw(const std::string &body,
+                           PrivOpsPure::SetJailFwReq &out);   // 1.1.121
 std::string parseReleaseFwLease(const std::string &body,
                                 PrivOpsPure::ReleaseFwLeaseReq &out);   // 1.1.57
 
@@ -446,6 +448,8 @@ std::string formatCreateBridgeSuccess(const std::string &name);
 // jails. The shared NAT rule follows THIS count: fwd4_users also counts
 // bridge jails on a network_pool, so a NAT jail started next to one was
 // told it was not the first and ran without the shared rule.
+// 1.1.121: 200 OK of set_jail_fw — the slot and the rule numbers installed.
+std::string formatSetJailFwSuccess(unsigned jid, int slot, const std::vector<unsigned> &rules);
 std::string formatAcquireFwLeaseSuccess(unsigned jid, int slot,
                                         unsigned fwd4Users, unsigned fwd6Users,
                                         unsigned natUsers);

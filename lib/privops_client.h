@@ -182,6 +182,8 @@ PrivOpsNvPure::FieldMap buildCreateBridge(const std::string &name, bool poolGate
 PrivOpsNvPure::FieldMap buildAcquireFwLease(unsigned jid, bool slot, bool fwd4, bool fwd6,
                                             bool bridgePfil = false);   // 1.1.85
 PrivOpsNvPure::FieldMap buildReleaseFwLease(unsigned jid);
+// 1.1.121: the jail's ipfw rules, composed by crated (Verb::SetJailFw)
+PrivOpsNvPure::FieldMap buildSetJailFw(const PrivOpsPure::SetJailFwReq &r);
 
 // 1.1.8: configure an ipfw NAT instance. `config` is the body
 // following `ipfw nat <number> config` (one line, no shell metas).

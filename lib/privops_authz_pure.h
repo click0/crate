@@ -96,6 +96,11 @@ enum class Decision {
   DenyLoginclassManaged,   // 1.1.86: loginclass rctl is an admin control, not
                            // a per-user verb (the caller could otherwise clear
                            // its own rctl_umbrella quota)
+  DenyHostFirewall,        // 1.1.121: add_ipfw_rule / remove_ipfw_rule /
+                           // configure_ipfw_nat / delete_ipfw_nat take any
+                           // rule number and free-form text — the host's
+                           // whole ipfw table; a per-user caller asks
+                           // set_jail_fw for its jail's rules instead
 };
 
 // 1.1.70: the private devfs ruleset numbers crate(1) hands out

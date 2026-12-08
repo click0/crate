@@ -9,6 +9,9 @@
 #include "retune_pure.h"
 #include "mounts_pure.h"   // 1.1.63: mount_tmpfs field validators
 #include "devices_pure.h"  // 1.1.86: apply_devfs_rules glob allow-list
+#include "ipfw_jail_pure.h"  // 1.1.121: set_jail_fw
+#include "netaddr_pure.h"
+#include "run_pure.h"       // 1.1.121: epairUnit
 
 #include <cctype>
 #include <cerrno>   // 1.1.101: execFailureText
@@ -115,6 +118,7 @@ const char *verbName(Verb v) {
     case Verb::CreateBridge:         return "create_bridge";
     case Verb::AcquireFwLease:       return "acquire_fw_lease";
     case Verb::ReleaseFwLease:       return "release_fw_lease";
+    case Verb::SetJailFw:            return "set_jail_fw";   // 1.1.121
     case Verb::ApplyDevfsRules:      return "apply_devfs_rules";
     case Verb::MountTmpfs:           return "mount_tmpfs";
     case Verb::MountDevfs:           return "mount_devfs";
@@ -161,6 +165,7 @@ Verb parseVerb(const std::string &name) {
   if (name == "create_bridge")           return Verb::CreateBridge;
   if (name == "acquire_fw_lease")        return Verb::AcquireFwLease;
   if (name == "release_fw_lease")        return Verb::ReleaseFwLease;
+  if (name == "set_jail_fw")             return Verb::SetJailFw;        // 1.1.121
   if (name == "apply_devfs_rules")       return Verb::ApplyDevfsRules;
   if (name == "mount_tmpfs")             return Verb::MountTmpfs;
   if (name == "mount_devfs")             return Verb::MountDevfs;
@@ -1068,6 +1073,30 @@ std::string validateAcquireFwLease(const AcquireFwLeaseReq &r) {
 
 std::string validateReleaseFwLease(const ReleaseFwLeaseReq &r) {
   if (auto e = validateJid(r.jid); !e.empty()) return e;   // 1.1.100: to JAIL_MAX
+  return "";
+}
+
+// 1.1.121: the shape of the request; the daemon composes the rules
+// (lib/ipfw_jail_pure), which checks every value again.
+std::string validateSetJailFw(const SetJailFwReq &r) {
+  if (auto e = validateJid(r.jid); !e.empty()) return e;
+  if (r.kind == "nat") {
+    unsigned unit = 0;
+    if (!RunPure::epairUnit(r.epair, unit) || r.epair.back() != 'a')
+      return "set_jail_fw: epair must be the host-side half epair<N>a, got '" + r.epair + "'";
+    if (!r.jailIp.empty()) return "set_jail_fw: a NAT-mode jail's address is its epair's, not jail_ip";
+    std::vector<IpfwJailPure::PortMap> maps;
+    if (auto e = IpfwJailPure::parsePortMaps(r.inbound, maps); !e.empty()) return "set_jail_fw: " + e;
+    if (maps.empty() && !r.outbound) return "set_jail_fw: nothing to install (no inbound, no outbound)";
+    if (!r.outbound && (r.outDns || r.outHost || r.outLan))
+      return "set_jail_fw: out_dns / out_host / out_lan without outbound";
+  } else if (r.kind == "bridge") {
+    if (!NetAddrPure::isV4(r.jailIp)) return "set_jail_fw: jail_ip '" + r.jailIp + "' is not IPv4";
+    if (!r.epair.empty() || !r.inbound.empty() || r.outDns || r.outHost || r.outLan || r.ipv6)
+      return "set_jail_fw: a bridge jail has its outbound rule only (jail_ip)";
+  } else {
+    return "set_jail_fw: kind must be nat or bridge, got '" + r.kind + "'";
+  }
   return "";
 }
 

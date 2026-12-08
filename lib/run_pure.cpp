@@ -389,6 +389,14 @@ std::string epairIp6(unsigned num, unsigned idx) {
   return ss.str();
 }
 
+std::string epairIp4(unsigned num, unsigned idx) {
+  const unsigned long long ip = 100ull + 2ull * num + (idx ? 1ull : 0ull);
+  if (ip >= (1ull << 24)) return "";
+  std::ostringstream ss;
+  ss << "10." << ((ip >> 16) & 0xff) << "." << ((ip >> 8) & 0xff) << "." << (ip & 0xff);
+  return ss.str();
+}
+
 std::string parseRunTimeout(const std::string &text, unsigned &secondsOut) {
   if (text.empty()) return "run/timeout: empty value (omit the key for no timeout)";
   size_t n = 0;

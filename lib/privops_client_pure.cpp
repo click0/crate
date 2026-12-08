@@ -397,6 +397,25 @@ PrivOpsNvPure::FieldMap buildReleaseFwLease(unsigned jid) {
   };
 }
 
+// --- 1.1.121 ---
+
+PrivOpsNvPure::FieldMap buildSetJailFw(const PrivOpsPure::SetJailFwReq &r) {
+  PrivOpsNvPure::FieldMap m = {
+    {"verb", "set_jail_fw"},
+    {"jid", toString(r.jid)},
+    {"kind", r.kind},
+  };
+  if (!r.epair.empty()) m["epair"] = r.epair;
+  if (!r.jailIp.empty()) m["jail_ip"] = r.jailIp;
+  if (!r.inbound.empty()) m["inbound"] = r.inbound;
+  if (r.outbound) m["outbound"] = "true";
+  if (r.outDns) m["out_dns"] = "true";
+  if (r.outHost) m["out_host"] = "true";
+  if (r.outLan) m["out_lan"] = "true";
+  if (r.ipv6) m["ipv6"] = "true";
+  return m;
+}
+
 PrivOpsNvPure::FieldMap buildConfigureIpfwNat(unsigned number,
                                                const std::string &config) {
   return {

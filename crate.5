@@ -1996,6 +1996,15 @@ List of allowed outbound targets:
 .Pq NAT mode only
 Port forwarding rules.
 Map of external port/range to internal port/range.
+Since 1.1.121
+.Xr crated 8
+composes the ipfw rules of a jail that runs through it, and a per-user
+caller
+.Pq Li rootless.per_user No in crated.conf
+may forward only the host ports crated.conf lists in
+.Li rootless.inbound_ports
+.Pq none by default ,
+and none that another jail forwards already.
 .It Sy ipv6
 .Pq NAT mode only, boolean
 Give the jail a unique-local IPv6 address

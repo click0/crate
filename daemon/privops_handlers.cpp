@@ -26,6 +26,9 @@
 #include "../lib/fw_lease_registry.h"  // 1.1.57: acquire/release_fw_lease
 #include "../lib/status_fd.h"          // 1.1.65: registerSpawnedJailOwner over the status pipe
 #include "../lib/mount_at.h"           // 1.1.119: mounts on a held mount point (TODO §2)
+#include "../lib/ipfw_jail_pure.h"     // 1.1.121: set_jail_fw
+#include "../lib/per_user_net_pure.h"  // 1.1.121: the caller's block of network_pool
+#include "../lib/run_net.h"            // 1.1.121: the host's gateway / resolver
 
 #include <iostream>
 #include <memory>
@@ -924,6 +927,135 @@ DispatchResult handleReleaseFwLease(const PrivOpsPure::ReleaseFwLeaseReq &r) {
                                                             res.natUsers)};
 }
 
+// --- handleSetJailFw (1.1.121) ---
+
+namespace { std::vector<std::pair<unsigned, unsigned>> g_inboundPorts; }
+
+void setInboundPortsConfig(const std::vector<std::pair<unsigned, unsigned>> &ranges) {
+  g_inboundPorts = ranges;
+}
+
+// The rules are composed here, from the request's shape and what crated
+// itself finds: the slot of the jail's lease, the jail's address (its
+// epair's peer, or its pool address checked against the pool), the host's
+// interface / address / LAN / resolver. Nothing of the request reaches
+// ipfw as text. perUser: the caller is a per-user tenant (the gate ran) —
+// its forwarded host ports must be in rootless.inbound_ports, and a pool
+// address must lie in its own block of the pool.
+DispatchResult handleSetJailFw(const PrivOpsPure::SetJailFwReq &r, uint32_t uid, bool perUser) {
+  if (!g_fwLeaseRegistry)
+    return {503, PrivOpsWirePure::formatHandlerError(
+                  "no_fw_lease_registry", "crated has no firewall-lease registry")};
+  auto ji = JailQuery::getJailByJid((int)r.jid);
+  if (!ji || ji->dying)
+    return {404, PrivOpsWirePure::formatHandlerError(
+                  "jail_not_found", "jid " + std::to_string(r.jid) + " is not a running jail")};
+  std::vector<IpfwJailPure::PortMap> inbound;
+  if (auto e = IpfwJailPure::parsePortMaps(r.inbound, inbound); !e.empty())
+    return {400, PrivOpsWirePure::formatValidateError(e)};
+  if (perUser)
+    for (const auto &m : inbound)
+      if (!IpfwJailPure::hostPortsAllowed(m, g_inboundPorts))
+        return {403, PrivOpsWirePure::formatHandlerError(
+                      "forbidden", "host " + m.proto + " port " + std::to_string(m.hostLo)
+                      + (m.hostHi != m.hostLo ? "-" + std::to_string(m.hostHi) : "")
+                      + " is not one a per-user caller may forward (crated.conf rootless.inbound_ports)")};
+
+  // the jail's address: never the request's for NAT mode
+  std::string ip4, ip6;
+  if (r.kind == "nat") {
+    unsigned unit = 0;
+    RunPure::epairUnit(r.epair, unit);   // validated
+    ip4 = RunPure::epairIp4(unit, 1);
+    if (ip4.empty())
+      return {400, PrivOpsWirePure::formatValidateError("epair " + r.epair + " is past the NAT address space")};
+    if (r.ipv6) ip6 = RunPure::epairIp6(unit, 1);
+  } else {
+    const auto &cfg = ::Config::get();
+    IpAllocPure::Network pool;
+    if (cfg.networkPool.empty() || !IpAllocPure::parseCidr(cfg.networkPool, pool).empty())
+      return {400, PrivOpsWirePure::formatValidateError("no network_pool in crate.yml for a bridge jail's NAT")};
+    std::string block = cfg.networkPool;
+    if (perUser && cfg.networkPoolUserBits > 0 && pool.prefixLen + cfg.networkPoolUserBits <= 28) {
+      auto own = PerUserNetPure::composeIpv4(cfg.networkPool, pool.prefixLen + cfg.networkPoolUserBits, uid);
+      if (!own.error.empty())
+        return {403, PrivOpsWirePure::formatHandlerError("forbidden", "network_pool per-user split: " + own.error)};
+      block = own.cidr;
+    }
+    IpAllocPure::Network net;
+    uint32_t addr = 0;
+    const bool parsed = IpAllocPure::parseCidr(block, net).empty() && IpAllocPure::parseIp(r.jailIp, addr).empty();
+    const uint32_t mask = net.prefixLen == 0 ? 0u : (~0u << (32 - net.prefixLen));
+    if (!parsed || (addr & mask) != net.base)
+      return {403, PrivOpsWirePure::formatHandlerError(
+                    "forbidden", "jail_ip " + r.jailIp + " is not in " + block)};
+  }
+
+  // the host, as crated sees it
+  IpfwJailPure::Host h;
+  try {
+    auto gw = RunNet::detectGateway();
+    h.iface = gw.iface;
+    h.ip = gw.hostIP;
+    h.lan = gw.hostLAN;
+    if (r.kind == "nat" && r.outDns) h.nameserver = RunNet::jailNameserver();
+    if (!ip6.empty()) {
+      auto g6 = RunNet::detectGateway6(gw.iface);
+      h.iface6 = g6.iface;
+      if (!g6.ip.empty()) h.lan6 = g6.ip + "/" + std::to_string(g6.prefix);
+    }
+    Util::ensureIpfwNatIsLoaded();
+  } catch (const std::exception &e) {
+    return {500, PrivOpsWirePure::formatHandlerError("host_network", e.what())};
+  }
+
+  const auto layout = RunNet::ipfwLayout();
+  int composeStatus = 0, status = 0, slot = -1;
+  std::vector<unsigned> rules;
+  auto err = g_fwLeaseRegistry->installFw(r.jid,
+      [&](const FwLeasePure::State &st, const FwLeasePure::Entry &e, FwLeaseRegistry::FwInstall &out) {
+        for (const auto &m : inbound)
+          if (unsigned other = FwLeasePure::inboundClash(st, r.jid, m)) {
+            composeStatus = 409;
+            return "host " + m.proto + " port " + std::to_string(m.hostLo) + " is forwarded to jid "
+                 + std::to_string(other) + " already";
+          }
+        std::string ce;
+        if (r.kind == "nat") {
+          IpfwJailPure::NatJail j;
+          j.slot = (unsigned)e.slot;
+          j.ip = ip4;
+          j.ip6 = ip6;
+          j.inbound = inbound;
+          j.outbound = r.outbound;
+          j.outDns = r.outDns;
+          j.outHost = r.outHost;
+          j.outLan = r.outLan;
+          ce = IpfwJailPure::natMode(layout, h, j, out.plan);
+        } else {
+          ce = IpfwJailPure::bridgeOutbound(layout, h, (unsigned)e.slot, r.jailIp, out.plan);
+        }
+        if (ce.empty() && out.plan.sharedNat)
+          ce = IpfwJailPure::sharedNatUp(layout, h, out.sharedUp);
+        if (!ce.empty()) {
+          composeStatus = 400;
+          return ce;
+        }
+        out.inbound = inbound;
+        slot = e.slot;
+        rules = out.plan.rules;
+        return std::string();
+      },
+      status);
+  if (!err.empty()) {
+    if (composeStatus) status = composeStatus;
+    const char *code = status == 409 ? "fw_conflict" : status == 400 ? "bad_request"
+                     : status == 503 ? "no_ipfw" : "ipfw_failed";
+    return {status, PrivOpsWirePure::formatHandlerError(code, err)};
+  }
+  return {200, PrivOpsWirePure::formatSetJailFwSuccess(r.jid, slot, rules)};
+}
+
 // 1.1.57: a jail that is destroyed gives its firewall lease back even if
 // the client never sends release_fw_lease (crash, kill -9). Status is the
 // destroy_jail result; the pre-dispatch jid is the only handle left.
@@ -1735,6 +1867,14 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
         return {400, PrivOpsWirePure::formatValidateError(e)};
       return handleCreateBridge(r);
     }
+    case Verb::SetJailFw: {   // 1.1.121 (admin HTTP: host-wide)
+      PrivOpsPure::SetJailFwReq r;
+      if (auto e = PrivOpsWirePure::parseSetJailFw(body, r); !e.empty())
+        return {400, PrivOpsWirePure::formatParseError(e)};
+      if (auto e = PrivOpsPure::validateSetJailFw(r); !e.empty())
+        return {400, PrivOpsWirePure::formatValidateError(e)};
+      return handleSetJailFw(r, operatorUid, rootlessPerUser && operatorUid > 0);
+    }
     case Verb::AcquireFwLease: {   // 1.1.57
       PrivOpsPure::AcquireFwLeaseReq r;
       if (auto e = PrivOpsWirePure::parseAcquireFwLease(body, r); !e.empty())
@@ -1878,6 +2018,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       case Verb::SetIfaceMac:          req.ifname = field("ifname");     break;
       case Verb::BridgeAddMember:
       case Verb::BridgeDelMember:      req.ifname = field("member");     break;
+      case Verb::SetJailFw:            req.ifname = field("epair");      break;   // 1.1.121
       default:                                                          break;
     }
     // reclaim_iface_from_vnet carries both a jail name and an ifname.
@@ -2251,6 +2392,14 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       if (auto e = PrivOpsPure::validateCreateBridge(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
       return handleCreateBridge(r);
+    }
+    case Verb::SetJailFw: {   // 1.1.121
+      PrivOpsPure::SetJailFwReq r;
+      if (auto e = PrivOpsNvPure::parseSetJailFw(m, r); !e.empty())
+        return {400, PrivOpsWirePure::formatParseError(e)};
+      if (auto e = PrivOpsPure::validateSetJailFw(r); !e.empty())
+        return {400, PrivOpsWirePure::formatValidateError(e)};
+      return handleSetJailFw(r, operatorUid, rootlessPerUser && operatorUid > 0);
     }
     case Verb::AcquireFwLease: {   // 1.1.57
       PrivOpsPure::AcquireFwLeaseReq r;

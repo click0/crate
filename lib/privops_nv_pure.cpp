@@ -320,6 +320,22 @@ std::string parseReleaseFwLease(const FieldMap &m,
   return "";
 }
 
+// --- 1.1.121 ---
+
+std::string parseSetJailFw(const FieldMap &m, PrivOpsPure::SetJailFwReq &out) {
+  if (auto e = requireUnsigned(m, "jid", out.jid); !e.empty()) return e;
+  if (auto e = requireString(m, "kind", out.kind); !e.empty()) return e;
+  if (auto e = optionalString(m, "epair", out.epair); !e.empty()) return e;
+  if (auto e = optionalString(m, "jail_ip", out.jailIp); !e.empty()) return e;
+  if (auto e = optionalString(m, "inbound", out.inbound); !e.empty()) return e;
+  if (auto e = optionalBool(m, "outbound", out.outbound); !e.empty()) return e;
+  if (auto e = optionalBool(m, "out_dns", out.outDns); !e.empty()) return e;
+  if (auto e = optionalBool(m, "out_host", out.outHost); !e.empty()) return e;
+  if (auto e = optionalBool(m, "out_lan", out.outLan); !e.empty()) return e;
+  if (auto e = optionalBool(m, "ipv6", out.ipv6); !e.empty()) return e;
+  return "";
+}
+
 std::string parseConfigureIpfwNat(const FieldMap &m,
                                   PrivOpsPure::ConfigureIpfwNatReq &out) {
   if (auto e = requireUnsigned(m, "number", out.number); !e.empty()) return e;

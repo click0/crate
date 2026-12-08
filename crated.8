@@ -10,7 +10,7 @@
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
 .\"
-.Dd October 20, 2026
+.Dd December 8, 2026
 .Dt CRATED 8
 .Os
 .Sh NAME
@@ -416,6 +416,24 @@ have at most four handshakes in progress
 .It
 TLS configuration is operator-supplied. The daemon will not
 auto-generate certificates.
+.It
+The privops socket is not a security boundary towards the host: its
+group is for trusted operators
+.Pq see Pa docs/trust-model.md .
+Since 1.1.121 a per-user caller
+.Pq Ar rootless.per_user
+no longer gets the free-form ipfw verbs
+.Pq Ar add_ipfw_rule , remove_ipfw_rule , configure_ipfw_nat , delete_ipfw_nat ;
+.Nm
+composes a jail's ipfw rules itself
+.Pq Ar set_jail_fw
+from the slot of the jail's firewall lease, the jail's own epair or pool
+address and its own look at the host, and removes them with the lease.
+A host port such a caller forwards to its NAT-mode jail must lie in
+.Ar rootless.inbound_ports
+.Pq ports or lo-hi ranges; none by default
+and must not be forwarded to another jail already.
+The pf anchor text such a caller loads is still free-form.
 .El
 .Sh SEE ALSO
 .Xr crate 5 ,

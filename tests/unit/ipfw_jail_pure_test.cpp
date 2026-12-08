@@ -1,0 +1,202 @@
+// Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
+
+#include "ipfw_jail_pure.h"
+
+#include <atf-c++.hpp>
+
+#include <string>
+#include <vector>
+
+using namespace IpfwJailPure;
+
+namespace {
+
+Host host() {
+  Host h;
+  h.iface = "em0";
+  h.ip = "192.168.1.10";
+  h.lan = "192.168.1.0/24";
+  h.nameserver = "192.168.1.1";
+  return h;
+}
+
+std::string join(const std::vector<std::string> &v) {
+  std::string s;
+  for (auto &x : v) s += (s.empty() ? "" : " ") + x;
+  return s;
+}
+
+std::vector<std::string> lines(const Plan &p) {
+  std::vector<std::string> out;
+  for (auto &c : p.cmds) out.push_back(join(c));
+  return out;
+}
+
+}
+
+// 1.1.121: the rules of a NAT-mode jail are exactly the ones
+// RunNet::setupFirewallRules added through 1.1.120 — slot 3, one tcp and
+// one udp forward, outbound with DNS, no host, no LAN
+ATF_TEST_CASE_WITHOUT_HEAD(nat_mode_rules);
+ATF_TEST_CASE_BODY(nat_mode_rules)
+{
+  NatJail j;
+  j.slot = 3;
+  j.ip = "10.0.0.107";
+  j.inbound = {{"tcp", 8080, 8080, 80, 80}, {"udp", 5000, 5010, 6000, 6010}};
+  j.outbound = j.outDns = true;
+  Plan p;
+  ATF_REQUIRE_EQ(natMode(Layout(), host(), j, p), std::string());
+  const std::vector<std::string> want = {
+    "nat 10031 config redirect_port tcp 10.0.0.107:80 192.168.1.10:8080 "
+      "redirect_port udp 10.0.0.107:6000-6010 192.168.1.10:5000-5010",
+    "add 10031 nat 10031 tcp from any to 192.168.1.10 8080 in recv em0",
+    "add 10031 nat 10031 tcp from 10.0.0.107 80 to any out xmit em0",
+    "add 10031 nat 10031 udp from any to 192.168.1.10 5000-5010 in recv em0",
+    "add 10031 nat 10031 udp from 10.0.0.107 6000-6010 to any out xmit em0",
+    "add 50031 nat 50000 udp from 10.0.0.107 to 192.168.1.1 53 out xmit em0",
+    "add 50031 allow udp from 10.0.0.107 to 192.168.1.1 53",
+    "add 50031 deny udp from 10.0.0.107 to any 53",
+    "add 50031 deny ip from 10.0.0.107 to me",
+    "add 50031 deny ip from 10.0.0.107 to 192.168.1.0/24",
+    "add 50031 nat 50000 all from 10.0.0.107 to any out xmit em0",
+  };
+  ATF_REQUIRE(lines(p) == want);
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({10031, 50031}));
+  ATF_REQUIRE(p.nats == std::vector<unsigned>({10031}));
+  ATF_REQUIRE(p.sharedNat);
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(nat_mode_ipv6_and_flags);
+ATF_TEST_CASE_BODY(nat_mode_ipv6_and_flags)
+{
+  NatJail j;
+  j.slot = 0;
+  j.ip = "10.0.0.101";
+  j.ip6 = "fd00:c7a7:e::102";
+  j.outbound = j.outHost = j.outLan = true;
+  Host h = host();
+  h.iface6 = "em1";
+  h.lan6 = "2001:db8::5/64";
+  Plan p;
+  ATF_REQUIRE_EQ(natMode(Layout(), h, j, p), std::string());
+  const std::vector<std::string> want = {
+    "add 50001 deny udp from 10.0.0.101 to any 53",
+    "add 50001 nat 50000 all from 10.0.0.101 to any out xmit em0",
+    "add 50002 deny udp from fd00:c7a7:e::102 to any 53",
+    "add 50002 allow ip6 from fd00:c7a7:e::102 to any out xmit em1",
+    "add 50002 allow ip6 from any to fd00:c7a7:e::102 in recv em1",
+  };
+  ATF_REQUIRE(lines(p) == want);
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({50001, 50002}));
+  ATF_REQUIRE(p.nats.empty());
+
+  // inbound only: no shared NAT, no OUT rule
+  NatJail in;
+  in.slot = 1;
+  in.ip = "10.0.0.103";
+  in.inbound = {{"tcp", 2222, 2222, 22, 22}};
+  ATF_REQUIRE_EQ(natMode(Layout(), host(), in, p), std::string());
+  ATF_REQUIRE(!p.sharedNat);
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({10011}));
+}
+
+// what crated refuses to compose: the request's own fields are checked,
+// and the host side too (it is never the caller's)
+ATF_TEST_CASE_WITHOUT_HEAD(nat_mode_refusals);
+ATF_TEST_CASE_BODY(nat_mode_refusals)
+{
+  Plan p;
+  NatJail j;
+  j.ip = "10.0.0.101";
+  j.outbound = true;
+  NatJail bad = j;
+  bad.ip = "10.0.0.101 to any; ipfw add 1 deny ip from any to any";
+  ATF_REQUIRE(!natMode(Layout(), host(), bad, p).empty());
+  ATF_REQUIRE(p.cmds.empty());
+  bad = j;
+  bad.ip6 = "any";
+  ATF_REQUIRE(!natMode(Layout(), host(), bad, p).empty());
+  bad = j;
+  bad.slot = 1500;   // OUT rules would pass 65534
+  ATF_REQUIRE(!natMode(Layout(), host(), bad, p).empty());
+  bad = j;
+  bad.inbound = {{"icmp", 1, 1, 1, 1}};
+  ATF_REQUIRE(!natMode(Layout(), host(), bad, p).empty());
+  bad.inbound = {{"tcp", 80, 90, 80, 85}};   // widths differ
+  ATF_REQUIRE(!natMode(Layout(), host(), bad, p).empty());
+  Host h = host();
+  h.iface = "em0 me";
+  ATF_REQUIRE(!natMode(Layout(), h, j, p).empty());
+  h = host();
+  h.lan = "any";
+  ATF_REQUIRE(!natMode(Layout(), h, j, p).empty());
+  h = host();
+  h.nameserver = "me";
+  ATF_REQUIRE(!natMode(Layout(), h, j, p).empty());
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(bridge_and_shared);
+ATF_TEST_CASE_BODY(bridge_and_shared)
+{
+  Plan p;
+  ATF_REQUIRE_EQ(bridgeOutbound(Layout(), host(), 7, "10.66.0.12", p), std::string());
+  ATF_REQUIRE(lines(p) == std::vector<std::string>(
+                {"add 50071 nat 50000 all from 10.66.0.12 to any out xmit em0"}));
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({50071}));
+  ATF_REQUIRE(p.sharedNat);
+  ATF_REQUIRE(!bridgeOutbound(Layout(), host(), 7, "any", p).empty());
+
+  ATF_REQUIRE_EQ(sharedNatUp(Layout(), host(), p), std::string());
+  ATF_REQUIRE(lines(p) == std::vector<std::string>(
+                {"nat 50000 config ip 192.168.1.10",
+                 "add 50000 nat 50000 all from any to 192.168.1.10 in recv em0"}));
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({50000}));
+  ATF_REQUIRE(p.nats == std::vector<unsigned>({50000}));
+
+  auto t = teardown({10031, 50031}, {10031});
+  std::vector<std::string> tl;
+  for (auto &c : t) tl.push_back(join(c));
+  ATF_REQUIRE(tl == std::vector<std::string>({"delete 10031", "delete 50031", "nat 10031 delete"}));
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(port_maps);
+ATF_TEST_CASE_BODY(port_maps)
+{
+  std::vector<PortMap> m;
+  ATF_REQUIRE_EQ(parsePortMaps("tcp/80/8080 udp/5000-5010/6000-6010", m), std::string());
+  ATF_REQUIRE_EQ(m.size(), 2u);
+  ATF_REQUIRE(m[0] == (PortMap{"tcp", 80, 80, 8080, 8080}));
+  ATF_REQUIRE(m[1] == (PortMap{"udp", 5000, 5010, 6000, 6010}));
+  ATF_REQUIRE_EQ(formatPortMaps(m), std::string("tcp/80/8080 udp/5000-5010/6000-6010"));
+  ATF_REQUIRE_EQ(parsePortMaps("", m), std::string());
+  ATF_REQUIRE(m.empty());
+  for (auto bad : {"tcp/80", "tcp/80/80/80", "sctp/80/80", "tcp/0/80", "tcp/80/65536",
+                   "tcp/90-80/90-80", "tcp/80-90/80-85", "tcp/80,22/80", "tcp/ 80/80"})
+    ATF_REQUIRE(!parsePortMaps(bad, m).empty());
+
+  ATF_REQUIRE(hostPortsOverlap({"tcp", 80, 90, 1, 11}, {"tcp", 90, 95, 1, 6}));
+  ATF_REQUIRE(!hostPortsOverlap({"tcp", 80, 90, 1, 11}, {"udp", 80, 90, 1, 11}));
+  ATF_REQUIRE(!hostPortsOverlap({"tcp", 80, 89, 1, 10}, {"tcp", 90, 95, 1, 6}));
+
+  std::pair<unsigned, unsigned> r;
+  ATF_REQUIRE_EQ(parsePortRange("8000-8999", r), std::string());
+  ATF_REQUIRE(r == std::make_pair(8000u, 8999u));
+  ATF_REQUIRE_EQ(parsePortRange("443", r), std::string());
+  ATF_REQUIRE(!parsePortRange("22-", r).empty());
+  std::vector<std::pair<unsigned, unsigned>> allowed = {{8000, 8999}, {443, 443}};
+  ATF_REQUIRE(hostPortsAllowed({"tcp", 8080, 8090, 80, 90}, allowed));
+  ATF_REQUIRE(hostPortsAllowed({"tcp", 443, 443, 8443, 8443}, allowed));
+  ATF_REQUIRE(!hostPortsAllowed({"tcp", 22, 22, 22, 22}, allowed));
+  ATF_REQUIRE(!hostPortsAllowed({"tcp", 8990, 9010, 1, 21}, allowed));   // runs past the range
+  ATF_REQUIRE(!hostPortsAllowed({"tcp", 8080, 8080, 80, 80}, {}));
+}
+
+ATF_INIT_TEST_CASES(tcs)
+{
+  ATF_ADD_TEST_CASE(tcs, nat_mode_rules);
+  ATF_ADD_TEST_CASE(tcs, nat_mode_ipv6_and_flags);
+  ATF_ADD_TEST_CASE(tcs, nat_mode_refusals);
+  ATF_ADD_TEST_CASE(tcs, bridge_and_shared);
+  ATF_ADD_TEST_CASE(tcs, port_maps);
+}

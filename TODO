@@ -49,8 +49,9 @@ The bhyve/VM track is in TODO2.
       clear 400 under rootless — needs create + `name` rename in the
       daemon if that is wanted.
 * (HIGH, bug hunt 1.1.71; the filesystem/jail/devfs routes closed in
-  1.1.86, the network ones still open) privops is not yet a full
-  boundary towards the host (trust-model.md Plane 1, CLAUDE.md). 1.1.86,
+  1.1.86, ipfw in 1.1.121, the rest of the network ones still open)
+  privops is not yet a full boundary towards the host (trust-model.md
+  Plane 1, CLAUDE.md). 1.1.86,
   for a per-user split, closed: the mount_nullfs source (now the
   caller's slice / home / an approved prefix only — no more /etc
   read-write), nosuid/nodev on every privops mount, a born-restricted
@@ -59,23 +60,21 @@ The bhyve/VM track is in TODO2.
   prefix, and the unknown-jid/name/iface bootstrap concession that let a
   tenant touch root/host jails. What a hostile tenant can STILL do, and
   the next step:
-    - add_pf_rule / configure_ipfw_nat text is free-form: `block drop
-      quick all` cuts the host off, `pass quick` bypasses its filter,
-      `rdr`/`redirect_port` can forward a host port (22) to the tenant,
-      `dup-to`/`route-to` copy or redirect host traffic. Fix: an
-      allow-list of the rule shapes a legitimate run sends per fw-lease
-      slot (inventory in the 1.1.86 audit), interfaces from the daemon's
-      config, no hostnames in the text (a tarpit-DNS name also holds the
-      pf lock for everyone — pfctl_ops.cpp, no timeout).
+    - add_pf_rule text is free-form (1.1.121 closed the ipfw side:
+      crated composes a jail's ipfw rules itself, set_jail_fw): `block
+      drop quick all` in the tenant's own anchor cuts the host off, `pass
+      quick` bypasses its filter, `rdr` can forward a host port (22) to
+      the tenant, `dup-to`/`route-to` copy or redirect host traffic. The
+      anchor's content is SNAT (bridge/auto), NAT66 + rdr6 (NAT mode
+      with ipv6) and the `firewall:` policy. Fix: the same shape as
+      set_jail_fw — crated composes the anchor (AutoFwPure) from a
+      structured request, on the caller's own epair halves, with its own
+      external interface and addresses; rdr6 host ports through
+      rootless.inbound_ports; no hostnames (a tarpit-DNS name also holds
+      the pf lock for everyone — pfctl_ops.cpp, no timeout).
     - bridge_add_member names any host bridge (the LAN, a VM bridge,
       another tenant's) — L2 presence there. Fix: a bridge allow-list in
       crated.conf and `private` members.
-    - the shared NAT instance (50000) is created by whichever client is
-      "first", and a fw-lease slot is freed (destroy_jail) before the
-      client removes the slot's ipfw rules — a reused slot then has the
-      next jail delete the wrong rules. Fix: the daemon owns the shared
-      NAT and the per-slot rules, creating/removing them on the lease
-      transitions, and frees the slot only after.
     - no per-uid quota on create_epair / create_bridge / fw-lease slots
       (1500). 1.1.87 made acquire_fw_lease reconcile dead jails first, so
       a killed jail no longer pins net.inet.ip.forwarding or a slot until
@@ -91,6 +90,18 @@ The bhyve/VM track is in TODO2.
       in-jail, bypassing the nosuid crate puts on privops mounts. Check
       on 14.5 whether such a mountpoint is reachable from the host and,
       if so, pin it nosuid or refuse in-jail zfs mounts under per-user.
+* (LOW, left open by 1.1.121) a jail's root can put any address on its
+  own epair half and send from it; set_jail_fw's rules match the
+  jail's own address (`from <ip>`), so traffic from a spoofed source
+  falls through to the host's own ipfw policy, and an address of
+  another tenant's jail draws that jail's replies. Fix: a daemon-
+  authored `deny ip from not <ip> to any in recv <epair>a` per slot
+  (with the data-plane isolation item above).
+* (LOW, left open by 1.1.121) set_jail_fw composes from crated's view
+  of the host at the time of the call (default route, its address,
+  LAN, resolver). A host whose address changes (DHCP) keeps the old
+  one in the shared NAT and the rules until the last NAT jail is gone
+  — as before 1.1.121, when the first client set it.
 * (LOW, left open by 1.1.76 and 1.1.110) `cow:` and `base_container:`
   are refused under rootless up front: the unionfs overlay is nmount(2)
   and the zfs backend / base_container are zfs snapshot / clone / mount,
@@ -193,6 +204,14 @@ The bhyve/VM track is in TODO2.
 
 === 3. Networking runtime ===
 
+* (MED, found writing 1.1.121) `outbound:` is "the list of allowed
+  outbound targets" (crate.5), but in NAT mode every list that allows
+  anything gets the jail's final `nat <shared> all from <jail> to any
+  out xmit <gw>` (IpfwJailPure::natMode, as RunNet::setupFirewallRules
+  before it): `outbound: [dns]` or `[host]` reaches the whole WAN, and
+  `outboundWan` is read only by the IPv6 NAT66 line. Fix: with no `wan`,
+  NAT only to the LAN (with `lan`) and `deny ip from <jail> to any out
+  xmit <gw>` after it; the same for the IPv6 rule.
 * (LOW) ipfw_ops.cpp:85 treats EINVAL from IP_FW_XGET as "native API
   available" — EINVAL can also mean an unsupported opcode on an older
   kernel; needs a FreeBSD check before changing.

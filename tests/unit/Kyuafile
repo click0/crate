@@ -75,6 +75,7 @@ atf_test_program{name="snmpd_mib_view_test"}
 atf_test_program{name="hub_history_pure_test"}
 atf_test_program{name="base_archive_pure_test"}
 atf_test_program{name="net_env_pure_test"}
+atf_test_program{name="ipfw_jail_pure_test"}
 atf_test_program{name="spec_parse_test"}
 atf_test_program{name="backup_prune_pure_test"}
 atf_test_program{name="control_socket_pure_test"}

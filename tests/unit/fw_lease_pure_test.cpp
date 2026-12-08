@@ -421,6 +421,163 @@ ATF_TEST_CASE_BODY(bridge_pfil_references) {
   std::remove(path);
 }
 
+// 1.1.121: the rules crated installed travel with the lease in the file —
+// a restarted crated still knows what to remove when the jail goes
+ATF_TEST_CASE_WITHOUT_HEAD(fw_rules_round_trip);
+ATF_TEST_CASE_BODY(fw_rules_round_trip) {
+  State s;
+  Entry e;
+  Transition t;
+  std::string err;
+  ATF_REQUIRE(acquire(s, 7, true, true, false, e, t, err));
+  ATF_REQUIRE(acquire(s, 8, true, false, false, e, t, err));
+  auto &fw = s.leases[7].fw;
+  fw.installed = fw.sharedNat = true;
+  fw.rules = {10001, 50001};
+  fw.nats = {10001};
+  fw.inbound = {{"tcp", 8080, 8080, 80, 80}, {"udp", 5000, 5010, 5000, 5010}};
+  s.sharedRules = {50000};
+  s.sharedNats = {50000};
+  State back;
+  ATF_REQUIRE(parse(serialize(s), back, err));
+  ATF_REQUIRE(back.leases[7].fw.installed);
+  ATF_REQUIRE(back.leases[7].fw.sharedNat);
+  ATF_REQUIRE(back.leases[7].fw.rules == std::vector<unsigned>({10001, 50001}));
+  ATF_REQUIRE(back.leases[7].fw.nats == std::vector<unsigned>({10001}));
+  ATF_REQUIRE(back.leases[7].fw.inbound == fw.inbound);
+  ATF_REQUIRE(!back.leases[8].fw.installed);
+  ATF_REQUIRE(back.sharedRules == std::vector<unsigned>({50000}));
+  ATF_REQUIRE_EQ(sharedNatUsers(back), 1u);
+  // a host port another lease forwards
+  ATF_REQUIRE_EQ(inboundClash(back, 8, {"tcp", 8080, 8090, 1, 11}), 7u);
+  ATF_REQUIRE_EQ(inboundClash(back, 7, {"tcp", 8080, 8080, 1, 1}), 0u);   // its own
+  ATF_REQUIRE_EQ(inboundClash(back, 8, {"udp", 8080, 8080, 1, 1}), 0u);
+  // corrupt or orphaned fw lines are refused
+  for (auto bad : {"9\t0\t0\t0\nfw\t10\t0\t-\t-\t-\n",            // no such lease
+                   "9\t0\t0\t0\nfw\t9\t0\t70000\t-\t-\n",          // rule number
+                   "9\t0\t0\t0\nfw\t9\t2\t-\t-\t-\n",              // shared flag
+                   "9\t0\t0\t0\nfw\t9\t0\t-\t-\ttcp/22\n",         // port map
+                   "sharednat\tx\t-\n"})
+    ATF_REQUIRE(!parse(bad, back, err));
+}
+
+namespace {
+struct FakeIpfw {
+  std::vector<std::string> ran;
+  std::string failOn;   // a command that fails
+  FwLeaseRegistry::FwIo io() {
+    FwLeaseRegistry::FwIo f;
+    f.ipfw = [this](const std::vector<std::string> &a) {
+      std::string line;
+      for (auto &x : a) line += (line.empty() ? "" : " ") + x;
+      ran.push_back(line);
+      return line == failOn ? std::string("ipfw: failed") : std::string();
+    };
+    return f;
+  }
+  bool has(const std::string &l) const {
+    for (auto &r : ran) if (r == l) return true;
+    return false;
+  }
+};
+
+FwLeaseRegistry::FwInstall natInstall(unsigned slot, const std::string &ip,
+                                      std::vector<IpfwJailPure::PortMap> in = {}) {
+  IpfwJailPure::Host h;
+  h.iface = "em0"; h.ip = "192.168.1.10"; h.lan = "192.168.1.0/24";
+  IpfwJailPure::NatJail j;
+  j.slot = slot; j.ip = ip; j.outbound = true; j.inbound = in;
+  FwLeaseRegistry::FwInstall r;
+  IpfwJailPure::natMode(IpfwJailPure::Layout(), h, j, r.plan);
+  IpfwJailPure::sharedNatUp(IpfwJailPure::Layout(), h, r.sharedUp);
+  r.inbound = in;
+  return r;
+}
+}
+
+// 1.1.121: crated installs a lease's rules, brings the shared NAT up with
+// the first user and down with the last, and removes a lease's rules
+// before its slot is free — on release and when the jail died
+ATF_TEST_CASE_WITHOUT_HEAD(registry_owns_the_rules);
+ATF_TEST_CASE_BODY(registry_owns_the_rules) {
+  FwLeaseRegistry::SysctlIo io;
+  const char *path = "fw_leases_rules.tsv";
+  std::remove(path);
+  std::set<unsigned> live = {70, 71};
+  FakeIpfw ipfw;
+  FwLeaseRegistry reg(path, io);
+  reg.setLiveProbe([&live](unsigned jid) { return live.count(jid) != 0; });
+  int status = 0;
+  // no lease, no rules
+  ATF_REQUIRE(!reg.installFw(70, [](auto &, auto &, auto &) { return std::string(); }, status).empty());
+  ATF_REQUIRE_EQ(status, 409);
+  FwLeaseRegistry::Result r;
+  ATF_REQUIRE_EQ(reg.acquire(70, true, false, false, r), std::string());
+  ATF_REQUIRE_EQ(reg.acquire(71, true, false, false, r), std::string());
+  // no ipfw to run: refused, not silently "installed"
+  ATF_REQUIRE(!reg.installFw(70, [](auto &, auto &, auto &) { return std::string(); }, status).empty());
+  ATF_REQUIRE_EQ(status, 503);
+  reg.setFwIo(ipfw.io());
+
+  auto compose = [](const std::string &ip, std::vector<IpfwJailPure::PortMap> in) {
+    return [ip, in](const State &st, const Entry &e, FwLeaseRegistry::FwInstall &out) {
+      for (auto &m : in)
+        if (unsigned other = inboundClash(st, 0, m))
+          return "host port taken by jid " + std::to_string(other);
+      out = natInstall((unsigned)e.slot, ip, in);
+      return std::string();
+    };
+  };
+  ATF_REQUIRE_EQ(reg.installFw(70, compose("10.0.0.101", {{"tcp", 8080, 8080, 80, 80}}), status),
+                 std::string());
+  ATF_REQUIRE_EQ(status, 200);
+  ATF_REQUIRE(ipfw.has("nat 50000 config ip 192.168.1.10"));          // the first user
+  ATF_REQUIRE(ipfw.has("add 50001 nat 50000 all from 10.0.0.101 to any out xmit em0"));
+  ATF_REQUIRE(ipfw.has("delete 50001"));                               // stale numbers cleared first
+  ipfw.ran.clear();
+  // a clash on the host port: refused before anything runs
+  ATF_REQUIRE(!reg.installFw(71, compose("10.0.0.103", {{"tcp", 8080, 8080, 80, 80}}), status).empty());
+  ATF_REQUIRE_EQ(status, 409);
+  ATF_REQUIRE(ipfw.ran.empty());
+  ATF_REQUIRE_EQ(reg.installFw(71, compose("10.0.0.103", {}), status), std::string());
+  ATF_REQUIRE(!ipfw.has("nat 50000 config ip 192.168.1.10"));         // already up
+  ipfw.ran.clear();
+
+  // the release removes 70's rules; the shared NAT stays for 71
+  reg.release(70);
+  ATF_REQUIRE(ipfw.has("delete 10001"));
+  ATF_REQUIRE(ipfw.has("delete 50001"));
+  ATF_REQUIRE(ipfw.has("nat 10001 delete"));
+  ATF_REQUIRE(!ipfw.has("delete 50000"));
+  ipfw.ran.clear();
+
+  // a restarted crated knows 71's rules; 71 dies without a release
+  {
+    FwLeaseRegistry reg2(path, io);
+    reg2.setFwIo(ipfw.io());
+    reg2.setLiveProbe([](unsigned) { return false; });
+    ATF_REQUIRE_EQ(reg2.reconcile(), 1u);
+    ATF_REQUIRE(ipfw.has("delete 50011"));
+    ATF_REQUIRE(ipfw.has("delete 50000"));        // the last user: shared NAT down
+    ATF_REQUIRE(ipfw.has("nat 50000 delete"));
+  }
+  ipfw.ran.clear();
+
+  // a failing command takes back what was added
+  FwLeaseRegistry reg3(path, io);
+  reg3.setFwIo(ipfw.io());
+  ATF_REQUIRE_EQ(reg3.acquire(72, true, false, false, r), std::string());
+  ipfw.failOn = "add 50001 nat 50000 all from 10.0.0.105 to any out xmit em0";
+  ATF_REQUIRE(!reg3.installFw(72, compose("10.0.0.105", {}), status).empty());
+  ATF_REQUIRE_EQ(status, 500);
+  ATF_REQUIRE(ipfw.has("nat 50000 delete"));   // brought up for it, taken down again
+  ipfw.ran.clear();
+  ipfw.failOn.clear();
+  reg3.release(72);
+  ATF_REQUIRE(ipfw.ran.empty());               // nothing was left to remove
+  std::remove(path);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, acquire_allocates_lowest_slot_and_counts);
   ATF_ADD_TEST_CASE(tcs, release_reports_last_and_unknown);
@@ -431,4 +588,6 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, acquire_reconciles_dead_first);
   ATF_ADD_TEST_CASE(tcs, ipv6_forwarding_keeps_router_advertisements);
   ATF_ADD_TEST_CASE(tcs, bridge_pfil_references);
+  ATF_ADD_TEST_CASE(tcs, fw_rules_round_trip);
+  ATF_ADD_TEST_CASE(tcs, registry_owns_the_rules);
 }
