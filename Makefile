@@ -310,7 +310,7 @@ UNIT_TESTS = util_test spec_test spec_netopt_test lifecycle_test \
              datacenter_pure_test backup_pure_test replicate_pure_test \
              ha_pure_test pool_pure_test warm_pure_test \
              retune_pure_test throttle_pure_test dns_filter_pure_test run_dataset_pure_test cow_pure_test console_log_pure_test snmpd_mib_view_test hub_history_pure_test base_archive_pure_test \
-             net_env_pure_test \
+             net_env_pure_test spec_parse_test \
              privops_pure_test privops_wire_pure_test \
              privops_nv_pure_test privops_client_pure_test \
              privops_authz_pure_test \
@@ -477,12 +477,24 @@ $(TEST_OBJ_DIR)/lib/spec_pure.o: lib/lst-all-script-sections.h
 tests/unit/%: tests/unit/%.cpp $(TEST_LINK_OBJS) $(TEST_STUB_OBJ)
 	$(CXX) -std=c++17 $(TEST_CXXWARN) $(TEST_INCLUDES) $(COVERAGE_CXXFLAGS) -o $@ $< $(TEST_LINK_OBJS) $(TEST_STUB_OBJ) $(COVERAGE_LDFLAGS) -L/usr/local/lib -latf-c++ -latf-c -lpthread
 
+# 1.1.118: spec_parse_test links the parser itself — lib/spec.cpp and
+# yaml-cpp (TODO §13; Linux: libyaml-cpp-dev) — and a stand-in for
+# Util::execCommandGetOutput, the one symbol lib/spec.cpp takes from
+# lib/util.cpp. An explicit rule: the pattern rule above links neither.
+SPEC_PARSE_TEST_OBJS = $(TEST_OBJ_DIR)/lib/spec.o $(TEST_OBJ_DIR)/tests/unit/_test_exec_stub.o
+.SECONDARY: $(SPEC_PARSE_TEST_OBJS)
+$(TEST_OBJ_DIR)/lib/spec.o: lib/lst-all-script-sections.h
+$(TEST_OBJ_DIR)/lib/spec.o: TEST_INCLUDES += `pkg-config --cflags yaml-cpp`
+tests/unit/spec_parse_test: tests/unit/spec_parse_test.cpp $(TEST_LINK_OBJS) $(TEST_STUB_OBJ) $(SPEC_PARSE_TEST_OBJS)
+	$(CXX) -std=c++17 $(TEST_CXXWARN) $(TEST_INCLUDES) -Itests/unit $(COVERAGE_CXXFLAGS) -o $@ $< $(TEST_LINK_OBJS) $(TEST_STUB_OBJ) $(SPEC_PARSE_TEST_OBJS) $(COVERAGE_LDFLAGS) `pkg-config --libs yaml-cpp` -L/usr/local/lib -latf-c++ -latf-c -lpthread
+
 # Auto-generated header dependency files. The leading `-` makes make
 # tolerate them not yet existing (first build); after the first
 # compile of each .cpp, its .d is created and subsequent runs see
 # the proper header chain.
 -include $(TEST_LINK_OBJS:.o=.d)
 -include $(TEST_STUB_OBJ:.o=.d)
+-include $(SPEC_PARSE_TEST_OBJS:.o=.d)
 
 # coverage: build unit tests with gcov instrumentation, run them, and
 # render an HTML report under coverage-html/. Requires lcov + genhtml.

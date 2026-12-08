@@ -12,6 +12,7 @@
 #include "privacy_pure.h"   // 1.1.67: privacy/hostid, privacy/hostname
 #include "dns_filter_pure.h" // 1.1.108: dns_filter installs unbound
 #include "config.h"
+#include "pathnames.h"       // 1.1.118: CRATE_PATH_PCICONF
 #include "util.h"
 #include "err.h"
 
@@ -19,7 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <yaml-cpp/yaml.h>
-#include <rang.hpp>
 
 #include <string>
 #include <set>
@@ -199,19 +199,19 @@ Spec Spec::preprocess() const {
   // Falls back to mesa-dri only (software rendering) if no GPU is detected.
   if (O("gl", false)) {
     spec.pkgInstall.push_back("mesa-dri");
-    // Detect GPU vendor from PCI device class 0x030000 (VGA compatible controller)
+    // Detect the GPU vendor from the display controllers (PCI class 0x03).
+    // 1.1.118: by path — execv(2) does not search PATH, so "pciconf" was
+    // never found and every `gl` spec got the fallback below, nvidia-driver,
+    // whatever the GPU; and by class (SpecPure::gpuDriverPackages), not any
+    // device of the vendor.
     try {
       auto pciOutput = Util::execCommandGetOutput(
-        {"pciconf", "-l"}, "detect GPU vendor via pciconf");
-      if (pciOutput.find("vendor=0x10de") != std::string::npos)
-        spec.pkgInstall.push_back("nvidia-driver");          // NVIDIA
-      else if (pciOutput.find("vendor=0x1002") != std::string::npos)
-        spec.pkgInstall.push_back("drm-kmod");               // AMD/ATI
-      else if (pciOutput.find("vendor=0x8086") != std::string::npos)
-        spec.pkgInstall.push_back("drm-kmod");               // Intel
-      // else: software rendering only (mesa-dri without hw driver)
+        {CRATE_PATH_PCICONF, "-l"}, "detect GPU vendor via pciconf");
+      for (auto &p : SpecPure::gpuDriverPackages(pciOutput))
+        spec.pkgInstall.push_back(p);
+      // none: software rendering only (mesa-dri without hw driver)
     } catch (...) {
-      // pciconf not available (e.g. in jail) — install nvidia-driver as legacy default
+      // pciconf failed — install nvidia-driver as legacy default
       spec.pkgInstall.push_back("nvidia-driver");
     }
   }
@@ -353,7 +353,7 @@ static Spec parseSpecFromNode(YAML::Node top) {
       ERR("unsupported " << opath << " object of type " << node.Type() << ", only scalar is allowed")
     }
   };
-  auto listOrScalar = [](auto &node, auto &out, const char *opath) {
+  auto listOrScalar = [](auto &node, auto &out, const char * /*opath*/) {
     if (node.IsSequence()) {
       for (auto r : node)
         Add(out, AsString(r));
@@ -1004,7 +1004,7 @@ static Spec parseSpecFromNode(YAML::Node top) {
       // GUI/Desktop isolation (§11) — top-level x11 section
       if (!k.second.IsMap())
         ERR("x11 must be a map (e.g. x11: {mode: nested})")   // 1.1.46: `x11: maybe` was ignored
-      if (k.second.IsMap()) {
+      {
         spec.x11Options = std::make_unique<Spec::X11Options>();
         for (auto b : k.second) {
           if (isKey(b, "mode")) {
@@ -1023,14 +1023,9 @@ static Spec parseSpecFromNode(YAML::Node top) {
         // ensure x11 is in options map for optionExists("x11")
         if (spec.options.find("x11") == spec.options.end())
           spec.options["x11"] = nullptr;
-      } else if (k.second.IsScalar()) {
-        // simple form: x11: true
-        bool val;
-        if (YAML::convert<bool>::decode(k.second, val) && val)
-          spec.options["x11"] = nullptr;
-      } else {
-        ERR("x11 must be a map or boolean")
       }
+      // 1.1.118: the `x11: true` branch that followed was unreachable
+      // since the 1.1.46 check above (spec_parse_test pins the refusal)
     } else if (isKey(k, "privacy")) {
       // 1.1.67: hostid / hostname the jail presents (PrivacyPure)
       if (!k.second.IsMap())

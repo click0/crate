@@ -55,7 +55,7 @@ jobs:
           set -ex
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            g++ make libatf-dev kyua
+            g++ make libatf-dev kyua libyaml-cpp-dev pkg-config
           g++ --version | head -1
           kyua help >/dev/null
           echo "Toolchain ready."
@@ -115,7 +115,7 @@ jobs:
           set -ex
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            g++ make libatf-dev kyua
+            g++ make libatf-dev kyua libyaml-cpp-dev pkg-config
           g++ --version | head -1
 
       - name: Build unit tests with -fsanitize=address,undefined

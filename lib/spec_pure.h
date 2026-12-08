@@ -7,6 +7,7 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace SpecPure {
 
@@ -47,6 +48,14 @@ std::string validateGateway4(const std::string &v);
 // made the documented `securelevel: -1` / `enforce_statfs: -1`
 // unparseable).
 int parseIntInRange(const std::string &s, int lo, int hi, const char *what);
+
+// 1.1.118: options/gl — the GPU driver packages for the display
+// controllers (PCI class 0x03xxxx) that `pciconf -l` lists: NVIDIA
+// (vendor 0x10de) -> nvidia-driver, AMD/ATI (0x1002) and Intel (0x8086)
+// -> drm-kmod, each once, in that order. Other devices of those vendors
+// (an Intel NIC, an AMD chipset) do not count. Empty: no GPU it knows,
+// software rendering (mesa-dri) only.
+std::vector<std::string> gpuDriverPackages(const std::string &pciconfList);
 // 1..65535 port number, same error style.
 unsigned parsePort(const std::string &s, const char *what);
 

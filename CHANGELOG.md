@@ -6,6 +6,50 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.118] — 2026-12-08
+
+**The spec parser has unit tests of its own (TODO §13 MED), and they
+found that `options: gl` never detected a GPU. `spec_parse_test` links
+lib/spec.cpp with yaml-cpp — the other tests reach SpecPure only — and
+goes through `parseSpec()` as `crate create` does. The `gl` option ran
+`pciconf` without a path; execv(2) does not search PATH, so the call
+always failed and every `gl` image got its fallback, nvidia-driver,
+whatever the GPU. And the detection looked for a vendor anywhere in
+`pciconf -l`: an Intel network card counted as an Intel GPU.**
+
+#### Fixed
+
+- `options: gl` runs `/usr/sbin/pciconf` (`CRATE_PATH_PCICONF`) and
+  picks the driver packages from the display controllers only (PCI class
+  0x03): `SpecPure::gpuDriverPackages` — NVIDIA -> nvidia-driver, AMD and
+  Intel -> drm-kmod, both for a hybrid laptop. An Intel NIC next to a
+  server's BMC display no longer asks for drm-kmod; no known GPU leaves
+  mesa-dri (software rendering) alone. A failing pciconf keeps the old
+  default.
+- lib/spec.cpp: the `x11: true` branch that could not be reached since
+  1.1.46 (a scalar `x11:` is refused before it) is gone; `<rang.hpp>`,
+  which the file did not use, is no longer included.
+
+#### Added
+
+- `tests/unit/spec_parse_test` (10 cases): `security` (children_max,
+  cpuset), `limits` and `disk_quota`, `x11` (a map; a scalar is
+  refused), the map form of `options` (an unknown option is named),
+  `healthcheck` and `restart` (scalar and map forms, defaults, refusals),
+  an unknown top-level key, `mergeSpecs` (an overlay's set values win,
+  the base's stay, limits merge per key, lists append, the result is a
+  copy), `options: gl` with a stand-in pciconf, and
+  `SpecPure::gpuDriverPackages`.
+- `tests/unit/_test_exec_stub.cpp`: the stand-in for
+  `Util::execCommandGetOutput`, the one symbol lib/spec.cpp needs from
+  lib/util.cpp. The Makefile links lib/spec.cpp, the stub and
+  `pkg-config --libs yaml-cpp` into that test only.
+
+#### Changed
+
+- Linux CI installs libyaml-cpp-dev and pkg-config; CLAUDE.md's first
+  steps too.
+
 ## [1.1.117] — 2026-12-08
 
 **The FreeBSD port in `port/` builds (TODO §11 MED). It never could:

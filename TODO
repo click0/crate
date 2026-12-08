@@ -276,9 +276,11 @@ The bhyve/VM track is in TODO2.
 
 === 4. crate stack ===
 
-* (LOW) no unit test round-trips every Spec field through mergeSpecs:
-  lib/spec.cpp is not in TEST_LINK_SRCS (yaml-cpp), so the test needs
-  either a pure "field list" or a FreeBSD functional test.
+* (LOW) no unit test round-trips every Spec field through mergeSpecs.
+  Since 1.1.118 spec_parse_test links lib/spec.cpp and checks the merge
+  of security (children_max, cpuset), limits / disk_quota, healthcheck,
+  restart and a list (pkg/install); the rest of the fields still has
+  none — a case per section, or a pure field list the test walks.
 * (LOW) network_policy: a rule whose `proto` is omitted produces an
   ipfw syntax error at addRule (now cleaned up, but still fails the
   stack); validate rule.proto at parse.
@@ -740,14 +742,14 @@ The bhyve/VM track is in TODO2.
 
 === 13. Test gaps (unit, pure modules) ===
 
-* (MED) the tests link only the *_pure objects, so everything that
-  lives in lib/spec.cpp (yaml-cpp) is untested at the parser level:
-  children_max, cpuset, disk_quota, the `x11:` map vs scalar, the
-  extended-options unknown-key rejection, healthcheck/restart maps,
-  mergeSpecs round-trip of every field. Either link lib/spec.cpp +
-  yaml-cpp into a dedicated spec parser test binary (Linux CI would
-  need libyaml-cpp-dev) or move the key-level validation into
-  SpecPure functions that take already-extracted scalars.
+* (LOW, left open by 1.1.118) spec_parse_test covers security,
+  limits/disk_quota, x11, the options map, healthcheck, restart, the
+  unknown top-level key and options/gl; the other sections of
+  lib/spec.cpp (base, pkg, run, dirs/files, tmpfs, etc, network,
+  options/net in the map form, zfs, ipc, encrypted, dns_filter, cow,
+  privacy, clipboard, dbus, services, socket_proxy, firewall,
+  security_advanced, terminal, devices, gui, depends, base_container,
+  cron, scripts) still have no parser-level case.
 * (LOW) routes.cpp's "which endpoints need which role" table is
   inline in the handlers; lifting it into RoutesPure (method, path →
   min role) would make the viewer-token rule testable.

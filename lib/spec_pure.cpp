@@ -620,3 +620,37 @@ int SpecPure::parseIntInRange(const std::string &s, int lo, int hi, const char *
 unsigned SpecPure::parsePort(const std::string &s, const char *what) {
   return (unsigned)SpecPure::parseIntInRange(s, 1, 65535, what);
 }
+
+// 1.1.118: the vendor check used to look for "vendor=0x8086" anywhere in
+// `pciconf -l`, so an Intel NIC or chipset next to an ASPEED BMC display
+// asked for drm-kmod; only display controllers count now.
+std::vector<std::string> SpecPure::gpuDriverPackages(const std::string &pciconfList) {
+  bool nvidia = false, drm = false;
+  std::istringstream is(pciconfList);
+  std::string line;
+  while (std::getline(is, line)) {
+    auto field = [&line](const char *name) -> std::string {
+      // " name=value" or "\tname=value"
+      const std::string key = std::string(name) + "=";
+      for (size_t pos = line.find(key); pos != std::string::npos; pos = line.find(key, pos + 1))
+        if (pos == 0 || line[pos - 1] == ' ' || line[pos - 1] == '\t') {
+          auto end = line.find_first_of(" \t", pos);
+          return line.substr(pos + key.size(), end == std::string::npos ? std::string::npos : end - pos - key.size());
+        }
+      return "";
+    };
+    const auto cls = field("class"), vendor = field("vendor");
+    if (cls.compare(0, 4, "0x03") != 0 || cls.size() != 8)   // 0x03ssii: display controller
+      continue;
+    if (vendor == "0x10de")
+      nvidia = true;
+    else if (vendor == "0x1002" || vendor == "0x8086")
+      drm = true;
+  }
+  std::vector<std::string> pkgs;
+  if (nvidia)
+    pkgs.push_back("nvidia-driver");
+  if (drm)
+    pkgs.push_back("drm-kmod");
+  return pkgs;
+}
