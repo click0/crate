@@ -908,9 +908,18 @@ Top-level keys supported in `.crate` / `.yml` spec files:
 
 ### Via FreeBSD ports
 
+The port lives in `port/` of this repository. Put it in a ports tree as
+`sysutils/crate`, record the checksum of the release's distfile once, and
+build:
+
 ```sh
-cd /usr/ports/sysutils/crate && make install clean
+cp -R port/ /usr/ports/sysutils/crate/
+cd /usr/ports/sysutils/crate && make makesum && make install clean
 ```
+
+`make test` there runs the unit suite (it needs devel/atf; kyua is in the
+base system). Since 1.1.117 the port builds with GNU make, fetches the
+`vX.Y.Z` tag and passes `make stage check-plist stage-qa` on FreeBSD 14.5.
 
 The port supports build OPTIONS (enabled by default unless noted):
 
@@ -918,16 +927,21 @@ The port supports build OPTIONS (enabled by default unless noted):
 |---|---|
 | `DAEMON` | Container lifecycle daemon (crated) |
 | `SNMPD` | SNMP monitoring agent (crate-snmpd) |
+| `HUB` | Multi-node aggregator and web dashboard (crate-hub) (off by default) |
 | `EXAMPLES` | Example container specifications |
 | `COMPLETIONS` | Bash/ZSH shell completions (off by default) |
-| `ZFS` | Native ZFS API (libzfs) |
-| `IFCONFIG` | Native interface configuration (libifconfig) |
-| `PFCTL` | Native PF firewall control (libpfctl) |
 | `CAPSICUM` | Capsicum sandbox support (libcasper) |
-| `LIBVIRT` | Virtual machine support (bhyve via libvirt) |
+| `LIBVIRT` | Virtual machine support (bhyve via libvirt) (off by default since 1.1.117: nothing calls it yet) |
 | `X11` | X11 display forwarding |
 | `VNCSERVER` | Embedded VNC server (libvncserver) (off by default) |
 | `LIBSEAT` | DRM/GPU session management (libseat) |
+
+The port had `ZFS`, `IFCONFIG` and `PFCTL` options (on by default) until
+1.1.117. None of them could build against an installed system, so they
+are gone: libifconfig and libpfctl are internal libraries of the base
+system (no header or library installed), and `/usr/include/libzfs.h`
+includes `libshare.h`, which is not installed either. crate drives
+`zfs(8)`, `ifconfig(8)` and `pfctl(8)` instead.
 
 ```sh
 # Configure options interactively
@@ -946,12 +960,16 @@ cpp-httplib and sqlite3. The release number lives in the `VERSION` file:
 the build generates `lib/version.h` from it, and `make check-version`
 confirms `port/Makefile` and `CHANGELOG.md` agree with it.
 
-**Compile-time feature flags** (set `=0` to disable):
+**Compile-time feature flags** (on when set to anything but `0`; unset or
+`=0` is off — before 1.1.117 any value, `0` included, turned a flag on):
 
 ```sh
-make HAVE_LIBZFS=1 HAVE_LIBIFCONFIG=1 HAVE_LIBPFCTL=1 HAVE_CAPSICUM=1 \
-     WITH_LIBVIRT=1 WITH_X11=1 WITH_LIBSEAT=1 WITH_LIBVNCSERVER=0
+make HAVE_CAPSICUM=1 WITH_X11=1 WITH_LIBSEAT=1 WITH_LIBVNCSERVER=0
 ```
+
+`HAVE_LIBZFS`, `HAVE_LIBIFCONFIG` and `HAVE_LIBPFCTL` need the headers and
+libraries of a FreeBSD source tree (see above); `WITH_LIBVIRT` builds code
+nothing calls yet.
 
 All native API wrappers fall back to shell commands when compiled without the corresponding flag.
 

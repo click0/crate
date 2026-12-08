@@ -875,9 +875,18 @@ nmap, amass, wget, aria2, fetch, gzip, yt-dlp, xeyes
 
 ### Через порти FreeBSD
 
+Порт лежить у `port/` цього репозиторію. Покладіть його в дерево портів як
+`sysutils/crate`, один раз запишіть контрольну суму distfile релізу і
+збирайте:
+
 ```sh
-cd /usr/ports/sysutils/crate && make install clean
+cp -R port/ /usr/ports/sysutils/crate/
+cd /usr/ports/sysutils/crate && make makesum && make install clean
 ```
+
+`make test` там запускає юніт-тести (потрібен devel/atf; kyua є в базовій
+системі). З 1.1.117 порт збирається GNU make, бере тег `vX.Y.Z` і проходить
+`make stage check-plist stage-qa` на FreeBSD 14.5.
 
 Порт підтримує OPTIONS збірки (увімкнені за замовчуванням, якщо не зазначено інше):
 
@@ -885,16 +894,21 @@ cd /usr/ports/sysutils/crate && make install clean
 |---|---|
 | `DAEMON` | Демон керування контейнерами (crated) |
 | `SNMPD` | SNMP-агент моніторингу (crate-snmpd) |
+| `HUB` | Агрегатор вузлів і веб-дашборд (crate-hub) (вимкнено за замовчуванням) |
 | `EXAMPLES` | Приклади специфікацій контейнерів |
 | `COMPLETIONS` | Автодоповнення Bash/ZSH (вимкнено за замовчуванням) |
-| `ZFS` | Нативний ZFS API (libzfs) |
-| `IFCONFIG` | Нативне налаштування інтерфейсів (libifconfig) |
-| `PFCTL` | Нативне керування PF файрволом (libpfctl) |
 | `CAPSICUM` | Підтримка Capsicum sandbox (libcasper) |
-| `LIBVIRT` | Підтримка віртуальних машин (bhyve через libvirt) |
+| `LIBVIRT` | Підтримка віртуальних машин (bhyve через libvirt) (з 1.1.117 вимкнено за замовчуванням: поки ніщо її не викликає) |
 | `X11` | Проброс X11 дисплею |
 | `VNCSERVER` | Вбудований VNC-сервер (libvncserver) (вимкнено за замовчуванням) |
 | `LIBSEAT` | Керування DRM/GPU сесіями (libseat) |
+
+Опції `ZFS`, `IFCONFIG` і `PFCTL` (типово увімкнені) були в порту до
+1.1.117. Жодна з них не збиралася зі встановленою системою, тож їх
+прибрано: libifconfig і libpfctl — внутрішні бібліотеки базової системи
+(ні заголовок, ні бібліотека не встановлюються), а `/usr/include/libzfs.h`
+підключає `libshare.h`, якого теж нема. crate викликає `zfs(8)`,
+`ifconfig(8)` і `pfctl(8)`.
 
 ```sh
 # Інтерактивне налаштування опцій
@@ -907,14 +921,21 @@ cd /usr/ports/sysutils/crate && make config && make install clean
 make && sudo make install
 ```
 
-**Залежності:** yaml-cpp, libjail
+**Залежності:** yaml-cpp, rang (лише заголовки), libjail / libnv / libnetgraph
+(базова система). `crated` додатково потребує cpp-httplib (лише заголовки);
+`crate-hub` — cpp-httplib і sqlite3.
 
-**Прапорці збірки** (встановіть `=0` для вимкнення):
+**Прапорці збірки** (увімкнено, якщо задано будь-яке значення, крім `0`;
+не задано чи `=0` — вимкнено; до 1.1.117 будь-яке значення, навіть `0`,
+вмикало прапорець):
 
 ```sh
-make HAVE_LIBZFS=1 HAVE_LIBIFCONFIG=1 HAVE_LIBPFCTL=1 HAVE_CAPSICUM=1 \
-     WITH_LIBVIRT=1 WITH_X11=1 WITH_LIBSEAT=1 WITH_LIBVNCSERVER=0
+make HAVE_CAPSICUM=1 WITH_X11=1 WITH_LIBSEAT=1 WITH_LIBVNCSERVER=0
 ```
+
+`HAVE_LIBZFS`, `HAVE_LIBIFCONFIG` і `HAVE_LIBPFCTL` потребують заголовків і
+бібліотек дерева вихідних кодів FreeBSD (див. вище); `WITH_LIBVIRT` збирає
+код, який поки ніщо не викликає.
 
 Всі нативні API-обгортки мають fallback на shell-команди при збірці без відповідного прапорця.
 

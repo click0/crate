@@ -1,18 +1,18 @@
 bin/crate
-man/man5/crate.5.gz
+share/man/man5/crate.5.gz
 @sample etc/newsyslog.conf.d/crate.conf.sample
 share/crate/logrotate.crate
 %%DAEMON%%sbin/crated
-%%DAEMON%%man/man8/crated.8.gz
+%%DAEMON%%share/man/man8/crated.8.gz
 %%DAEMON%%@mode 0555
 %%DAEMON%%etc/rc.d/crated
 %%DAEMON%%@mode
 %%DAEMON%%@sample etc/crated.conf.sample
 %%SNMPD%%sbin/crate-snmpd
 %%SNMPD%%share/snmp/mibs/CRATE-MIB.txt
-%%SNMPD%%man/man8/crate-snmpd.8.gz
+%%SNMPD%%share/man/man8/crate-snmpd.8.gz
 %%HUB%%sbin/crate-hub
-%%HUB%%man/man8/crate-hub.8.gz
+%%HUB%%share/man/man8/crate-hub.8.gz
 %%HUB%%share/crate-hub/web/app.js
 %%HUB%%share/crate-hub/web/index.html
 %%HUB%%share/crate-hub/web/style.css
