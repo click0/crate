@@ -51,10 +51,21 @@ std::vector<NodeConfig> loadNodes(const std::string &configPath,
 std::vector<HaPure::HaSpec> loadHaSpecs(const std::string &configPath,
                                         long *outThresholdSeconds = nullptr);
 
+// 1.1.114: the limits of one request to a node — connect, each read,
+// the whole request (cpp-httplib's max timeout) and the body. A node that
+// dribbled a byte every few seconds held the single poller thread
+// forever, each read within its timeout; the nodes are polled in
+// parallel now, each request bounded.
+constexpr time_t kConnectTimeoutSec = 5;
+constexpr time_t kReadTimeoutSec = 10;
+constexpr time_t kRequestDeadlineSec = 20;
+constexpr size_t kMaxBodyBytes = 8u << 20;
+
 class Poller {
 public:
   Poller(const std::vector<NodeConfig> &nodes, Store &store,
-         unsigned pollIntervalSec = 15);
+         unsigned pollIntervalSec = 15,
+         long retentionHours = HistoryPure::kDefaultRetentionHours);
 
   void run();   // blocking: poll loop
   void stop();
@@ -84,6 +95,7 @@ private:
   Store &store_;
   std::atomic<bool> running_{true};
   unsigned pollIntervalSec_ = 15;
+  long retentionHours_ = HistoryPure::kDefaultRetentionHours;   // 1.1.114
 
   std::vector<NodeStatus> statuses_;
   mutable std::mutex statusMutex_;

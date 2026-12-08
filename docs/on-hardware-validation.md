@@ -1256,6 +1256,19 @@ snmptable -v2c -c public -m +CRATE-MIB localhost CRATE-MIB::crateContainerTable
 crate run -f echo.crate & …; crate stop <jid>         # snmptrapd: .59999.3.0.1 / .3.0.2 with name and jid
 # a NAT jail: columns 7/8 non-zero; stopped with TIME_WAIT: count N+1, running N, state 3, a stopped trap
 # a `jail -c name=foreign path=/ persist`: counted neither by crate-snmpd nor by crated's /metrics
+
+# 1.1.114: crate-hub and crated's container list
+# crated with tcp_port: 9800, a viewer token and one with pools: ["dev"]
+curl -H 'Authorization: Bearer <viewer>' http://127.0.0.1:9800/api/v1/containers
+#   each crate jail: "name" (kernel), "container", "ipv4" — a NAT jail's 10.0.0.x (1.1.113: no name, "ipv4":"")
+curl -H 'Authorization: Bearer <dev pool>' …        # dev-web only (1.1.113: an empty list)
+# a "slow" node first in crate-hub.conf (nc answering a byte every 3 s), poll_interval: 2:
+#   the other node is polled every ~2 s (1.1.113: never), the hub stops at once (1.1.113: hung)
+sqlite3 metrics.db 'select node_name, count(*), sum(length(containers)) from polls group by 1'
+#   one container JSON per change, not per poll; rows past retention_hours gone at start ("pruned")
+curl 'http://127.0.0.1:9810/api/v1/history?node=local&hours=1'
+# a node streaming a 20 MB body: "error":"/api/v1/host: body over 8 MiB"
+# the dashboard: names and IPs in Containers, the count in Nodes
 ```
 
 Pass criteria: root runs work next to the privops socket; crated

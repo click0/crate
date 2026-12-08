@@ -66,6 +66,7 @@ tests/unit/run_dataset_pure_test
 tests/unit/cow_pure_test
 tests/unit/console_log_pure_test
 tests/unit/snmpd_mib_view_test
+tests/unit/hub_history_pure_test
 tests/unit/privops_pure_test
 tests/unit/privops_wire_pure_test
 tests/unit/privops_nv_pure_test

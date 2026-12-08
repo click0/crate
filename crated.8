@@ -125,9 +125,28 @@ started a second daemon.
 .It GET Pa /healthz
 Liveness check. No auth.
 .It GET Pa /api/v1/containers
-List running jails (delegates to
+List the running crate jails, in the
 .Xr jls 8
-.Fl Fl libxo Ar json ) .
+.Fl Fl libxo Ar json
+shape
+.Pq Li jail-information.jail[] ,
+each with
+.Va jid ,
+.Va name
+.Pq the kernel's jail name, what the other routes take ,
+.Va container
+.Pq the container name ,
+.Va hostname ,
+.Va path ,
+.Va ipv4 , ipv6
+.Pq the first address; a vnet jail's are read inside its network stack
+and
+.Va ipv4_addrs , ipv6_addrs .
+Since 1.1.114; it passed
+.Ql jls --libxo json
+on \(em no name, no address of a vnet jail, every jail of the host \(em
+and a pool-scoped token, filtered by a name that was not there, saw
+nothing.
 Viewer token (1.1.36; was open on the TCP listener).
 .It GET Pa /api/v1/host
 Host-level info: kernel release, hostname, ncpu, physmem.

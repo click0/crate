@@ -6,6 +6,51 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.114] — 2026-12-08
+
+**crate-hub: one slow node no longer freezes the others, its store
+stays bounded and is read, and its dashboard shows the containers'
+names and addresses (TODO §8). A node that sent a byte every few
+seconds held the single poller thread forever — the other nodes were
+never polled again, a dead primary stayed "reachable" for the HA
+orders, and the hub could not be stopped. Every poll stored the node's
+full container JSON and nothing pruned it. And crated's GET
+/api/v1/containers passed `jls --libxo json` on: no name (the dashboard
+showed the host's hostname as every container's name), no address of a
+vnet jail — and a pool-scoped token, filtered by that missing name, saw
+no container at all.**
+
+#### Fixed
+
+- The hub polls each node in its own loop on its own schedule; every
+  request has a 5 s connect and 10 s read timeout, a 20 s deadline for
+  the whole request (cpp-httplib's max timeout) and an 8 MB body cap.
+  A node whose /api/v1/host fails is not asked for its containers in
+  that round (a second timeout for nothing).
+- The store: a row per poll with reachable and the container count, the
+  container JSON only when it changed (`HistoryPure::storeContainers`);
+  pruned past `retention_hours` (new, default 48) at start and every
+  hour; every sqlite3_step checked and reported; one mutex and a busy
+  timeout around the connection the poller and HTTP threads share; a
+  store of an earlier release gains the two columns.
+- crated's GET /api/v1/containers lists the crate jails itself, in the
+  same libxo shape, with `name` (the kernel's jail name), `container`
+  (the container name), `hostname`, `path`, `ipv4` / `ipv6` and
+  `ipv4_addrs` / `ipv6_addrs` — a vnet jail's read inside its network
+  stack (`JailQuery::jailAddresses`: a child attached to the jail runs
+  getifaddrs(3)). A pool-scoped token is filtered by the container name
+  (`RoutesPure::filterRowsByPool`); it saw nothing. Dying and foreign
+  jails are not listed.
+- The dashboard shows the container name and `ipv4`, acts on the
+  kernel name (unique), and its Nodes table shows each node's container
+  count (it showed "—"; /api/v1/nodes carries `containers`).
+
+#### Added
+
+- GET /api/v1/history[?node=][&hours=] — the store's samples, oldest
+  first, at most 10000; POST /api/v1/admin/prune keeps
+  `retention_hours` (it was a fixed 48 h) and says how many rows went.
+
 ## [1.1.113] — 2026-12-07
 
 **crate-snmpd serves what CRATE-MIB.txt describes — the scalars, a row

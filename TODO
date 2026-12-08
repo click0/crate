@@ -620,12 +620,6 @@ The bhyve/VM track is in TODO2.
 
 === 8. crate-hub ===
 
-* (LOW) hub/store.cpp shares one sqlite3 handle between the poller
-  thread and the HTTP threads with no mutex and no busy_timeout; it
-  works because sqlite's default serialized threading mode locks per
-  call. Add a Store mutex (or one connection per thread) before any
-  multi-statement operation is added.
-
 * (MED) Dashboard actions still go browser → crated directly with
   https:// hard-coded, and crated emits no CORS headers, so the
   cross-origin fetch is blocked. Route start/stop/restart/destroy
@@ -633,31 +627,10 @@ The bhyve/VM track is in TODO2.
   with the hub holding per-node admin tokens — a trust-model change)
   or document the dashboard as read-only.
 
-* (LOW) store.cpp: one sqlite3* shared by poller and HTTP threads
-  with no mutex (safe only with SQLITE_THREADSAFE=1 — plausible).
-  poller.cpp: a down node costs two 5 s timeouts so N down nodes can
-  exceed poll_interval. api.cpp /api/v1/ha/orders emits failover
+* (LOW) api.cpp /api/v1/ha/orders emits failover
   orders from the hub's own view only (hub-side partition → orders
   while the primary is healthy; mitigated because `crate migrate`
   needs the source).
-* (MED, bug hunt 1.1.71) the hub's sqlite store is write-only and grows
-  without bound: recordPoll on every poll (poller.cpp:198), no SELECT
-  anywhere, prune only through the POST endpoint (api.cpp:230-239; the
-  comment at :227 says "called by main loop") — 5760 rows per node per
-  day with full jls JSON; sqlite3_step results are unchecked
-  (store.cpp:50,60).
-* (MED, bug hunt 1.1.71, plausible) one slow node stalls the whole
-  poller and can exhaust memory: the read timeout is per recv, there is
-  no overall deadline, and the body is unbounded (poller.cpp:151-173). A
-  node, or a MITM on a plain node, that dribbles a byte every <10 s
-  holds the single poller thread: the other nodes' state freezes, a
-  primary that dies meanwhile stays "reachable", pollerThread.join hangs
-  (main.cpp:308). Variant of the 2x5 s item above.
-* (MED, bug hunt 1.1.71, plausible) the dashboard shows the wrong names
-  and no IPs: crated serves `jls --libxo json` without parameters
-  (routes.cpp:180-182), whose default fields are jid, ipv4, hostname and
-  path — no name; app.js:134-137 shows the hostname as Name (the host's
-  own under privacy/hostname: host) and reads ip4/ip/IP, not ipv4.
 * (LOW, bug hunt 1.1.71) the datacenter name is not JSON-escaped
   (datacenter_pure.cpp:59; validateName at :11 is never called;
   poller.cpp:71): a quote breaks the document, Promise.all (app.js:196)

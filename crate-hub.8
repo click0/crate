@@ -81,8 +81,8 @@ runs the placement recommendation once and prints it
 .It GET Pa /healthz
 Liveness check.
 .It GET Pa /api/v1/nodes
-List configured nodes with their last-poll reachability and
-last-error string.
+List configured nodes with their last-poll reachability,
+last-error string and container count.
 .It GET Pa /api/v1/nodes/:host/containers
 Container list reported by a specific node.
 .It GET Pa /api/v1/containers
@@ -101,8 +101,20 @@ section; the hub never executes them itself.
 Placement recommendation for the next container.
 .It GET Pa /metrics
 Prometheus exposition aggregating all nodes.
+.It GET Pa /api/v1/history Op ?node=name Op &hours=n
+The store's samples, oldest first: a node's
+.Pq or every node's
+reachability and container count at each poll of the last
+.Ar n
+hours
+.Pq default 24, at most Va retention_hours ;
+at most 10000.
+Since 1.1.114; the store was written and never read.
 .It POST Pa /api/v1/admin/prune
-Drop store entries older than 48 hours.
+Drop store entries older than
+.Va retention_hours
+.Pq 48 before 1.1.114 ;
+the poller does it every hour by itself.
 Accepted from loopback only.
 .El
 .Pp
@@ -114,6 +126,29 @@ carry
 .Va stale: true
 when the last poll failed and the container list shown is the previous
 good snapshot.
+.Ss Polling and the store
+Each node is polled on its own schedule, by its own thread: every
+request has a 5 s connection timeout, a 10 s read timeout, a 20 s
+deadline for the whole request and an 8 MB cap on the body
+.Pq since 1.1.114 .
+Before, one thread polled the nodes in turn with a per-read timeout
+only: a node that sent a byte every few seconds held every other node
+forever
+.Pq their state frozen, a dead primary still Dq reachable
+and the hub could not be stopped.
+A node whose
+.Pa /api/v1/host
+fails is not asked for its containers in that round.
+.Pp
+The store
+.Pq Va db_path
+holds a row per poll \(em reachable, the container count \(em and the
+container list only when it changed; it is pruned past
+.Va retention_hours
+every hour.
+Before 1.1.114 every poll stored the full list, and nothing pruned it
+but a POST to
+.Pa /api/v1/admin/prune .
 .Sh CONFIGURATION
 .Bd -literal -offset indent
 listen_host: 127.0.0.1     # -b / --bind overrides
@@ -122,6 +157,9 @@ db_path: /var/db/crate-hub/metrics.db   # SQLite store; directory created if mis
 
 # Polling interval for each node, seconds.
 poll_interval: 15
+
+# 1.1.114: how long the store keeps its samples, hours (1..8784).
+retention_hours: 48
 
 nodes:
   - name:  alpha

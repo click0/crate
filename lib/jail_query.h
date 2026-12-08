@@ -52,6 +52,13 @@ std::optional<JailInfo> findContainer(const std::string &target, unsigned *match
 // Returns empty string on failure.
 std::string getJailParam(int jid, const std::string &paramName);
 
+// 1.1.114: the addresses of a jail's own interfaces — for a vnet jail they
+// live in its network stack, where jls' ip4.addr never sees them: read by
+// a child attached to the jail (getifaddrs(3); no program in the jail is
+// needed). Loopback and IPv6 link-local addresses are left out. False
+// when the jail could not be attached to.
+bool jailAddresses(int jid, std::vector<std::string> &ipv4, std::vector<std::string> &ipv6);
+
 // 0.8.32: getJidByName(name) deleted — was declared and defined
 // since 0.2.5 but had zero callers (production paths use
 // getJailByName(name)->jid instead, which gives the operator

@@ -11,6 +11,7 @@
 // operators don't need a separate package.
 
 #include "poller.h"
+#include "history_pure.h"   // 1.1.114: retention_hours
 
 #include <yaml-cpp/yaml.h>   // 1.1.49: listen_port / listen_host
 #include <sys/stat.h>        // mkdir
@@ -258,9 +259,12 @@ int main(int argc, char **argv) {
   // path) in a detached child. `db_path:` in the config overrides the
   // default; the parent directory is created when missing.
   std::string dbPath = "/var/db/crate-hub/metrics.db";
+  long retentionHours = HistoryPure::kDefaultRetentionHours;   // 1.1.114
   try {
     YAML::Node root = YAML::LoadFile(configPath);
     if (root["db_path"]) dbPath = root["db_path"].as<std::string>();
+    if (root["retention_hours"])
+      retentionHours = HistoryPure::clampRetentionHours(root["retention_hours"].as<long>());
   } catch (...) {}
   std::unique_ptr<CrateHub::Store> storePtr;
   try {
@@ -282,12 +286,12 @@ int main(int argc, char **argv) {
   }
 
   // Start poller thread
-  CrateHub::Poller poller(nodes, store, pollIntervalSec);
+  CrateHub::Poller poller(nodes, store, pollIntervalSec, retentionHours);
   std::thread pollerThread([&poller]() { poller.run(); });
 
   // Start HTTP server
   httplib::Server srv;
-  CrateHub::registerApiRoutes(srv, store, poller, haSpecs, haThresholdSeconds);
+  CrateHub::registerApiRoutes(srv, store, poller, haSpecs, haThresholdSeconds, retentionHours);
 
   // Serve static web dashboard
   srv.set_mount_point("/", webDir);

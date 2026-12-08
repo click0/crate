@@ -77,6 +77,30 @@ std::string filterContainersByPool(const std::string &jlsJson,
                                    const std::vector<std::string> &allowedPools,
                                    char poolSeparator);
 
+// 1.1.114: GET /api/v1/containers is built by crated, not taken from
+// `jls --libxo json`, whose default fields are jid, ipv4, hostname and
+// path: no name — the hub's dashboard showed the host's hostname as the
+// name of every container, and filterContainersByPool, which reads
+// "name", let a pool-scoped token see nothing — and an empty ipv4 for a
+// vnet jail, whose addresses live in its own network stack. The libxo
+// shape is kept ({"__version":"2","jail-information":{"jail":[...]}}).
+struct ContainerRow {
+  int jid = 0;
+  std::string name;        // the kernel's ("web_pid4242", or the jid): what the routes take
+  std::string container;   // the container name ("web")
+  std::string hostname;
+  std::string path;
+  std::string ipv4;        // the first address, "" when none
+  std::string ipv6;        // the first global address, "" when none
+  std::vector<std::string> ipv4All, ipv6All;
+};
+std::string renderContainersJson(const std::vector<ContainerRow> &rows);
+// The rows a token with `allowedPools` may see — by the container name,
+// as every other pool check (empty `allowedPools`: all of them).
+std::vector<ContainerRow> filterRowsByPool(const std::vector<ContainerRow> &rows,
+                                           const std::vector<std::string> &allowedPools,
+                                           char poolSeparator);
+
 // 1.1.97: the streaming routes (log follow, stats SSE) share one cap of
 // kMaxStreamingClients for the daemon. Before, any one client could hold
 // all of it — one viewer token, 8 follows, and every other viewer got 503

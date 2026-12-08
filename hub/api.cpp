@@ -4,6 +4,7 @@
 #include "aggregator_pure.h"
 #include "datacenter_pure.h"
 #include "ha_pure.h"
+#include "history_pure.h"   // 1.1.114
 #include "poller.h"
 #include "scheduling_pure.h"
 #include "store.h"
@@ -27,7 +28,7 @@ namespace CrateHub {
 
 void registerApiRoutes(httplib::Server &srv, Store &store, Poller &poller,
                        const std::vector<HaPure::HaSpec> &haSpecs,
-                       long haThresholdSeconds) {
+                       long haThresholdSeconds, long retentionHours) {
   // Health check
   srv.Get("/healthz", [](const httplib::Request &, httplib::Response &res) {
     res.set_content("{\"status\":\"ok\"}", "application/json");
@@ -46,7 +47,9 @@ void registerApiRoutes(httplib::Server &srv, Store &store, Poller &poller,
          << ",\"host\":" << JsonPure::quote(s.host)
          << ",\"datacenter\":" << JsonPure::quote(s.datacenter.empty() ? "default" : s.datacenter)
          << ",\"reachable\":" << (s.reachable ? "true" : "false")
-         << ",\"stale\":" << (s.containersStale ? "true" : "false");
+         << ",\"stale\":" << (s.containersStale ? "true" : "false")
+         // 1.1.114: the dashboard's Nodes table had "—" in its column
+         << ",\"containers\":" << AggregatorPure::countTopLevelObjects(s.containers);
       if (!s.lastError.empty())
         ss << ",\"error\":" << JsonPure::quote(s.lastError);
       ss << "}";
@@ -232,18 +235,40 @@ void registerApiRoutes(httplib::Server &srv, Store &store, Poller &poller,
                     "application/json");
   });
 
+  // GET /api/v1/history[?node=<name>][&hours=<n>] — 1.1.114: the
+  // store's samples (reachable, container count) of the last `hours`
+  // (default 24, at most retention_hours), oldest first, at most
+  // HistoryPure::kMaxHistoryRows. The store was written and never read.
+  srv.Get("/api/v1/history", [&store, retentionHours](const httplib::Request &req, httplib::Response &res) {
+    long hours = 0;
+    if (req.has_param("hours")) {
+      try { hours = std::stol(req.get_param_value("hours")); }
+      catch (...) {
+        res.status = 400;
+        res.set_content("{\"status\":\"error\",\"error\":\"hours: not a number\"}", "application/json");
+        return;
+      }
+    }
+    auto node = req.has_param("node") ? req.get_param_value("node") : std::string();
+    auto samples = store.history(node, HistoryPure::historyHours(hours, retentionHours));
+    res.set_content("{\"status\":\"ok\",\"data\":" + HistoryPure::renderJson(samples) + "}",
+                    "application/json");
+  });
+
   // Prune old data periodically (called by main loop or as endpoint).
+  // 1.1.114: the poller prunes every hour by itself now.
   // 1.1.49: destructive and CSRF-able from any web page when the hub is
   // reachable — accept it only from loopback.
-  srv.Post("/api/v1/admin/prune", [&store](const httplib::Request &req, httplib::Response &res) {
+  srv.Post("/api/v1/admin/prune", [&store, retentionHours](const httplib::Request &req, httplib::Response &res) {
     if (req.remote_addr != "127.0.0.1" && req.remote_addr != "::1") {
       res.status = 403;
       res.set_content("{\"status\":\"error\",\"error\":\"admin endpoints are loopback-only\"}",
                       "application/json");
       return;
     }
-    store.prune(48);
-    res.set_content("{\"status\":\"ok\"}", "application/json");
+    long gone = store.prune(retentionHours);   // 1.1.114: was a fixed 48 h
+    res.set_content("{\"status\":\"ok\",\"data\":{\"pruned\":" + std::to_string(gone) + "}}",
+                    "application/json");
   });
 }
 
