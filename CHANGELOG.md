@@ -6,6 +6,58 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.122] — 2026-12-08
+
+**A tenant in the privops group can no longer write the host's pf
+ruleset (TODO §1 HIGH, the pf part). `add_pf_rule` took free-form text
+for the tenant's own anchor `crate/<jail>`, and pf runs that anchor for
+the whole host: on 1.1.121 a per-user caller loaded `rdr pass on vtnet0
+... port 9999 -> <host> port 22` and the host's sshd answered on 9999
+from outside, and `block drop quick on vtnet0 ...` filtered the host's
+own traffic. Now crated composes a jail's anchor itself from values,
+keeps it with the jail's firewall lease and flushes it with the lease;
+a per-user caller gets 403 for `add_pf_rule` / `remove_pf_rule`.**
+
+- **`set_jail_pf` (new privops verb).** The request carries values
+  only: the bridge jail's pool address (SNAT), the NAT-mode epair with
+  the NAT66 flag and the IPv6 forwards, and the `firewall:` policy (the
+  jail's host-side epair halves, block-ip addresses, allowed ports,
+  `default`, DHCP). crated adds the rest: the anchor is
+  `crate/<kernel name of the jid>`, the external interface comes from
+  its own `crate.yml` or the default route, the jail's IPv6 is its
+  epair peer's ULA, the host's IPv6 address is its own look at the host.
+  - The text is `AutoFwPure::composeJailAnchor` — the same formatters
+    `crate run` used through 1.1.121, in the same order (translation,
+    then the policy); root's socket-less `crate run` still loads them
+    itself.
+  - Gate: the jail must be the caller's (strictly) and so must every
+    epair half named; a pool address must lie in `network_pool` (and in
+    the caller's block of it with `network_pool_user_bits`); block-ip
+    entries are addresses or CIDRs, never hostnames, so nothing makes
+    pfctl resolve a name while it holds the pf lock.
+- **The anchor belongs to the lease.** `release_fw_lease`,
+  `destroy_jail` and the reconcile of a dead jail flush it; until now a
+  jail killed without a teardown left its anchor (SNAT, rdr6, policy)
+  loaded until `crate clean`. The lease file records it (`pf` lines; a
+  crated older than 1.1.122 cannot read such a file).
+- **IPv6 forwards.** An rdr6 host port goes through
+  `rootless.inbound_ports` like an ipfw forward, and is refused (409)
+  when another jail forwards it already.
+- **Free-form pf verbs closed.** `add_pf_rule` and `remove_pf_rule` are
+  refused to a per-user caller (`DenyHostFirewall`); `flush_pf_anchor`
+  of the caller's own anchor stays. Root keeps all three.
+- **crate(1).** Asks `set_jail_pf` whenever crated runs, with the
+  values of every piece loaded so far (a load replaces the anchor);
+  a crated without the verb gets the text through `add_pf_rule` as
+  before. A crate(1) older than 1.1.122 under `rootless.per_user` gets
+  403 for its pf rules: upgrade both together.
+- **Docs.** trust-model.md (and `.uk.md`): Plane 1's item 3 keeps the
+  interface verbs only; crated.8 CAVEATS; crate.5 (the firewall policy,
+  `inbound-tcp`).
+- **TODO.** §1 keeps bridges, quotas and data-plane isolation. New
+  (LOW): a policy's allowed ports pass `quick` past the host's later pf
+  rules; `set_jail_pf` needs a lease.
+
 ## [1.1.121] — 2026-12-08
 
 **A tenant in the privops group can no longer write the host's ipfw

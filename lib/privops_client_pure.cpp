@@ -416,6 +416,25 @@ PrivOpsNvPure::FieldMap buildSetJailFw(const PrivOpsPure::SetJailFwReq &r) {
   return m;
 }
 
+// 1.1.122
+PrivOpsNvPure::FieldMap buildSetJailPf(const PrivOpsPure::SetJailPfReq &r) {
+  PrivOpsNvPure::FieldMap m = {
+    {"verb", "set_jail_pf"},
+    {"jid", toString(r.jid)},
+  };
+  if (!r.snatIp.empty()) m["snat_ip"] = r.snatIp;
+  if (!r.nat66Epair.empty()) m["nat66_epair"] = r.nat66Epair;
+  if (r.nat66Out) m["nat66_out"] = "true";
+  if (!r.rdr6.empty()) m["rdr6"] = r.rdr6;
+  if (!r.ifaces.empty()) m["ifaces"] = r.ifaces;
+  if (!r.blockIp.empty()) m["block_ip"] = r.blockIp;
+  if (!r.allowTcp.empty()) m["allow_tcp"] = r.allowTcp;
+  if (!r.allowUdp.empty()) m["allow_udp"] = r.allowUdp;
+  if (!r.policyDefault.empty()) m["default"] = r.policyDefault;
+  if (r.dhcp) m["dhcp"] = "true";
+  return m;
+}
+
 PrivOpsNvPure::FieldMap buildConfigureIpfwNat(unsigned number,
                                                const std::string &config) {
   return {

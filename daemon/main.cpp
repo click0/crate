@@ -16,6 +16,7 @@
 #include "../lib/fw_lease_registry.h"     // 1.1.57
 #include "../lib/jail_query.h"
 #include "../lib/pathnames.h"        // 1.1.121: CRATE_PATH_IPFW
+#include "../lib/pfctl_ops.h"        // 1.1.122: the lease's pf anchor
 
 #include "err.h"
 #include "version.h"   // 1.1.80: generated from VERSION by the Makefile
@@ -309,6 +310,23 @@ int main(int argc, char **argv) {
         argv.insert(argv.end(), args.begin(), args.end());
         try {
           Util::execCommand(argv, "ipfw");
+        } catch (const std::exception &e) {
+          return e.what();
+        }
+        return "";
+      };
+      // 1.1.122: the lease's pf anchor (set_jail_pf), the same way
+      fwIo.pfLoad = [](const std::string &anchor, const std::string &text) -> std::string {
+        try {
+          PfctlOps::addRules(anchor, text);
+        } catch (const std::exception &e) {
+          return e.what();
+        }
+        return "";
+      };
+      fwIo.pfFlush = [](const std::string &anchor) -> std::string {
+        try {
+          PfctlOps::flushRules(anchor);
         } catch (const std::exception &e) {
           return e.what();
         }

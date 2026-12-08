@@ -518,4 +518,46 @@ std::vector<unsigned> pickOrphanIpfwNatIds(
   return orphans;
 }
 
+// --- 1.1.122: a jail's anchor from values ---
+
+std::string composeJailAnchor(const JailAnchor &a, std::string &err) {
+  err.clear();
+  std::string text;
+  if (!a.snatIp.empty()) {
+    if (auto e = validateExternalIface(a.extIface); !e.empty()) { err = "external interface: " + e; return ""; }
+    if (!NetAddrPure::isV4(a.snatIp)) { err = "SNAT address '" + a.snatIp + "' is not IPv4"; return ""; }
+    text += formatSnatAnchorLine(a.extIface, a.snatIp);
+  }
+  if (!a.jail6.empty()) {
+    if (a.out6) {
+      auto line = formatSnat6AnchorLine(a.ext6, a.jail6, a.host6);
+      if (line.empty()) {
+        err = "NAT66: bad interface '" + a.ext6 + "' or address ('" + a.jail6 + "', '" + a.host6 + "')";
+        return "";
+      }
+      text += line;
+    }
+    for (const auto &m : a.rdr6) {
+      auto line = formatRdr6AnchorLine(m.proto, a.host6, m.hostLo, m.hostHi, a.jail6, m.jailLo, m.jailHi);
+      if (line.empty()) {
+        err = "rdr6: bad " + m.proto + " forward " + std::to_string(m.hostLo) + " or address ('"
+            + a.jail6 + "', '" + a.host6 + "')";
+        return "";
+      }
+      text += line;
+    }
+  } else if (a.out6 || !a.rdr6.empty()) {
+    err = "NAT66 lines without the jail's IPv6 address";
+    return "";
+  }
+  if (a.policy) {
+    auto rules = composeFirewallPolicyRules(a.blockIp, a.allowTcp, a.allowUdp, a.policyDefault,
+                                            a.ifaces, a.dhcp, err);
+    if (!err.empty()) return "";
+    text += rules;
+  }
+  if (text.empty()) err = "nothing to load into the anchor";
+  return text;
+}
+
 } // namespace AutoFwPure

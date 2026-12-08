@@ -49,7 +49,8 @@ The bhyve/VM track is in TODO2.
       clear 400 under rootless — needs create + `name` rename in the
       daemon if that is wanted.
 * (HIGH, bug hunt 1.1.71; the filesystem/jail/devfs routes closed in
-  1.1.86, ipfw in 1.1.121, the rest of the network ones still open)
+  1.1.86, ipfw in 1.1.121, pf in 1.1.122, the bridge / quota / data-
+  plane ones still open)
   privops is not yet a full boundary towards the host (trust-model.md
   Plane 1, CLAUDE.md). 1.1.86,
   for a per-user split, closed: the mount_nullfs source (now the
@@ -60,18 +61,6 @@ The bhyve/VM track is in TODO2.
   prefix, and the unknown-jid/name/iface bootstrap concession that let a
   tenant touch root/host jails. What a hostile tenant can STILL do, and
   the next step:
-    - add_pf_rule text is free-form (1.1.121 closed the ipfw side:
-      crated composes a jail's ipfw rules itself, set_jail_fw): `block
-      drop quick all` in the tenant's own anchor cuts the host off, `pass
-      quick` bypasses its filter, `rdr` can forward a host port (22) to
-      the tenant, `dup-to`/`route-to` copy or redirect host traffic. The
-      anchor's content is SNAT (bridge/auto), NAT66 + rdr6 (NAT mode
-      with ipv6) and the `firewall:` policy. Fix: the same shape as
-      set_jail_fw — crated composes the anchor (AutoFwPure) from a
-      structured request, on the caller's own epair halves, with its own
-      external interface and addresses; rdr6 host ports through
-      rootless.inbound_ports; no hostnames (a tarpit-DNS name also holds
-      the pf lock for everyone — pfctl_ops.cpp, no timeout).
     - bridge_add_member names any host bridge (the LAN, a VM bridge,
       another tenant's) — L2 presence there. Fix: a bridge allow-list in
       crated.conf and `private` members.
@@ -97,6 +86,20 @@ The bhyve/VM track is in TODO2.
   another tenant's jail draws that jail's replies. Fix: a daemon-
   authored `deny ip from not <ip> to any in recv <epair>a` per slot
   (with the data-plane isolation item above).
+* (LOW, left open by 1.1.122) the `firewall:` policy that set_jail_pf
+  composes passes a jail's allow-tcp / allow-udp ports with `pass in
+  quick on epair<N>a` under `default: block`: that traffic of the
+  tenant's own jail skips the host's own pf rules that come after
+  `anchor "crate/*"` (non-quick ones, and the last-match default).
+  Rules ahead of the anchor line still apply. A policy that only
+  narrows would need `match ... tag` + `block ... ! tagged` (pf
+  `match` is FreeBSD 14+; crate supports 13).
+* (LOW, left open by 1.1.122) set_jail_pf keeps the anchor with the
+  jail's fw lease, so a jail without a lease gets 409; under rootless
+  every jail with something in its anchor has one (NAT mode, a pool
+  bridge jail, a bridge with a policy). A crate(1) older than 1.1.122
+  under per_user loses its pf rules outright (add_pf_rule is 403) —
+  upgrade crate and crated together.
 * (LOW, left open by 1.1.121) set_jail_fw composes from crated's view
   of the host at the time of the call (default route, its address,
   LAN, resolver). A host whose address changes (DHCP) keeps the old

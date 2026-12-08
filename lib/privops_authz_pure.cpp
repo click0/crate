@@ -236,8 +236,8 @@ Decision authorize(PrivOpsPure::Verb v,
     // flush or inject into another tenant's anchor. Anything that is
     // not a per-jail crate anchor (the root "crate", nested or foreign
     // anchors) is host state a tenant has no business touching.
-    case V::AddPfRule:
-    case V::RemovePfRule:
+    // 1.1.122: add_pf_rule / remove_pf_rule left the arm (DenyHostFirewall
+    // below): the anchor was the tenant's, its text was not checked.
     case V::FlushPfAnchor: {
       const std::string jail = anchorJailName(req.anchor);
       if (jail.empty()) return Decision::DenyForeignAnchor;
@@ -309,10 +309,29 @@ Decision authorize(PrivOpsPure::Verb v,
       return checkOwnedIface(req.ifname, env, lookup);
     }
 
+    // 1.1.122: the jail's pf anchor, composed by crated. The anchor is
+    // the jid's (crated names it), so the jid is gated strictly; every
+    // interface the rules are written for must be the caller's epair half.
+    case V::SetJailPf: {
+      Decision d = checkOwnedJidStrict(req.jid, env, lookup);
+      for (const auto &ifn : req.ifnames) {
+        if (d != Decision::Allow) break;
+        d = checkOwnedIface(ifn, env, lookup);
+      }
+      return d;
+    }
+
     // 1.1.121: the free-form ipfw verbs reach the host's whole ruleset —
     // `ipfw add 1 deny ip from any to any` cuts the host off, a
     // redirect_port can take its port 22, any rule number can be deleted.
     // crate(1) sends set_jail_fw instead; these stay root's.
+    // 1.1.122: so does pf's free-form text — `block drop quick all` in
+    // the tenant's anchor cuts the host off, `pass quick` skips its filter,
+    // an rdr takes a host port, route-to / dup-to redirect or copy host
+    // traffic, and a hostname holds the pf lock while it resolves.
+    // crate(1) sends set_jail_pf instead.
+    case V::AddPfRule:
+    case V::RemovePfRule:
     case V::AddIpfwRule:
     case V::RemoveIpfwRule:
     case V::ConfigureIpfwNat:
@@ -464,8 +483,8 @@ const char *decisionReason(Decision d) {
     case Decision::DenyForeignAnchor:
       return "pf anchor is not a crate/<jail> anchor of a jail owned by the caller";
     case Decision::DenyUnownedJid:
-      return "jid is not registered to the caller (exec_in_jail and set_jail_fw require a jail created "
-             "through privops by the same operator)";   // 1.1.121: set_jail_fw too
+      return "jid is not registered to the caller (exec_in_jail, set_jail_fw and set_jail_pf require a "
+             "jail created through privops by the same operator)";   // 1.1.121, 1.1.122
     case Decision::DenyForeignIface:
       return "interface is an epair half created by a different operator";
     case Decision::DenyHostIface:
@@ -478,8 +497,8 @@ const char *decisionReason(Decision d) {
     case Decision::DenyLoginclassManaged:
       return "loginclass rctl limits are an administrator control; a per-user caller cannot set or clear them";
     case Decision::DenyHostFirewall:
-      return "free-form ipfw rules reach the host's whole ruleset; a per-user caller gets its jail's rules "
-             "through set_jail_fw";
+      return "free-form ipfw / pf rules reach the host's whole ruleset; a per-user caller gets its jail's "
+             "rules through set_jail_fw (ipfw) and set_jail_pf (pf)";   // 1.1.122: pf too
   }
   return "deny";
 }

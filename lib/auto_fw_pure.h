@@ -23,6 +23,8 @@
 // interface and pf-vs-ipfw is in lib/auto_fw.cpp.
 //
 
+#include "ipfw_jail_pure.h"   // 1.1.122: PortMap (composeJailAnchor)
+
 #include <set>
 #include <string>
 #include <vector>
@@ -307,5 +309,30 @@ std::vector<unsigned> pickOrphanIpfwThrottleRulesByJid(
 std::vector<unsigned> pickOrphanIpfwNatIds(
   const std::string &ipfwNatListOutput,
   const std::set<int> &runningJids);
+
+// 1.1.122 (TODO §1 HIGH): the whole text of a jail's pf anchor
+// crate/<jail>, from values, not from text: what crated loads for the
+// set_jail_pf verb and what crate(1) loads itself without crated. In
+// pf's order — translation (the bridge SNAT line, the NAT66 line, the
+// rdr6 lines), then the `firewall:` policy on the jail's host-side
+// interfaces. Every address and name is checked; "" with `err` set when
+// one is bad or there is nothing to load.
+struct JailAnchor {
+  // bridge jail on the network pool: SNAT through the host's interface
+  std::string extIface;
+  std::string snatIp;                         // the jail's IPv4 ("" = no SNAT)
+  // NAT mode with ipv6: NAT66 to the host's global address
+  std::string ext6, host6;
+  std::string jail6;                          // the jail's ULA ("" = no NAT66)
+  bool out6 = false;                          // the nat line (outbound to the WAN)
+  std::vector<IpfwJailPure::PortMap> rdr6;    // forwarded host ports
+  // the `firewall:` policy (composeFirewallPolicyRules)
+  bool policy = false;
+  std::vector<std::string> ifaces, blockIp;
+  std::vector<unsigned> allowTcp, allowUdp;
+  std::string policyDefault;                  // "block" | "allow"
+  bool dhcp = false;
+};
+std::string composeJailAnchor(const JailAnchor &a, std::string &err);
 
 } // namespace AutoFwPure

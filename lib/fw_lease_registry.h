@@ -58,6 +58,10 @@ class FwLeaseRegistry {
   // ipfw). Removal is best effort: release / reconcile never fail on it.
   struct FwIo {
     std::function<std::string(const std::vector<std::string> &args)> ipfw;
+    // 1.1.122: load `text` into pf anchor `anchor` (replacing what it
+    // held) / flush it; "" or the error. Unset: no set_jail_pf.
+    std::function<std::string(const std::string &anchor, const std::string &text)> pfLoad;
+    std::function<std::string(const std::string &anchor)> pfFlush;
   };
   void setFwIo(FwIo io);
 
@@ -81,6 +85,24 @@ class FwLeaseRegistry {
                                                         FwInstall &)> &compose,
                         int &status);
 
+  // 1.1.122: what set_jail_pf composed for a lease — the anchor's text
+  // and the host ports its rdr6 lines take.
+  struct PfInstall {
+    std::string text;
+    std::vector<IpfwJailPure::PortMap> rdr6;
+  };
+  // Under the registry's lock: `jid` must hold a lease (any); `compose`
+  // sees it and the whole state and fills `PfInstall` or returns an
+  // error. The text replaces what `anchor` held; a lease that had
+  // another anchor has it flushed. A failed load flushes `anchor`. ""
+  // or the error; `status` is 409 for a missing lease or a clash, 503
+  // without pf, 500 for a failed load.
+  std::string installPf(unsigned jid, const std::string &anchor,
+                        const std::function<std::string(const FwLeasePure::State &,
+                                                        const FwLeasePure::Entry &,
+                                                        PfInstall &)> &compose,
+                        int &status);
+
   size_t size() const;
 
   // 1.1.83: the sysctl side of a transition, shared with FwLeaseFile.
@@ -97,6 +119,7 @@ class FwLeaseRegistry {
   // 1.1.121: caller holds m_
   void runIgnoringLocked_(const std::vector<std::vector<std::string>> &cmds) const;
   void removeFwLocked_(const FwLeasePure::Entry &e);
+  void removePfLocked_(const FwLeasePure::Entry &e) const;   // 1.1.122
   void maybeDropSharedNatLocked_();
   FwIo                               fwIo_;
 

@@ -617,6 +617,24 @@ bool setJailFwPrivops(const PrivOpsPure::SetJailFwReq &req) {
   return true;
 }
 
+// 1.1.122: the jail's pf anchor through crated's set_jail_pf: crated
+// composes the text (AutoFwPure::composeJailAnchor) from the request's
+// values and its own view of the host, loads it into crate/<jail> and
+// flushes it with the lease. false: crated predates the verb (the caller
+// loads the text itself through add_pf_rule).
+bool setJailPfPrivops(const PrivOpsPure::SetJailPfReq &req) {
+  std::string sock = PrivOpsClient::detectSocketPath();
+  if (sock.empty()) return false;
+  auto resp = PrivOpsClient::sendRequest(sock, PrivOpsClient::buildSetJailPf(req));
+  if (!resp.transportError.empty())
+    ERR("privops set_jail_pf transport error: " << resp.transportError)
+  if (resp.status == 404 && resp.body.find("unknown or missing 'verb'") != std::string::npos)
+    return false;
+  if (resp.status >= 400)
+    ERR("privops set_jail_pf failed (status " << resp.status << "): " << resp.body)
+  return true;
+}
+
 std::vector<IpfwJailPure::PortMap> inboundPortMaps(const Spec::NetOptDetails &net) {
   return inboundMaps(net);
 }

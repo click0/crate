@@ -578,7 +578,114 @@ ATF_TEST_CASE_BODY(registry_owns_the_rules) {
   std::remove(path);
 }
 
+// 1.1.122: the pf anchor set_jail_pf loaded is the lease's too: on disk,
+// in the clash check, and flushed with the lease (release, reconcile)
+ATF_TEST_CASE_WITHOUT_HEAD(registry_owns_the_pf_anchor);
+ATF_TEST_CASE_BODY(registry_owns_the_pf_anchor) {
+  ATF_REQUIRE(isJailAnchor("crate/web_pid12"));
+  ATF_REQUIRE(isJailAnchor("crate/7"));
+  for (auto bad : {"crate", "crate/", "crate/a/b", "crate/*", "crate/a b", "crate/-a", "crate/.a",
+                   "other/web", "crate/web\npass all"})
+    ATF_REQUIRE(!isJailAnchor(bad));
+
+  State s;
+  Entry e7, e8;
+  e7.fwd4 = true;
+  e7.pf.anchor = "crate/web_pid12";
+  e7.pf.rdr6 = {{"tcp", 8080, 8080, 80, 80}};
+  e8.fwd4 = true;
+  s.leases[7] = e7;
+  s.leases[8] = e8;
+  std::string err;
+  State back;
+  ATF_REQUIRE(parse(serialize(s), back, err));
+  ATF_REQUIRE_EQ(back.leases[7].pf.anchor, std::string("crate/web_pid12"));
+  ATF_REQUIRE(back.leases[7].pf.rdr6 == e7.pf.rdr6);
+  ATF_REQUIRE(back.leases[8].pf.anchor.empty());
+  ATF_REQUIRE_EQ(inboundClash(back, 8, {"tcp", 8080, 8080, 1, 1}), 7u);   // rdr6 ports count
+  ATF_REQUIRE_EQ(inboundClash(back, 7, {"tcp", 8080, 8080, 1, 1}), 0u);
+  for (auto bad : {"9\t-1\t1\t0\npf\t10\tcrate/x\t-\n",          // no such lease
+                   "9\t-1\t1\t0\npf\t9\tcrate/x y\t-\n",         // anchor
+                   "9\t-1\t1\t0\npf\t9\tcrate\t-\n",
+                   "9\t-1\t1\t0\npf\t9\tcrate/x\ttcp/22\n",      // port map
+                   "9\t-1\t1\t0\npf\t9\tcrate/x\t-\npf\t9\tcrate/x\t-\n"})   // twice
+    ATF_REQUIRE(!parse(bad, back, err));
+
+  FwLeaseRegistry::SysctlIo io;
+  io.get = [](const char *) { return 1; };
+  io.set = [](const char *, int) {};
+  const char *path = "fw_leases_pf.tsv";
+  std::remove(path);
+  std::vector<std::string> loaded, flushed;
+  std::string failLoad;
+  FwLeaseRegistry::FwIo fio;
+  fio.pfLoad = [&](const std::string &a, const std::string &t) {
+    loaded.push_back(a + "|" + t);
+    return a == failLoad ? std::string("pfctl: syntax error") : std::string();
+  };
+  fio.pfFlush = [&](const std::string &a) { flushed.push_back(a); return std::string(); };
+  std::set<unsigned> live = {70, 71};
+  FwLeaseRegistry reg(path, io);
+  reg.setLiveProbe([&live](unsigned jid) { return live.count(jid) != 0; });
+  int status = 0;
+  auto compose = [](const std::string &text, std::vector<IpfwJailPure::PortMap> r6) {
+    return [text, r6](const State &st, const Entry &, FwLeaseRegistry::PfInstall &out) {
+      for (auto &m : r6)
+        if (unsigned other = inboundClash(st, 0, m)) return "taken by jid " + std::to_string(other);
+      out.text = text;
+      out.rdr6 = r6;
+      return std::string();
+    };
+  };
+  // no lease
+  ATF_REQUIRE(!reg.installPf(70, "crate/a", compose("x\n", {}), status).empty());
+  ATF_REQUIRE_EQ(status, 409);
+  FwLeaseRegistry::Result r;
+  ATF_REQUIRE_EQ(reg.acquire(70, false, true, false, r), std::string());   // a lease without a slot
+  ATF_REQUIRE_EQ(reg.acquire(71, false, true, false, r), std::string());
+  // no pf
+  ATF_REQUIRE(!reg.installPf(70, "crate/a", compose("x\n", {}), status).empty());
+  ATF_REQUIRE_EQ(status, 503);
+  reg.setFwIo(fio);
+  // not an anchor of crate's
+  ATF_REQUIRE(!reg.installPf(70, "crate", compose("x\n", {}), status).empty());
+  ATF_REQUIRE_EQ(status, 400);
+  ATF_REQUIRE(loaded.empty());
+  ATF_REQUIRE_EQ(reg.installPf(70, "crate/a", compose("nat on vtnet0 ...\n", {{"tcp", 8080, 8080, 80, 80}}),
+                               status), std::string());
+  ATF_REQUIRE_EQ(status, 200);
+  ATF_REQUIRE_EQ(loaded.back(), std::string("crate/a|nat on vtnet0 ...\n"));
+  // 71 cannot take 8080 for its rdr6
+  ATF_REQUIRE(!reg.installPf(71, "crate/b", compose("y\n", {{"tcp", 8080, 8080, 80, 80}}), status).empty());
+  ATF_REQUIRE_EQ(loaded.size(), 1u);
+  // a failed load flushes what it half-loaded and records nothing
+  failLoad = "crate/b";
+  ATF_REQUIRE(!reg.installPf(71, "crate/b", compose("y\n", {}), status).empty());
+  ATF_REQUIRE_EQ(status, 500);
+  ATF_REQUIRE_EQ(flushed.back(), std::string("crate/b"));
+  flushed.clear();
+  reg.release(71);
+  ATF_REQUIRE(flushed.empty());              // 71 kept no anchor
+  // the release flushes 70's anchor
+  reg.release(70);
+  ATF_REQUIRE(flushed.size() == 1 && flushed[0] == "crate/a");
+  flushed.clear();
+  // a restarted crated flushes the anchor of a jail that died meanwhile
+  ATF_REQUIRE_EQ(reg.acquire(70, false, true, false, r), std::string());
+  failLoad.clear();
+  ATF_REQUIRE_EQ(reg.installPf(70, "crate/a", compose("z\n", {}), status), std::string());
+  {
+    FwLeaseRegistry reg2(path, io);
+    reg2.setFwIo(fio);
+    reg2.setLiveProbe([](unsigned) { return false; });
+    ATF_REQUIRE_EQ(reg2.reconcile(), 1u);
+    ATF_REQUIRE(flushed.size() == 1 && flushed[0] == "crate/a");
+  }
+  std::remove(path);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, registry_owns_the_pf_anchor);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, acquire_allocates_lowest_slot_and_counts);
   ATF_ADD_TEST_CASE(tcs, release_reports_last_and_unknown);
   ATF_ADD_TEST_CASE(tcs, slot_exhaustion);

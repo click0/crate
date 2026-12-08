@@ -62,6 +62,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "privops_pure.h"
 #include "per_user_env_pure.h"
@@ -100,7 +101,9 @@ enum class Decision {
                            // configure_ipfw_nat / delete_ipfw_nat take any
                            // rule number and free-form text — the host's
                            // whole ipfw table; a per-user caller asks
-                           // set_jail_fw for its jail's rules instead
+                           // set_jail_fw for its jail's rules instead.
+                           // 1.1.122: add_pf_rule / remove_pf_rule too —
+                           // set_jail_pf for the jail's anchor
 };
 
 // 1.1.70: the private devfs ruleset numbers crate(1) hands out
@@ -174,6 +177,9 @@ struct Request {
   std::string ifname;
   // 1.1.70: apply_devfs_rules' "ruleset" (0 = not carried).
   unsigned    devfsRuleset = 0;
+  // 1.1.122: set_jail_pf names several interfaces (the NAT-mode epair,
+  // the policy's host-side halves); each must be the caller's.
+  std::vector<std::string> ifnames;
 };
 
 // 1.1.43: true when `name` is an epair half ("epair<N>a"/"epair<N>b").

@@ -1117,6 +1117,13 @@ it.
 A jail whose policy cannot be loaded does not start, in any mode
 .Pq NAT mode since 1.1.74, bridge mode since 1.1.84 .
 The anchor is flushed at teardown.
+When
+.Xr crated 8
+runs, it composes the anchor
+.Pq since 1.1.122, Ar set_jail_pf
+from the policy's values and the jail's own interfaces and keeps it with
+the jail's firewall lease, which flushes it as well \(em also when the
+jail dies without a teardown.
 .Pp
 In NAT mode the host routes the jail's epair and nothing else is
 needed.
@@ -2005,6 +2012,9 @@ may forward only the host ports crated.conf lists in
 .Li rootless.inbound_ports
 .Pq none by default ,
 and none that another jail forwards already.
+Since 1.1.122 the IPv6 forwards
+.Pq rdr6, see Sy ipv6
+are composed the same way, by pf.
 .It Sy ipv6
 .Pq NAT mode only, boolean
 Give the jail a unique-local IPv6 address

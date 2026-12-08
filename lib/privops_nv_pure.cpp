@@ -336,6 +336,22 @@ std::string parseSetJailFw(const FieldMap &m, PrivOpsPure::SetJailFwReq &out) {
   return "";
 }
 
+// 1.1.122
+std::string parseSetJailPf(const FieldMap &m, PrivOpsPure::SetJailPfReq &out) {
+  if (auto e = requireUnsigned(m, "jid", out.jid); !e.empty()) return e;
+  if (auto e = optionalString(m, "snat_ip", out.snatIp); !e.empty()) return e;
+  if (auto e = optionalString(m, "nat66_epair", out.nat66Epair); !e.empty()) return e;
+  if (auto e = optionalBool(m, "nat66_out", out.nat66Out); !e.empty()) return e;
+  if (auto e = optionalString(m, "rdr6", out.rdr6); !e.empty()) return e;
+  if (auto e = optionalString(m, "ifaces", out.ifaces); !e.empty()) return e;
+  if (auto e = optionalString(m, "block_ip", out.blockIp); !e.empty()) return e;
+  if (auto e = optionalString(m, "allow_tcp", out.allowTcp); !e.empty()) return e;
+  if (auto e = optionalString(m, "allow_udp", out.allowUdp); !e.empty()) return e;
+  if (auto e = optionalString(m, "default", out.policyDefault); !e.empty()) return e;
+  if (auto e = optionalBool(m, "dhcp", out.dhcp); !e.empty()) return e;
+  return "";
+}
+
 std::string parseConfigureIpfwNat(const FieldMap &m,
                                   PrivOpsPure::ConfigureIpfwNatReq &out) {
   if (auto e = requireUnsigned(m, "number", out.number); !e.empty()) return e;
