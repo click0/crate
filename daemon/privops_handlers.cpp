@@ -25,8 +25,10 @@
 #include "../lib/passwd_pure.h"        // 1.1.56: exec_in_jail user lookup in the parent
 #include "../lib/fw_lease_registry.h"  // 1.1.57: acquire/release_fw_lease
 #include "../lib/status_fd.h"          // 1.1.65: registerSpawnedJailOwner over the status pipe
+#include "../lib/mount_at.h"           // 1.1.119: mounts on a held mount point (TODO §2)
 
 #include <iostream>
+#include <memory>
 #include <map>                         // 1.1.70: devfs ruleset claims
 #include <mutex>
 #include <thread>                      // 1.1.42: registerSpawnedJailOwner
@@ -201,19 +203,6 @@ DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r) {
                 "platform_unsupported",
                 "nullfs mount only supported on FreeBSD")};
 #else
-  // Mirror lib/mount.cpp's nmount(2) iov pattern. Names get
-  // strdup'd so we can free them after the call (nmount documents
-  // the iov is consumed but doesn't promise pointer ownership).
-  std::vector<iovec> iov;
-  auto add = [&iov](const char *name, void *value, size_t valLen) {
-    iov.push_back({::strdup(name), ::strlen(name) + 1});
-    iov.push_back({value, valLen});
-  };
-  char errmsg[256] = {0};
-  add("fstype", (void*)"nullfs", 7);
-  add("fspath", (void*)r.target.c_str(), r.target.size() + 1);
-  add("target", (void*)r.source.c_str(), r.source.size() + 1);
-  add("errmsg", errmsg, sizeof(errmsg));
   // 1.1.86: nosuid. Every mount target is under the caller's own
   // /var/run/crate/<uid> tree, which the unprivileged operator can
   // reach from the host; without it a setuid-root file that jail-root
@@ -222,14 +211,17 @@ DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r) {
   // a setuid binary off one of these. (FreeBSD has no MNT_NODEV — device
   // nodes live only in devfs, which is mounted separately.)
   int flags = MNT_NOSUID | (r.readOnly ? MNT_RDONLY : 0);
-  int res = ::nmount(iov.data(), iov.size(), flags);
-  int savedErrno = errno;
-  for (size_t i = 0; i < iov.size(); i += 2)
-    ::free(iov[i].iov_base);
-  if (res != 0) {
-    std::string msg = ::strerror(savedErrno);
-    if (errmsg[0]) { msg += " ("; msg += errmsg; msg += ")"; }
-    return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", msg)};
+  // 1.1.119 (TODO §2): the canonical checks above judged the strings; the
+  // mount goes on the target and from the source as they were opened —
+  // walked from "/" without following a symlink and held (MountAt). A
+  // component the caller swapped for a symlink after the check moved
+  // the mount (or its source) to a host directory before.
+  try {
+    MountAt::Point at(r.target, MountAt::Walk::NoSymlinks);
+    MountAt::Point source(r.source, MountAt::Walk::NoSymlinks);
+    MountAt::nmount(at, "nullfs", {}, flags, &source);
+  } catch (const std::exception &e) {
+    return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", e.what())};
   }
   return {200, PrivOpsWirePure::formatMountNullfsSuccess(r.source, r.target, r.readOnly)};
 #endif
@@ -243,11 +235,12 @@ DispatchResult handleUnmountNullfs(const PrivOpsPure::UnmountNullfsReq &r) {
                 "nullfs unmount only supported on FreeBSD")};
 #else
   int flags = r.force ? MNT_FORCE : 0;
-  int res = ::unmount(r.target.c_str(), flags);
-  if (res == -1) {
-    return {500, PrivOpsWirePure::formatHandlerError("unmount_failed",
-                                                     ::strerror(errno))};
-  }
+  // 1.1.119: by the fsid of what is mounted on the target, opened without
+  // following a symlink — by path, a swapped component unmounted another
+  // mount (the host's)
+  std::string why;
+  if (MountAt::unmount(r.target, MountAt::Walk::NoSymlinks, flags, why) != 0)
+    return {500, PrivOpsWirePure::formatHandlerError("unmount_failed", why)};
   return {200, PrivOpsWirePure::formatUnmountNullfsSuccess(r.target)};
 #endif
 }
@@ -425,9 +418,23 @@ DispatchResult handleCreateJail(const PrivOpsPure::CreateJailReq &r) {
   // 1.1.35: the path was checked against the caller's prefix as a
   // string; make sure the kernel will use that same directory.
   if (auto e = nonCanonicalReason(r.path, "path"); !e.empty()) return rejectNonCanonical(e);
+  // 1.1.119 (TODO §2): and that is the directory it gets — jail(8) runs
+  // standing in the jail root as opened without following a symlink, and
+  // gets path=. (the kernel resolves it from there and records the global
+  // path). By path, a component the caller swapped after the check above
+  // made a host directory the root of a jail the caller then enters as
+  // root (exec_in_jail).
+  std::unique_ptr<MountAt::Point> root;
+  try {
+    root = std::make_unique<MountAt::Point>(r.path, MountAt::Walk::NoSymlinks);
+    if (!root->isDir())
+      return {400, PrivOpsWirePure::formatHandlerError("path_not_directory", "path: '" + r.path + "' is not a directory")};
+  } catch (const std::exception &e) {
+    return {400, PrivOpsWirePure::formatHandlerError("path_not_canonical", e.what())};
+  }
   std::vector<std::string> argv = {CRATE_PATH_JAIL, "-c"};
   argv.push_back("name=" + r.name);
-  argv.push_back("path=" + r.path);
+  argv.push_back("path=.");
   if (!r.hostname.empty())
     argv.push_back("host.hostname=" + r.hostname);
   if (r.vnet)
@@ -446,7 +453,7 @@ DispatchResult handleCreateJail(const PrivOpsPure::CreateJailReq &r) {
   argv.push_back("persist");
 
   try {
-    Util::execCommand(argv, "privops create_jail");
+    MountAt::runIn(*root, argv, "privops create_jail");
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("jail_failed", e.what())};
   }
@@ -666,18 +673,25 @@ DispatchResult handleSetJailCpuset(const PrivOpsPure::SetJailCpusetReq &r) {
   return {200, PrivOpsWirePure::formatSetJailCpusetSuccess(r.jid, r.cpuset)};
 }
 
+// 1.1.119 (TODO §2): devfs(8) on the devfs mounted at `mountPath`,
+// standing in it (`-m .`) after opening it without following a symlink —
+// by path, a component swapped after the canonical check sent the rules
+// to another devfs (the host's /dev among them).
+static void devfsAt(const std::string &mountPath, const std::vector<std::string> &args, const char *what) {
+  MountAt::Point at(mountPath, MountAt::Walk::NoSymlinks);
+  std::vector<std::string> argv = {CRATE_PATH_DEVFS, "-m", "."};
+  argv.insert(argv.end(), args.begin(), args.end());
+  MountAt::runIn(at, argv, what);
+}
+
 // --- handleApplyDevfsRuleset (1.1.10) ---
 
 DispatchResult handleApplyDevfsRuleset(const PrivOpsPure::ApplyDevfsRulesetReq &r) {
   if (auto e = nonCanonicalReason(r.mountPath, "mount_path"); !e.empty()) return rejectNonCanonical(e);
   std::string rulesetStr = std::to_string(r.ruleset);
   try {
-    Util::execCommand(
-      {CRATE_PATH_DEVFS, "-m", r.mountPath, "ruleset", rulesetStr},
-      "privops apply_devfs_ruleset (set)");
-    Util::execCommand(
-      {CRATE_PATH_DEVFS, "-m", r.mountPath, "rule", "applyset"},
-      "privops apply_devfs_ruleset (applyset)");
+    devfsAt(r.mountPath, {"ruleset", rulesetStr}, "privops apply_devfs_ruleset (set)");
+    devfsAt(r.mountPath, {"rule", "applyset"}, "privops apply_devfs_ruleset (applyset)");
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("devfs_failed", e.what())};
   }
@@ -689,13 +703,9 @@ DispatchResult handleApplyDevfsRuleset(const PrivOpsPure::ApplyDevfsRulesetReq &
 DispatchResult handleAddDevfsUnhideRule(const PrivOpsPure::AddDevfsUnhideRuleReq &r) {
   if (auto e = nonCanonicalReason(r.mountPath, "mount_path"); !e.empty()) return rejectNonCanonical(e);
   try {
-    Util::execCommand(
-      {CRATE_PATH_DEVFS, "-m", r.mountPath,
-       "rule", "add", "path", r.pathPattern, "unhide"},
-      "privops add_devfs_unhide_rule (add)");
-    Util::execCommand(
-      {CRATE_PATH_DEVFS, "-m", r.mountPath, "rule", "applyset"},
-      "privops add_devfs_unhide_rule (applyset)");
+    devfsAt(r.mountPath, {"rule", "add", "path", r.pathPattern, "unhide"},
+            "privops add_devfs_unhide_rule (add)");
+    devfsAt(r.mountPath, {"rule", "applyset"}, "privops add_devfs_unhide_rule (applyset)");
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("devfs_failed", e.what())};
   }
@@ -712,29 +722,19 @@ DispatchResult handleMountTmpfs(const PrivOpsPure::MountTmpfsReq &r) {
                 "platform_unsupported",
                 "tmpfs mount only supported on FreeBSD")};
 #else
-  std::vector<iovec> iov;
-  auto add = [&iov](const char *name, const void *value, size_t valLen) {
-    iov.push_back({::strdup(name), ::strlen(name) + 1});
-    iov.push_back({const_cast<void*>(value), valLen});
-  };
-  char errmsg[256] = {0};
-  add("fstype", "tmpfs", 6);
-  add("fspath", r.target.c_str(), r.target.size() + 1);
-  if (!r.size.empty()) add("size", r.size.c_str(), r.size.size() + 1);
-  if (!r.uid.empty())  add("uid",  r.uid.c_str(),  r.uid.size() + 1);
-  if (!r.gid.empty())  add("gid",  r.gid.c_str(),  r.gid.size() + 1);
-  if (!r.mode.empty()) add("mode", r.mode.c_str(), r.mode.size() + 1);
-  add("errmsg", errmsg, sizeof(errmsg));
+  std::vector<std::pair<std::string, std::string>> params;
+  if (!r.size.empty()) params.emplace_back("size", r.size);
+  if (!r.uid.empty())  params.emplace_back("uid",  r.uid);
+  if (!r.gid.empty())  params.emplace_back("gid",  r.gid);
+  if (!r.mode.empty()) params.emplace_back("mode", r.mode);
   // 1.1.86: nosuid, as for nullfs — a tmpfs on the user-owned tree must
   // not carry a setuid binary the operator can run from the host.
-  int res = ::nmount(iov.data(), iov.size(), MNT_NOSUID);
-  int savedErrno = errno;
-  for (size_t i = 0; i < iov.size(); i += 2)
-    ::free(iov[i].iov_base);
-  if (res != 0) {
-    std::string msg = ::strerror(savedErrno);
-    if (errmsg[0]) { msg += " ("; msg += errmsg; msg += ")"; }
-    return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", msg)};
+  // 1.1.119: on the target as opened (MountAt), as for nullfs.
+  try {
+    MountAt::Point at(r.target, MountAt::Walk::NoSymlinks);
+    MountAt::nmount(at, "tmpfs", params, MNT_NOSUID);
+  } catch (const std::exception &e) {
+    return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", e.what())};
   }
   return {200, PrivOpsWirePure::formatMountTmpfsSuccess(r.target)};
 #endif
@@ -749,24 +749,17 @@ DispatchResult handleMountDevfs(const PrivOpsPure::MountDevfsReq &r) {
                 "platform_unsupported",
                 "devfs mount only supported on FreeBSD")};
 #else
-  std::vector<iovec> iov;
-  auto add = [&iov](const char *name, const void *value, size_t valLen) {
-    iov.push_back({::strdup(name), ::strlen(name) + 1});
-    iov.push_back({const_cast<void*>(value), valLen});
-  };
-  char errmsg[256] = {0};
-  add("fstype", "devfs", 6);
-  add("fspath", r.target.c_str(), r.target.size() + 1);
-  add("errmsg", errmsg, sizeof(errmsg));
-  // 1.1.86: nosuid (devfs needs its device nodes, so no nodev).
-  int res = ::nmount(iov.data(), iov.size(), MNT_IGNORE | MNT_NOSUID);
-  int savedErrno = errno;
-  for (size_t i = 0; i < iov.size(); i += 2)
-    ::free(iov[i].iov_base);
-  if (res != 0) {
-    std::string msg = ::strerror(savedErrno);
-    if (errmsg[0]) { msg += " ("; msg += errmsg; msg += ")"; }
-    return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", msg)};
+  // 1.1.119: on the target as opened (MountAt), and the rulesets below
+  // through the same descriptor (`devfs -m .` standing in it): by path,
+  // a swapped component sent `ruleset 4` to another devfs — the host's
+  // /dev among them.
+  std::unique_ptr<MountAt::Point> at;
+  try {
+    at = std::make_unique<MountAt::Point>(r.target, MountAt::Walk::NoSymlinks);
+    // 1.1.86: nosuid (devfs needs its device nodes, so no nodev).
+    MountAt::nmount(*at, "devfs", {}, MNT_IGNORE | MNT_NOSUID);
+  } catch (const std::exception &e) {
+    return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", e.what())};
   }
   // 1.1.86: a freshly nmounted devfs is ruleset 0 — every device of the
   // host is visible. crate(1) then calls apply_devfs_rules with the
@@ -776,12 +769,14 @@ DispatchResult handleMountDevfs(const PrivOpsPure::MountDevfsReq &r) {
   // = 4) before returning; the private set is layered on top afterwards.
   // If devfs(8) fails, unmount rather than leave /dev wide open.
   try {
-    Util::execCommand({CRATE_PATH_DEVFS, "-m", r.target, "ruleset", "4"},
-                      "privops mount_devfs (ruleset 4)");
-    Util::execCommand({CRATE_PATH_DEVFS, "-m", r.target, "rule", "applyset"},
-                      "privops mount_devfs (applyset)");
+    MountAt::runIn(*at, {CRATE_PATH_DEVFS, "-m", ".", "ruleset", "4"},
+                   "privops mount_devfs (ruleset 4)");
+    MountAt::runIn(*at, {CRATE_PATH_DEVFS, "-m", ".", "rule", "applyset"},
+                   "privops mount_devfs (applyset)");
   } catch (const std::exception &e) {
-    ::unmount(r.target.c_str(), MNT_FORCE);
+    at.reset();   // its descriptor would keep the mount busy
+    std::string why;
+    (void)MountAt::unmount(r.target, MountAt::Walk::NoSymlinks, MNT_FORCE, why);
     return {500, PrivOpsWirePure::formatHandlerError(
                   "devfs_ruleset_failed",
                   std::string("devfs mounted but could not be restricted, unmounted: ") + e.what())};
@@ -811,10 +806,8 @@ DispatchResult handleApplyDevfsRules(const PrivOpsPure::ApplyDevfsRulesReq &r) {
         if (!tok.empty()) argv.push_back(tok);
       Util::execCommand(argv, "privops apply_devfs_rules (add)");
     }
-    Util::execCommand({CRATE_PATH_DEVFS, "-m", r.mountPath, "ruleset", rs},
-                      "privops apply_devfs_rules (ruleset)");
-    Util::execCommand({CRATE_PATH_DEVFS, "-m", r.mountPath, "rule", "applyset"},
-                      "privops apply_devfs_rules (applyset)");
+    devfsAt(r.mountPath, {"ruleset", rs}, "privops apply_devfs_rules (ruleset)");
+    devfsAt(r.mountPath, {"rule", "applyset"}, "privops apply_devfs_rules (applyset)");
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("devfs_failed", e.what())};
   }

@@ -5,7 +5,7 @@ LIB_SRCS = lib/spec.cpp lib/spec_pure.cpp lib/json_pure.cpp lib/netaddr_pure.cpp
            lib/list.cpp lib/info.cpp lib/clean.cpp lib/console.cpp \
            lib/export.cpp lib/import.cpp lib/import_pure.cpp \
            lib/gui.cpp lib/run_net.cpp lib/run_jail.cpp lib/run_gui.cpp \
-           lib/run_services.cpp lib/locs.cpp lib/cmd.cpp lib/mount.cpp \
+           lib/run_services.cpp lib/locs.cpp lib/cmd.cpp lib/mount.cpp lib/mount_at.cpp \
            lib/net.cpp lib/ctx.cpp lib/gui_registry.cpp lib/scripts.cpp \
            lib/misc.cpp lib/util.cpp lib/util_pure.cpp lib/err.cpp \
            lib/validate.cpp lib/validate_pure.cpp \
