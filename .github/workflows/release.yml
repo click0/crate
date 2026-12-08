@@ -388,16 +388,17 @@ jobs:
 
             echo "::group::Package tarball"
             PKGDIR="crate-${{ steps.ver.outputs.version }}-freebsd-${{ matrix.freebsd-version }}-amd64"
-            mkdir -p "$PKGDIR/bin" "$PKGDIR/sbin" "$PKGDIR/man/man5" "$PKGDIR/man/man8" \
+            # 1.1.117: man pages under share/man, as `make install` and the port
+            mkdir -p "$PKGDIR/bin" "$PKGDIR/sbin" "$PKGDIR/share/man/man5" "$PKGDIR/share/man/man8" \
                      "$PKGDIR/share/crate-hub/web" "$PKGDIR/share/snmp/mibs"
             cp crate         "$PKGDIR/bin/"
             cp crated        "$PKGDIR/sbin/"
             cp crate-snmpd   "$PKGDIR/sbin/"
             cp crate-hub     "$PKGDIR/sbin/"
-            gzip -9 < crate.5     > "$PKGDIR/man/man5/crate.5.gz"
-            gzip -9 < crated.8      > "$PKGDIR/man/man8/crated.8.gz"
-            gzip -9 < crate-hub.8   > "$PKGDIR/man/man8/crate-hub.8.gz"
-            gzip -9 < crate-snmpd.8 > "$PKGDIR/man/man8/crate-snmpd.8.gz"
+            gzip -9 < crate.5     > "$PKGDIR/share/man/man5/crate.5.gz"
+            gzip -9 < crated.8      > "$PKGDIR/share/man/man8/crated.8.gz"
+            gzip -9 < crate-hub.8   > "$PKGDIR/share/man/man8/crate-hub.8.gz"
+            gzip -9 < crate-snmpd.8 > "$PKGDIR/share/man/man8/crate-snmpd.8.gz"
             # 1.1.52: no `|| true` — every one of these ships in the tarball,
             # a missing file is a packaging bug, not something to hide.
             cp daemon/crated.conf.sample "$PKGDIR/"

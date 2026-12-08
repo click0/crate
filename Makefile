@@ -101,33 +101,40 @@ HUB_OBJS = $(HUB_SRCS:.cpp=.o)
 # --- Flags ---
 
 PREFIX   ?= /usr/local
+# 1.1.117: man pages under share/man, where the ports tree installs them
+# now (a port's stage-qa warns about ${PREFIX}/man)
+MANDIR   ?= $(PREFIX)/share/man
 CXXFLAGS += `pkg-config --cflags yaml-cpp`
 LDFLAGS  += `pkg-config --libs yaml-cpp`
 LIBS     += -ljail -lnetgraph -lmd -lpthread -lnv -lutil   # 1.1.111: -lutil for openpty (the console log)
 
 # Optional native API support (fallback to shell commands if not defined)
-ifdef HAVE_LIBZFS
+# 1.1.117: a flag is on when set to anything but 0 — `ifdef` took
+# WITH_LIBVNCSERVER=0 (README's own example) as "on" and linked
+# -lvncserver. flag_on: set, and not 0.
+flag_on = $(filter-out 0,$(strip $(1)))
+ifneq ($(call flag_on,$(HAVE_LIBZFS)),)
 CXXFLAGS += -DHAVE_LIBZFS
 LIBS     += -lzfs -lzfs_core -lnvpair
 endif
-ifdef HAVE_LIBIFCONFIG
+ifneq ($(call flag_on,$(HAVE_LIBIFCONFIG)),)
 CXXFLAGS += -DHAVE_LIBIFCONFIG
 LIBS     += -lifconfig
 endif
-ifdef HAVE_LIBPFCTL
+ifneq ($(call flag_on,$(HAVE_LIBPFCTL)),)
 CXXFLAGS += -DHAVE_LIBPFCTL
 LIBS     += -lpfctl
 endif
-ifdef HAVE_CAPSICUM
+ifneq ($(call flag_on,$(HAVE_CAPSICUM)),)
 CXXFLAGS += -DHAVE_CAPSICUM
 LIBS     += -lcasper -lcap_dns -lcap_syslog
 endif
-ifdef WITH_LIBVIRT
+ifneq ($(call flag_on,$(WITH_LIBVIRT)),)
 CXXFLAGS += -DHAVE_LIBVIRT
 LIB_SRCS += lib/vm_spec.cpp lib/vm_run.cpp lib/vm_stack.cpp
 LIBS     += -lvirt
 endif
-ifdef WITH_LIBVNCSERVER
+ifneq ($(call flag_on,$(WITH_LIBVNCSERVER)),)
 CXXFLAGS += -DHAVE_LIBVNCSERVER
 LIBS     += -lvncserver
 endif
@@ -137,7 +144,7 @@ endif
 # and lib/run_gui.cpp's `gui.vnc_native: true` path falls back to
 # fork+exec'ing x11vnc with an operator-visible warning.
 LIB_SRCS += lib/vnc_server.cpp
-ifdef WITH_X11
+ifneq ($(call flag_on,$(WITH_X11)),)
 CXXFLAGS += -DHAVE_X11
 LIBS     += -lX11 -lXrandr -lXext
 endif
@@ -146,7 +153,7 @@ endif
 # returns false on non-WITH_X11 builds and lib/gui.cpp's screenshot
 # path falls back to the xwd + xwdtopnm + pnmtopng pipeline.
 LIB_SRCS += lib/x11_ops.cpp
-ifdef WITH_LIBSEAT
+ifneq ($(call flag_on,$(WITH_LIBSEAT)),)
 CXXFLAGS += -DHAVE_LIBSEAT
 LIBS     += -lseat
 endif
@@ -199,7 +206,7 @@ crate-hub: $(HUB_OBJS) lib/json_pure.o
 
 install: crate
 	@mkdir -p $(DESTDIR)$(PREFIX)/bin
-	@mkdir -p $(DESTDIR)$(PREFIX)/man/man5
+	@mkdir -p $(DESTDIR)$(MANDIR)/man5
 	# 1.0.0: setuid bit removed. crate(1) runs as the operator and
 	# delegates privileged operations to crated(8) via the libnv
 	# privops socket (or HTTPS API for remote clients). Operators
@@ -208,7 +215,7 @@ install: crate
 	# migration.md "What the daemon takes over" for the security
 	# rationale.
 	install -s -m 0755 crate $(DESTDIR)$(PREFIX)/bin
-	gzip -9 < crate.5 > $(DESTDIR)$(PREFIX)/man/man5/crate.5.gz
+	gzip -9 < crate.5 > $(DESTDIR)$(MANDIR)/man5/crate.5.gz
 	# 1.1.111: console log rotation — newsyslog(8) by default (the port's
 	# @sample makes the live .conf), logrotate as a file to copy
 	@mkdir -p $(DESTDIR)$(PREFIX)/etc/newsyslog.conf.d $(DESTDIR)$(PREFIX)/share/crate
@@ -221,7 +228,7 @@ install: crate
 install-daemon: crated
 	@mkdir -p $(DESTDIR)$(PREFIX)/sbin
 	@mkdir -p $(DESTDIR)$(PREFIX)/etc/rc.d
-	@mkdir -p $(DESTDIR)$(PREFIX)/man/man8
+	@mkdir -p $(DESTDIR)$(MANDIR)/man8
 	install -s -m 0755 crated $(DESTDIR)$(PREFIX)/sbin/crated
 	install -m 0555 daemon/crated.rc $(DESTDIR)$(PREFIX)/etc/rc.d/crated
 	install -m 0640 daemon/crated.conf.sample $(DESTDIR)$(PREFIX)/etc/crated.conf.sample
@@ -232,7 +239,7 @@ install-daemon: crated
 	@if [ -z "$(DESTDIR)" ] && [ ! -f $(PREFIX)/etc/crated.conf ]; then \
 		install -m 0640 daemon/crated.conf.sample $(PREFIX)/etc/crated.conf; \
 	fi
-	gzip -9 < crated.8 > $(DESTDIR)$(PREFIX)/man/man8/crated.8.gz
+	gzip -9 < crated.8 > $(DESTDIR)$(MANDIR)/man8/crated.8.gz
 
 install-local: crate.x
 
@@ -253,10 +260,10 @@ crate.x: crate
 install-snmpd: crate-snmpd
 	@mkdir -p $(DESTDIR)$(PREFIX)/sbin
 	@mkdir -p $(DESTDIR)$(PREFIX)/share/snmp/mibs
-	@mkdir -p $(DESTDIR)$(PREFIX)/man/man8
+	@mkdir -p $(DESTDIR)$(MANDIR)/man8
 	install -s -m 0755 crate-snmpd $(DESTDIR)$(PREFIX)/sbin/crate-snmpd
 	install -m 0644 snmpd/CRATE-MIB.txt $(DESTDIR)$(PREFIX)/share/snmp/mibs/CRATE-MIB.txt
-	gzip -9 < crate-snmpd.8 > $(DESTDIR)$(PREFIX)/man/man8/crate-snmpd.8.gz
+	gzip -9 < crate-snmpd.8 > $(DESTDIR)$(MANDIR)/man8/crate-snmpd.8.gz
 
 # 1.1.52: install the hub binary, its web dashboard and the man page.
 # install-hub-man is kept as a separate target for the docs-only case.
@@ -268,8 +275,8 @@ install-hub: crate-hub install-hub-man
 		$(DESTDIR)$(PREFIX)/share/crate-hub/web/
 
 install-hub-man:
-	@mkdir -p $(DESTDIR)$(PREFIX)/man/man8
-	gzip -9 < crate-hub.8 > $(DESTDIR)$(PREFIX)/man/man8/crate-hub.8.gz
+	@mkdir -p $(DESTDIR)$(MANDIR)/man8
+	gzip -9 < crate-hub.8 > $(DESTDIR)$(MANDIR)/man8/crate-hub.8.gz
 
 # 1.1.52: one version source. VERSION holds the release number; lib/version.h
 # is generated from it (below) for crate, crate-snmpd and crate-hub, and this

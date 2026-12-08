@@ -6,6 +6,64 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.117] — 2026-12-08
+
+**The FreeBSD port in `port/` builds (TODO §11 MED). It never could:
+make(1) refused its Makefile before anything ran ("Variable PORT_OPTIONS
+is undefined"), the project's Makefile is GNU make's while the port used
+make(1), the compiler flags it passed on the command line replaced the
+Makefile's own (`-std=c++17`, `-Ilib`, yaml-cpp's), it fetched a tag
+`1.1.116` where the repository has `v1.1.116`, and three of its default
+options (ZFS, IFCONFIG, PFCTL) cannot compile against any installed
+FreeBSD. Now `make stage check-plist stage-qa` and `make test` pass on
+FreeBSD 14.5. And the
+Makefile's feature flags honour `=0`: README's own example,
+`WITH_LIBVNCSERVER=0`, linked libvncserver.**
+
+#### Fixed
+
+- `port/Makefile`:
+  - `USES=gmake`;
+  - `CXX`, `CXXFLAGS` and `LDFLAGS` reach the build through `MAKE_ENV`, as
+    the ports framework passes them, so the Makefile's `CXXFLAGS +=`
+    adds to them;
+  - `USE_GITHUB` with `DISTVERSIONPREFIX=v` (the tags are `vX.Y.Z`);
+  - the programs and their install targets through the options
+    framework (`DAEMON_ALL_TARGET`, `DAEMON_INSTALL_TARGET`, …) instead of
+    `do-build` / `do-install` targets that tested `${PORT_OPTIONS}`
+    without `bsd.port.options.mk`;
+  - `TEST_TARGET=test` with `TEST_DEPENDS` on devel/atf (the base
+    system's ATF libraries are private; kyua is in the base system);
+  - `LIBVIRT` is off by default: nothing calls the libvirt code yet, and
+    it pulled devel/libvirt into every build;
+  - no `ZFS`, `IFCONFIG` and `PFCTL` options. They were on by default and
+    none of them can build against an installed system: libifconfig and
+    libpfctl are internal libraries of the base system (14.x, 15.x, main:
+    no header, no library installed), and `/usr/include/libzfs.h`
+    includes `libshare.h`, which is not installed either. crate drives
+    zfs(8), ifconfig(8) and pfctl(8), as every CI and release build does.
+- `WITH_X11` together with `WITH_LIBVNCSERVER` (the port's X11, on by
+  default, with VNCSERVER) did not compile: lib/vnc_server.cpp calls
+  `XDestroyImage`, a macro of `<X11/Xutil.h>`, which it did not include.
+  No CI or release build sets either flag.
+- `WITH_LIBSEAT` (the port's LIBSEAT, on by default) did not link:
+  `<libseat.h>` has no `extern "C"` guards, so lib/drm_session.cpp called
+  the libseat functions by their C++ names. The include is wrapped now.
+- Man pages install under `${PREFIX}/share/man` (`MANDIR`), where the
+  ports tree puts them now; `pkg-plist` and the release tarball follow.
+- `HAVE_LIBZFS`, `HAVE_LIBIFCONFIG`, `HAVE_LIBPFCTL`, `HAVE_CAPSICUM`,
+  `WITH_LIBVIRT`, `WITH_LIBVNCSERVER`, `WITH_X11` and `WITH_LIBSEAT` are
+  on when set to anything but `0`. They were tested with `ifdef`, so `=0`
+  turned a flag on, which is the opposite of what README says.
+
+#### Changed
+
+- README (both languages): how to use the port from `port/` (`make
+  makesum` once per release), the `HUB` option, `LIBVIRT` off by
+  default, the options that are gone, what `=0` means for the build
+  flags (and an example that no longer asks for the three that cannot
+  build).
+
 ## [1.1.116] — 2026-12-08
 
 **`crate create` works behind a proxy and with a private CA. crate(1)

@@ -160,11 +160,11 @@ The bhyve/VM track is in TODO2.
   wait/KILL child, but that changes the documented `stopped:true`
   contract. Decide API shape first, then do both ends.
 
-* (LOW, left open by 1.1.70) libifconfig's own sockets (ifconfig_open)
-  have no close-on-exec. The exec paths into jails close everything
-  above stderr now, but host-side children — Xephyr / x11vnc /
-  websockify (run_gui.cpp), socat (run_services.cpp) — still inherit
-  them.
+* (LOW, left open by 1.1.70; moot while HAVE_LIBIFCONFIG cannot build,
+  see §11) libifconfig's own sockets (ifconfig_open) have no
+  close-on-exec. The exec paths into jails close everything above
+  stderr now, but host-side children — Xephyr / x11vnc / websockify
+  (run_gui.cpp), socat (run_services.cpp) — would still inherit them.
 * (LOW, bug hunt 1.1.70, hardening) the ipfw verbs stay host-wide:
   delete_ipfw_nat / remove_ipfw_rule (privops_handlers.cpp:393-403,
   776-787) fall to authorize()'s default Allow like add_ipfw_rule /
@@ -684,10 +684,27 @@ The bhyve/VM track is in TODO2.
 
 === 11. Build, CI, packaging ===
 
-* (MED) port/Makefile `do-test` runs `make test`, which needs kyua and
-  the ATF libraries (devel/atf) — add them as TEST_DEPENDS or drop the
-  target; `pkg-plist` has not been verified against a real `make
-  stage` + `make check-plist` run since the HUB option was added.
+* (LOW, found by 1.1.117) the native wrappers behind HAVE_LIBZFS,
+  HAVE_LIBIFCONFIG and HAVE_LIBPFCTL (zfs_ops.cpp, ifconfig_ops.cpp,
+  pfctl_ops.cpp) cannot build against an installed FreeBSD: libifconfig
+  and libpfctl are INTERNALLIB in the base system (14.4, 15.0, main: no
+  header, no library installed) and /usr/include/libzfs.h includes
+  libshare.h, which is not installed. No CI or release build ever
+  enabled them; the port dropped the options in 1.1.117. Either remove
+  that code or build it against a source tree in a CI job of its own.
+  docs/qa-freebsd-14-15-roadmap.md (Q1.1.2, Q1.3) still plans to test
+  them on 14.2 and 15.0.
+* (LOW, left open by 1.1.117) nothing in CI builds the port: 1.1.117
+  ran `make stage check-plist stage-qa test` by hand on FreeBSD 14.5
+  (a sparse ports tree with Mk/ Templates/ Keywords/ and a local
+  distfile), so pkg-plist can drift again when a file is installed or
+  renamed. A step with the same setup in freebsd-smoke.yml would gate
+  it. port/ carries no distinfo either: `make makesum` once per release
+  (release.yml could compute it from the tag's tarball and attach it).
+  No CI job compiles the optional flags either (HAVE_CAPSICUM, WITH_X11,
+  WITH_LIBVNCSERVER, WITH_LIBSEAT): 1.1.117 found WITH_X11 +
+  WITH_LIBVNCSERVER and WITH_LIBSEAT broken. freebsd-build-lite.yml could build once
+  more with every flag the port can turn on.
 * (LOW) freebsd-build.yml (full) is manual-only and has not run since
   2026-06; the functional suite (tests/functional) therefore gates
   nothing. A self-hosted FreeBSD runner would make it a nightly.

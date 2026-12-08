@@ -1,9 +1,7 @@
 PORTNAME=	crate
-PORTVERSION=	1.1.116
+DISTVERSIONPREFIX=	v
+PORTVERSION=	1.1.117
 CATEGORIES=	sysutils
-MASTER_SITES=	GH
-GH_ACCOUNT=	click0
-GH_PROJECT=	crate
 
 MAINTAINER=	admin@support.od.ua
 COMMENT=	FreeBSD container manager using jails, ZFS, and VNET
@@ -15,32 +13,49 @@ LICENSE_FILE=	${WRKSRC}/LICENSE
 # 1.1.52: rang is a header-only build dependency the port never listed.
 BUILD_DEPENDS=	rang>0:devel/rang
 LIB_DEPENDS=	libyaml-cpp.so:devel/yaml-cpp
+# 1.1.117: `make test` links the unit tests with -latf-c++ (devel/atf:
+# the ATF libraries of the base system are private) and runs them with
+# kyua(1), which the base system has.
+TEST_DEPENDS=	atf>0:devel/atf
 
-USES=		compiler:c++17-lang pkgconfig
+# 1.1.117: the Makefile is GNU make's.
+USES=		compiler:c++17-lang gmake pkgconfig
+USE_GITHUB=	yes
+GH_ACCOUNT=	click0
 
-MAKE_ARGS=	PREFIX=${PREFIX} DESTDIR=${STAGEDIR} \
-		CXX="${CXX}" CXXFLAGS="${CXXFLAGS}" LDFLAGS="${LDFLAGS}"
+# 1.1.117: CXX, CXXFLAGS and LDFLAGS reach the build through MAKE_ENV,
+# as the ports framework passes them. On the command line (MAKE_ARGS)
+# they replaced the Makefile's own `CXXFLAGS +=` — -std=c++17, -Ilib,
+# yaml-cpp's flags — instead of being added to.
+MAKE_ARGS=	PREFIX=${PREFIX}
+
+ALL_TARGET=	crate
+INSTALL_TARGET=	install
+TEST_TARGET=	test
 
 OPTIONS_SUB=	yes
 
 # --- OPTIONS ---
 
+# 1.1.117: no ZFS, IFCONFIG and PFCTL options (HAVE_LIBZFS,
+# HAVE_LIBIFCONFIG, HAVE_LIBPFCTL) — they were on by default and none of
+# them can build against an installed system: libifconfig and libpfctl are
+# INTERNALLIB in the base system (14.x, 15.x, main: no header, no
+# library installed), and /usr/include/libzfs.h includes libshare.h,
+# which is not installed either. crate drives zfs(8), ifconfig(8) and
+# pfctl(8) instead, as every CI and release build does.
 OPTIONS_DEFINE=		DAEMON SNMPD HUB EXAMPLES COMPLETIONS \
-			ZFS IFCONFIG PFCTL CAPSICUM \
-			LIBVIRT X11 VNCSERVER LIBSEAT
+			CAPSICUM LIBVIRT X11 VNCSERVER LIBSEAT
 
-OPTIONS_DEFAULT=	DAEMON SNMPD EXAMPLES \
-			ZFS IFCONFIG PFCTL CAPSICUM \
-			LIBVIRT X11 LIBSEAT
+# 1.1.117: LIBVIRT is off by default — nothing calls the libvirt code yet
+# (TODO §10), and it pulled devel/libvirt into every build.
+OPTIONS_DEFAULT=	DAEMON SNMPD EXAMPLES CAPSICUM X11 LIBSEAT
 
 DAEMON_DESC=		Container lifecycle daemon (crated)
 SNMPD_DESC=		SNMP monitoring agent (crate-snmpd)
 HUB_DESC=		Multi-node aggregator and web dashboard (crate-hub)
 EXAMPLES_DESC=		Example container specifications
 COMPLETIONS_DESC=	Bash/ZSH shell completions
-ZFS_DESC=		Native ZFS API (libzfs)
-IFCONFIG_DESC=		Native interface configuration (libifconfig)
-PFCTL_DESC=		Native PF firewall control (libpfctl)
 CAPSICUM_DESC=		Capsicum sandbox support (libcasper)
 LIBVIRT_DESC=		Virtual machine support (libvirt)
 X11_DESC=		X11 display forwarding
@@ -49,10 +64,21 @@ LIBSEAT_DESC=		DRM/GPU session management
 
 # --- Option implementations ---
 
-# ZFS, IFCONFIG, PFCTL, CAPSICUM — base system libraries
-ZFS_MAKE_ARGS=		HAVE_LIBZFS=1
-IFCONFIG_MAKE_ARGS=	HAVE_LIBIFCONFIG=1
-PFCTL_MAKE_ARGS=	HAVE_LIBPFCTL=1
+# 1.1.117: the programs and their install targets through the options
+# framework (OPT_ALL_TARGET / OPT_INSTALL_TARGET). The do-build /
+# do-install targets used before tested ${PORT_OPTIONS} without
+# bsd.port.options.mk, which make(1) refuses: "Variable PORT_OPTIONS is
+# undefined", before anything was built.
+DAEMON_ALL_TARGET=		crated
+DAEMON_INSTALL_TARGET=		install-daemon
+SNMPD_ALL_TARGET=		crate-snmpd
+SNMPD_INSTALL_TARGET=		install-snmpd
+HUB_ALL_TARGET=			crate-hub
+HUB_INSTALL_TARGET=		install-hub
+EXAMPLES_INSTALL_TARGET=	install-examples
+COMPLETIONS_INSTALL_TARGET=	install-completions
+
+# CAPSICUM — base system libraries (libcasper, cap_dns, cap_syslog)
 CAPSICUM_MAKE_ARGS=	HAVE_CAPSICUM=1
 
 LIBVIRT_LIB_DEPENDS=	libvirt.so:devel/libvirt
@@ -75,40 +101,5 @@ DAEMON_BUILD_DEPENDS=	cpp-httplib>0:www/cpp-httplib
 HUB_USES=		ssl
 HUB_BUILD_DEPENDS=	cpp-httplib>0:www/cpp-httplib
 HUB_LIB_DEPENDS=	libsqlite3.so:databases/sqlite3
-
-# --- Build / Install ---
-
-do-build:
-	cd ${WRKSRC} && ${MAKE_CMD} ${MAKE_ARGS} all
-.if ${PORT_OPTIONS:MDAEMON}
-	cd ${WRKSRC} && ${MAKE_CMD} ${MAKE_ARGS} crated
-.endif
-.if ${PORT_OPTIONS:MSNMPD}
-	cd ${WRKSRC} && ${MAKE_CMD} ${MAKE_ARGS} crate-snmpd
-.endif
-.if ${PORT_OPTIONS:MHUB}
-	cd ${WRKSRC} && ${MAKE_CMD} ${MAKE_ARGS} crate-hub
-.endif
-
-do-install:
-	cd ${WRKSRC} && ${MAKE_CMD} ${MAKE_ARGS} install
-.if ${PORT_OPTIONS:MDAEMON}
-	cd ${WRKSRC} && ${MAKE_CMD} ${MAKE_ARGS} install-daemon
-.endif
-.if ${PORT_OPTIONS:MSNMPD}
-	cd ${WRKSRC} && ${MAKE_CMD} ${MAKE_ARGS} install-snmpd
-.endif
-.if ${PORT_OPTIONS:MHUB}
-	cd ${WRKSRC} && ${MAKE_CMD} ${MAKE_ARGS} install-hub
-.endif
-.if ${PORT_OPTIONS:MEXAMPLES}
-	cd ${WRKSRC} && ${MAKE_CMD} ${MAKE_ARGS} install-examples
-.endif
-.if ${PORT_OPTIONS:MCOMPLETIONS}
-	cd ${WRKSRC} && ${MAKE_CMD} ${MAKE_ARGS} install-completions
-.endif
-
-do-test:
-	cd ${WRKSRC} && ${MAKE_CMD} ${MAKE_ARGS} test
 
 .include <bsd.port.mk>
