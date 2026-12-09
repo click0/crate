@@ -9,6 +9,7 @@
 #include "net.h"
 #include "ctx.h"
 #include "fw_lease_registry.h"   // 1.1.83
+#include "fw_lease_pure.h"       // 1.1.127: crated's book
 #include "locs.h"                // 1.1.83
 #include "ifconfig_ops.h"
 #include "ipfw_ops.h"            // 1.1.83
@@ -27,6 +28,7 @@
 
 #include <fstream>    // 1.1.121: jailNameserver
 #include <iostream>
+#include <set>        // 1.1.127: cratedFwSlots
 #include <sstream>
 #include <string>
 #include <vector>
@@ -399,16 +401,61 @@ static bool jailIsLive(unsigned jid) {
   return j && !j->dying;
 }
 
+// 1.1.127 (the privops audit): what crated's book holds — its users of
+// the shared NAT and of the forwarding sysctls. Root's runs never go
+// through crated, and each side used to take down what the other still
+// used: the last root jail removed the shared NAT under crated's tenants,
+// and a tenant's last lease switched forwarding off under root's jails.
+// crated persists its book (rename) under root's FwUsers lock, so a read
+// under that lock sees its last decision. Leases of jails that are gone
+// do not count; a missing or unreadable book is an empty one.
+struct CratedBook {
+  bool               sharedNat = false;
+  FwLeasePure::Counts counts;
+};
+
+static FwLeasePure::State cratedLeases() {
+  FwLeasePure::State st;
+  std::ifstream in(Locations::cratedFwLeasesFilePath);
+  if (!in)
+    return st;
+  std::stringstream ss;
+  ss << in.rdbuf();
+  std::string err;
+  if (!FwLeasePure::parse(ss.str(), st, err))
+    return FwLeasePure::State{};
+  for (auto it = st.leases.begin(); it != st.leases.end(); )
+    it = jailIsLive(it->first) ? std::next(it) : st.leases.erase(it);
+  return st;
+}
+
+static CratedBook cratedBook() {
+  CratedBook b;
+  auto st = cratedLeases();
+  b.counts = FwLeasePure::counts(st);
+  b.sharedNat = !st.leases.empty() && (!st.sharedRules.empty() || !st.sharedNats.empty());
+  return b;
+}
+
+std::set<unsigned> cratedFwSlots() {
+  std::set<unsigned> out;
+  for (const auto &kv : cratedLeases().leases)
+    if (kv.second.slot >= 0) out.insert((unsigned)kv.second.slot);
+  return out;
+}
+
 std::pair<unsigned, unsigned> acquireForwardingRoot(int jid, bool want4, bool want6, bool wantPfil) {
   auto r = FwLeaseFile::acquire(Locations::ctxForwardingFilePath, forwardingSysctlIo(),
-                                (unsigned)jid, want4, want6, jailIsLive, wantPfil);
+                                (unsigned)jid, want4, want6, jailIsLive, wantPfil,
+                                [] { return cratedBook().counts; });   // 1.1.127
   return {r.fwd4Users, r.fwd6Users};
 }
 
 void releaseForwardingRoot(int jid) {
   try {
     FwLeaseFile::release(Locations::ctxForwardingFilePath, forwardingSysctlIo(),
-                         (unsigned)jid, jailIsLive);
+                         (unsigned)jid, jailIsLive,
+                         [] { return cratedBook().counts; });   // 1.1.127
   } catch (const std::exception &e) {
     WARN("forwarding references: " << e.what())
   }
@@ -463,7 +510,8 @@ static void acquireSharedNat(const GatewayInfo &gw, int sharedMode) {
   if (sharedMode == 0) {
     std::unique_ptr<Ctx::FwUsers> fwUsers(Ctx::FwUsers::lock());
     try {
-      if (fwUsers->isEmpty())
+      // 1.1.127: crated's tenants may hold it up already (cratedBook)
+      if (fwUsers->isEmpty() && !cratedBook().sharedNat)
         create();
       fwUsers->add(::getpid());
     } catch (...) { fwUsers->unlock(); throw; }
@@ -477,8 +525,11 @@ static void acquireSharedNat(const GatewayInfo &gw, int sharedMode) {
 static void releaseSharedNatRoot() {
   std::unique_ptr<Ctx::FwUsers> fwUsers(Ctx::FwUsers::lock());
   fwUsers->del(::getpid());
-  if (fwUsers->isEmpty())
-    removeCommonOutRule();
+  try {
+    // 1.1.127: not while crated's tenants still use it (cratedBook)
+    if (fwUsers->isEmpty() && !cratedBook().sharedNat)
+      removeCommonOutRule();
+  } catch (...) { fwUsers->unlock(); throw; }
   fwUsers->unlock();
 }
 
@@ -622,7 +673,9 @@ bool setJailFwPrivops(const PrivOpsPure::SetJailFwReq &req) {
 // values and its own view of the host, loads it into crate/<jail> and
 // flushes it with the lease. false: crated predates the verb (the caller
 // loads the text itself through add_pf_rule).
-bool setJailPfPrivops(const PrivOpsPure::SetJailPfReq &req) {
+// 1.1.127: `anchor` gets the anchor crated loaded (a per-user caller's is
+// crate/<jail>_u<uid>, FwLeasePure::jailAnchor).
+bool setJailPfPrivops(const PrivOpsPure::SetJailPfReq &req, std::string *anchor) {
   std::string sock = PrivOpsClient::detectSocketPath();
   if (sock.empty()) return false;
   auto resp = PrivOpsClient::sendRequest(sock, PrivOpsClient::buildSetJailPf(req));
@@ -632,6 +685,11 @@ bool setJailPfPrivops(const PrivOpsPure::SetJailPfReq &req) {
     return false;
   if (resp.status >= 400)
     ERR("privops set_jail_pf failed (status " << resp.status << "): " << resp.body)
+  if (anchor) {
+    std::string a;
+    if (PrivOpsWirePure::extractStringField(resp.body, "anchor", a) == PrivOpsWirePure::kPresent)
+      *anchor = a;
+  }
   return true;
 }
 

@@ -53,15 +53,8 @@ The bhyve/VM track is in TODO2.
   Plane 1). The audit of every verb found two routes to host root that
   1.1.126 closed (a setuid-root file the jail's root left in the tenant's
   tree, run from the host; a jid a tenant pre-claimed through the
-  registry's grace list) and more. Open, worst first:
-    - root's `crate run` never uses privops (chooseSocketPath, euid 0),
-      so root's jails and crated keep separate books: ipfw slots and the
-      shared NAT 50000 (a tenant's set_jail_fw deletes the rule numbers
-      of root's jail in its slot, release_fw_lease takes root's shared
-      NAT down), the forwarding sysctl refcounts, and pf anchors (root's
-      anchor is crate/<spec>_pid<pid> while the kernel names root's jail
-      by its jid: a tenant names its jail so and flushes or replaces
-      that anchor). One book for both.
+  registry's grace list) and more; 1.1.127 put root's jails and crated
+  on one firewall book. Open, worst first:
     - 1.1.125's isolation is the caller's to ask for: set_jail_fw writes
       the anti-spoof / no-jail-to-jail rules for the epair the request
       names, and a tenant that names another one (or never calls it)
@@ -315,14 +308,12 @@ The bhyve/VM track is in TODO2.
   while one bridge jail with `firewall:` runs, pf filters every bridge
   member of the host, and the host's own ruleset has to pass what its
   other bridges carry. Nothing checks that ruleset.
-* (LOW, found by 1.1.83) root's and crated's books are separate: the
-  forwarding references (/var/run/crate/ctx-forwarding vs
-  /var/db/crate/fw_leases.tsv) and the users of the shared NAT
-  (Ctx::FwUsers vs the leases' nat_users), and since 1.1.85 the
-  bridge pfil references. On a host that runs root and rootless jails
-  at once, the side whose last jail stops first restores the sysctl /
-  removes `nat 50000` and its rule under the other. One book — root's `crate run` asking crated when it is there
-  — would close it.
+* (LOW, left open by 1.1.127) root's and crated's books still remember
+  each its own original value of the forwarding / bridge pfil sysctls.
+  When one side switched a sysctl on and its last jail stops while the
+  other side's jails use it, the value is left on and forgotten: once
+  both are done the host keeps forwarding (it was off before). Handing
+  the original over to the other book would restore it.
 * (LOW, left open by 1.1.83) no port forward for a jail on a
   network_pool: inbound-tcp/udp are NAT-mode only (SpecPure, 1.1.71).
   1.1.83 deleted the rdr loops of the bridge branch that this made

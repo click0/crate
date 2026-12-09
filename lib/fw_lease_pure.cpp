@@ -19,11 +19,11 @@ Counts counts(const State &s) {
   return c;
 }
 
-int lowestFreeSlot(const State &s, int maxSlots) {
+int lowestFreeSlot(const State &s, int maxSlots, int minSlot) {
   std::set<int> used;
   for (auto &kv : s.leases)
     if (kv.second.slot >= 0) used.insert(kv.second.slot);
-  for (int i = 0; i < maxSlots; i++)
+  for (int i = minSlot < 0 ? 0 : minSlot; i < maxSlots; i++)
     if (!used.count(i)) return i;
   return -1;
 }
@@ -71,7 +71,7 @@ std::vector<std::string> splitTabs(const std::string &line) {
 } // anon
 
 bool acquire(State &s, unsigned jid, bool wantSlot, bool want4, bool want6,
-             Entry &out, Transition &t, std::string &err, bool wantPfil) {
+             Entry &out, Transition &t, std::string &err, bool wantPfil, int minSlot) {
   err.clear();
   t = Transition{};
   Counts before = counts(s);
@@ -79,9 +79,9 @@ bool acquire(State &s, unsigned jid, bool wantSlot, bool want4, bool want6,
   auto it = s.leases.find(jid);
   if (it != s.leases.end()) e = it->second;
   if (wantSlot && e.slot < 0) {
-    int slot = lowestFreeSlot(s);
+    int slot = lowestFreeSlot(s, kMaxSlots, minSlot);
     if (slot < 0) {
-      err = "no free firewall slot (" + std::to_string(kMaxSlots) + " in use)";
+      err = "no free firewall slot (" + std::to_string(kMaxSlots - (minSlot < 0 ? 0 : minSlot)) + " in use)";
       return false;
     }
     e.slot = slot;
@@ -155,6 +155,28 @@ bool isJailAnchor(const std::string &anchor) {
     if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
           || c == '_' || c == '.' || c == '-'))
       return false;
+  return true;
+}
+
+// 1.1.127
+std::string jailAnchor(const std::string &jailName, bool perUser, unsigned long uid) {
+  std::string a = "crate/" + jailName;
+  if (perUser) a += "_u" + std::to_string(uid);
+  return a;
+}
+
+bool tenantAnchor(const std::string &rest, std::string &jail, unsigned long &uid) {
+  const size_t us = rest.rfind("_u");
+  if (us == std::string::npos || us == 0 || us + 2 >= rest.size()) return false;
+  const std::string digits = rest.substr(us + 2);
+  if (digits.size() > 10) return false;
+  for (char c : digits)
+    if (c < '0' || c > '9') return false;
+  if (digits.size() > 1 && digits[0] == '0') return false;   // one spelling per uid
+  const unsigned long long v = std::stoull(digits);
+  if (v > 0xffffffffULL) return false;
+  jail = rest.substr(0, us);
+  uid = (unsigned long)v;
   return true;
 }
 

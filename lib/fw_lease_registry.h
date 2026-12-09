@@ -61,12 +61,24 @@ class FwLeaseRegistry {
   // `ipfw` runs `ipfw -q <args>` and returns "" or the error; unset, the
   // registry installs nothing and removes nothing (tests, a host without
   // ipfw). Removal is best effort: release / reconcile never fail on it.
+  // 1.1.127: what root's own book says (see FwIo::withRootBook)
+  struct RootBook {
+    bool     sharedNat = false;   // root's jails use the shared NAT
+    unsigned fwd4 = 0, fwd6 = 0, pfil = 0;
+  };
   struct FwIo {
     std::function<std::string(const std::vector<std::string> &args)> ipfw;
     // 1.1.122: load `text` into pf anchor `anchor` (replacing what it
     // held) / flush it; "" or the error. Unset: no set_jail_pf.
     std::function<std::string(const std::string &anchor, const std::string &text)> pfLoad;
     std::function<std::string(const std::string &anchor)> pfFlush;
+    // 1.1.127 (the privops audit): root's `crate run` never goes through
+    // crated and keeps its own book — the users of the shared NAT
+    // (Ctx::FwUsers) and of the forwarding sysctls (FwLeaseFile at
+    // Locations::ctxForwardingFilePath). This runs `fn` under root's locks
+    // with what that book says, so neither side takes down what the other
+    // still uses. Unset: root uses nothing (tests).
+    std::function<void(const std::function<void(const RootBook &)> &fn)> withRootBook;
   };
   void setFwIo(FwIo io);
 
@@ -110,6 +122,10 @@ class FwLeaseRegistry {
 
   size_t size() const;
 
+  // 1.1.127: the first slot this book hands out (FwLeasePure::
+  // kCratedFirstSlot in crated, 0 by default).
+  void setFirstSlot(int slot);
+
   // 1.1.83: the sysctl side of a transition, shared with FwLeaseFile.
   // first: remember what was found and switch on if needed; last:
   // restore only what was changed. IPv6 forwarding takes
@@ -126,7 +142,11 @@ class FwLeaseRegistry {
   void removeFwLocked_(const FwLeasePure::Entry &e);
   void removePfLocked_(const FwLeasePure::Entry &e) const;   // 1.1.122
   void maybeDropSharedNatLocked_();
+  // 1.1.127: run fn with root's book (FwIo::withRootBook), or with an
+  // empty one; fn persists inside, before root's locks are let go
+  void withRootBookLocked_(const std::function<void(const RootBook &)> &fn);
   FwIo                               fwIo_;
+  int                                firstSlot_ = 0;   // 1.1.127
 
   std::string                        path_;
   SysctlIo                           io_;
@@ -147,12 +167,20 @@ namespace FwLeaseFile {
 // Both return the counts after the call; `released` as in the registry.
 // A file that cannot be opened or locked throws; a malformed one is
 // reported on stderr and replaced.
+// 1.1.127: `others` — what crated's book holds (its users of the same
+// sysctls); a last user here does not restore what those still use.
 FwLeaseRegistry::Result acquire(const std::string &path, const FwLeaseRegistry::SysctlIo &io,
                                 unsigned jid, bool want4, bool want6,
                                 const std::function<bool(unsigned jid)> &isLive,
-                                bool wantPfil = false);   // 1.1.85
+                                bool wantPfil = false,   // 1.1.85
+                                const std::function<FwLeasePure::Counts()> &others = {});
 FwLeaseRegistry::Result release(const std::string &path, const FwLeaseRegistry::SysctlIo &io,
                                 unsigned jid,
-                                const std::function<bool(unsigned jid)> &isLive);
+                                const std::function<bool(unsigned jid)> &isLive,
+                                const std::function<FwLeasePure::Counts()> &others = {});
+
+// 1.1.127: `fn` with the file's leases, under its lock, read only (crated
+// asks what root's book holds — FwLeaseRegistry::FwIo::withRootBook).
+void withLocked(const std::string &path, const std::function<void(const FwLeasePure::State &)> &fn);
 
 }

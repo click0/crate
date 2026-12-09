@@ -1735,9 +1735,21 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // than the verb, the text goes as before.
   PrivOpsPure::SetJailPfReq pfReq;
   pfReq.jid = (unsigned)jid;
+  // 1.1.127: the anchor crated loaded, once it has (a per-user caller's is
+  // crate/<jail>_u<uid>). crated flushes it with the lease; the flush at
+  // teardown below is for an anchor this run loaded itself.
+  auto cratedPfAnchor = std::make_shared<std::string>();
   auto loadJailAnchor = [&](const std::string &anchor, const std::string &text) {
-    if (rootlessNet && RunNet::setJailPfPrivops(pfReq)) return;
+    if (rootlessNet && RunNet::setJailPfPrivops(pfReq, cratedPfAnchor.get())) {
+      if (cratedPfAnchor->empty()) *cratedPfAnchor = anchor;   // a crated before 1.1.127
+      return;
+    }
     addPfRulePrivopsOrLocal(anchor, text);
+  };
+  auto flushJailAnchor = [cratedPfAnchor, &args](const std::string &anchor) {
+    if (!cratedPfAnchor->empty()) return;   // 1.1.127: crated's, gone with the lease
+    LOG("flushing pf anchor '" << anchor << "'")
+    flushPfAnchorPrivopsOrLocal(anchor);
   };
   // pf sees a bridge member's packets on the member only with both
   // sysctls on (seen on 14.5: with pfil_member alone a jail on a
@@ -2048,7 +2060,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
               pfReq.snatIp = ipBare;   // 1.1.122
               loadJailAnchor(anchor, rule);
               bridgePfTranslation = rule;   // 1.1.74: see its declaration
-              LOG("auto-fw[pf]: rules added to anchor " << anchor
+              LOG("auto-fw[pf]: rules added to anchor " << (cratedPfAnchor->empty() ? anchor : *cratedPfAnchor)
                   << " (" << ipBare << " -> " << externalIface << ")")
               // 1.1.38: flush the anchor at teardown. The comment above
               // always claimed destroyPfAnchor did this, but it was only
@@ -2057,10 +2069,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
               // good, and once the lease handed the IP to the next jail
               // the stale rdr forwarded the host port into it.
               if (!destroyPfAnchor) {
-                destroyPfAnchor.reset([anchor, &args]() {
-                  LOG("flushing pf anchor '" << anchor << "'")
-                  flushPfAnchorPrivopsOrLocal(anchor);
-                });
+                destroyPfAnchor.reset([anchor, flushJailAnchor]() { flushJailAnchor(anchor); });
               }
             } catch (const std::exception &ex) {
               pfReq.snatIp.clear();   // 1.1.122: not in the anchor
@@ -2102,7 +2111,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
                 sharedMode = fwLeaseNatUsers == 1 ? 1 : 2;
               } else {
                 std::unique_ptr<Ctx::FwSlots> fwSlots(Ctx::FwSlots::lock());
-                fwSlot = fwSlots->allocate(::getpid());
+                fwSlot = fwSlots->allocate(::getpid(), RunNet::cratedFwSlots());   // 1.1.127
                 fwSlots->unlock();
                 releaseFwSlot.reset([]() {
                   std::unique_ptr<Ctx::FwSlots> fwSlots(Ctx::FwSlots::lock());
@@ -2407,7 +2416,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       sharedMode = fwLeaseNatUsers == 1 ? 1 : 2;
     } else {
       std::unique_ptr<Ctx::FwSlots> fwSlots(Ctx::FwSlots::lock());
-      fwSlot = fwSlots->allocate(::getpid());
+      fwSlot = fwSlots->allocate(::getpid(), RunNet::cratedFwSlots());   // 1.1.127
       fwSlots->unlock();
       releaseFwSlot.reset([]() {
         std::unique_ptr<Ctx::FwSlots> fwSlots(Ctx::FwSlots::lock());
@@ -2495,10 +2504,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
             pfReq.rdr6 = IpfwJailPure::formatPortMaps(RunNet::inboundPortMaps(*optionNet));
             loadJailAnchor(anchor, natPfTranslation);
             LOG("net/ipv6[pf]: " << epipeIp6B << " translated to " << hostIP6 << " on " << ext6)
-            destroyPfAnchor.reset([anchor, &args]() {
-              LOG("flushing pf anchor '" << anchor << "'")
-              flushPfAnchorPrivopsOrLocal(anchor);
-            });
+            destroyPfAnchor.reset([anchor, flushJailAnchor]() { flushJailAnchor(anchor); });
           } catch (const std::exception &ex) {
             natPfTranslation.clear();
             pfReq.nat66Epair.clear();   // 1.1.122
@@ -2634,13 +2640,10 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       }
       std::string on;
       for (auto &ifn : policyIfaces) on += (on.empty() ? "" : ", ") + ifn;
-      LOG("pf anchor '" << composed.anchor << "': firewall policy on " << on)
+      LOG("pf anchor '" << (cratedPfAnchor->empty() ? composed.anchor : *cratedPfAnchor) << "': firewall policy on " << on)
       if (!destroyPfAnchor) {
         auto anchorName = composed.anchor;
-        destroyPfAnchor.reset([anchorName, &args]() {
-          LOG("flushing pf anchor '" << anchorName << "'")
-          flushPfAnchorPrivopsOrLocal(anchorName);
-        });
+        destroyPfAnchor.reset([anchorName, flushJailAnchor]() { flushJailAnchor(anchorName); });
       }
     }
   }

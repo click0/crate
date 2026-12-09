@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "privops_authz_pure.h"
+#include "fw_lease_pure.h"   // 1.1.127: tenantAnchor
 
 namespace PrivOpsAuthzPure {
 
@@ -244,9 +245,15 @@ Decision authorize(PrivOpsPure::Verb v,
     // anchors) is host state a tenant has no business touching.
     // 1.1.122: add_pf_rule / remove_pf_rule left the arm (DenyHostFirewall
     // below): the anchor was the tenant's, its text was not checked.
+    // 1.1.127: a per-user caller's anchors are crate/<jail>_u<uid>
+    // (FwLeasePure::jailAnchor). crate/<jail> let a tenant that named
+    // its jail like a root run's anchor (crate/<spec>_pid<pid> — the
+    // kernel names root's jail by its jid) flush that anchor.
     case V::FlushPfAnchor: {
-      const std::string jail = anchorJailName(req.anchor);
-      if (jail.empty()) return Decision::DenyForeignAnchor;
+      std::string jail;
+      unsigned long uid = 0;
+      if (!FwLeasePure::tenantAnchor(anchorJailName(req.anchor), jail, uid) || uid != env.uid)
+        return Decision::DenyForeignAnchor;
       Decision d = checkOwnedName(jail, env, lookup);
       return d == Decision::DenyForeignJailName ? Decision::DenyForeignAnchor : d;
     }
@@ -487,7 +494,7 @@ const char *decisionReason(Decision d) {
     case Decision::DenyUnownedPath:
       return "path is neither inside a jail owned by the caller nor inside the caller's per-user path prefix";
     case Decision::DenyForeignAnchor:
-      return "pf anchor is not a crate/<jail> anchor of a jail owned by the caller";
+      return "pf anchor is not a crate/<jail>_u<uid> anchor of a jail owned by the caller";   // 1.1.127
     case Decision::DenyUnownedJid:
       return "jid is not registered to the caller (exec_in_jail, set_jail_fw and set_jail_pf require a "
              "jail created through privops by the same operator)";   // 1.1.121, 1.1.122

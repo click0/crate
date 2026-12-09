@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "ctx.h"
+#include "fw_lease_pure.h"   // 1.1.127: kCratedFirstSlot
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -164,17 +165,22 @@ void FwSlots::unlock() {
   fd = -1;
 }
 
-unsigned FwSlots::allocate(pid_t pid) {
+unsigned FwSlots::allocate(pid_t pid, const std::set<unsigned> &taken) {
   if (!inMemory)
     readIntoMemory();
   garbageCollect();
   // find the lowest unused slot number
-  std::set<unsigned> usedSlots;
+  std::set<unsigned> usedSlots = taken;
   for (auto &kv : slots)
     usedSlots.insert(kv.second);
   unsigned slot = 0;
   while (usedSlots.count(slot))
     slot++;
+  // 1.1.127: root's slots end where crated's begin (FwLeasePure::
+  // kCratedFirstSlot) — a tenant's set_jail_fw rewrote a root jail's
+  // rule numbers when both books counted from 0
+  if (slot >= (unsigned)FwLeasePure::kCratedFirstSlot)
+    ERR2("ipfw slots", "no free ipfw slot for root's jails (" << FwLeasePure::kCratedFirstSlot << " in use)")
   slots[pid] = slot;
   changed = true;
   return slot;

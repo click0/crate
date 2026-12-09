@@ -6,6 +6,62 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.127] — 2026-12-09
+
+**Root's jails and crated keep one firewall book (TODO §1 HIGH, from the
+privops audit of 1.1.126).** Root's `crate run` never goes through crated
+(it has no privops socket at euid 0), and each side kept its own ipfw
+slots, its own users of the shared NAT 50000 and of the forwarding
+sysctls, and its own pf anchor names. On 1.1.126 in the FreeBSD 14.5 VM a
+tenant took a root jail off the network with nothing but its own `crate
+run`, and flushed a root run's pf anchor with two privops requests:
+- **Slots.** Both books counted from slot 0. A tenant's NAT jail drew
+  slot 0 while a root NAT jail held it, and crated's `set_jail_fw`
+  deleted the rule numbers it was about to use — rule 50001, root's
+  jail's outbound rule — and put the tenant's there.
+- **The shared NAT.** crated tore `nat 50000` down and set it up again
+  for its first user, and took it down with its last, whatever root's
+  jails still had in it. Root's last jail did the same to crated's
+  tenants.
+- **Forwarding.** A tenant's last jail restored `net.inet.ip.forwarding`
+  to 0 under root's running jails (and root's last jail under the
+  tenants').
+- **pf anchors.** A root run's anchor is `crate/<spec>_pid<pid>`, while
+  the kernel names root's jail by its jid. A tenant named its own jail
+  `<spec>_pid<pid>` and `flush_pf_anchor` emptied root's anchor;
+  `set_jail_pf` for that jail would have replaced it.
+
+On 1.1.127 the same steps leave the root jail's rules, `nat 50000` and
+forwarding alone (its DNS queries kept working in both orders), the
+tenant's jail takes slot 750 (rules 17501 / 57501), and the flush is a 403.
+
+**The privops group is still not a boundary against a hostile tenant**
+(TODO §1 lists what remains).
+
+- **Slots.** Root's jails take ipfw slots 0..749 (`Ctx::FwSlots`), crated
+  750..1499 (`FwLeasePure::kCratedFirstSlot`). Root's allocation also
+  skips any slot crated's book holds for a live jail, so a tenant lease
+  from before the upgrade keeps its slot.
+- **The shared NAT.** crated brings `nat 50000` up only when root's jails
+  do not have it up, and takes it down with its last user only when root's
+  jails do not use it (`Ctx::FwUsers`, read under its lock). Root's `crate
+  run` reads crated's book (`/var/db/crate/fw_leases.tsv`, leases of live
+  jails) under the same lock, so it neither re-creates the instance under
+  the tenants nor removes it while they use it.
+- **Forwarding and the bridge pfil sysctls.** A side's last user restores
+  a sysctl only when the other side has no user of it (root's
+  `/var/run/crate/ctx-forwarding`, crated's book). When the other side
+  does, the original value is forgotten and the sysctl stays on (TODO §1
+  LOW). crated switches them on and off under root's locks.
+- **pf anchors.** A per-user caller's anchor is `crate/<jail>_u<uid>`
+  (`FwLeasePure::jailAnchor`). `set_jail_pf` loads that one, and
+  `flush_pf_anchor` from a per-user caller takes only anchors of that
+  form for its own uid and its own jail. Root's anchors end in
+  `_pid<digits>` and never parse as a tenant's. A rootless `crate run`
+  takes the anchor's name from crated's reply and leaves the flush to the
+  lease's release. `crate clean` keeps a tenant's anchor while its jail
+  runs.
+
 ## [1.1.126] — 2026-12-09
 
 **The privops audit found two routes from the privops group to host

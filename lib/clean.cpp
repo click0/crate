@@ -1,6 +1,7 @@
 // Copyright (C) 2019 by Yuri Victorovich <github.com/yurivict>. All rights reserved.
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
+#include "fw_lease_pure.h"   // 1.1.127: tenant anchors
 #include "args.h"
 #include "auto_fw_pure.h"
 #include "ctx.h"
@@ -496,6 +497,12 @@ bool cleanCrates(const Args &args) {
         runningNames.insert(j.name);
       for (const auto &name : AutoFwPure::parseCrateAnchorJailNames(out)) {
         if (runningNames.count(name)) continue;
+        // 1.1.127: crated names a per-user jail's anchor <jail>_u<uid>
+        // (FwLeasePure::jailAnchor); it lives as long as that jail does
+        std::string tenantJail;
+        unsigned long tenantUid = 0;
+        if (FwLeasePure::tenantAnchor(name, tenantJail, tenantUid) && runningNames.count(tenantJail))
+          continue;
         // 1.1.72: the anchor is crate/<name>_pid<N>, but a root-path jail
         // is named by its jid in the kernel — the name test alone flushed
         // the SNAT, rdr and firewall policy of every running root jail.

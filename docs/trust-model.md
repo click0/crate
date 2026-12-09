@@ -159,7 +159,11 @@ differs by transport:
   gated like `destroy_jail`'s name (`DenyForeignAnchor` for another
   tenant's jail, for the root `crate` anchor and for any non-crate
   anchor). *1.1.122:* a per-user caller keeps `flush_pf_anchor` only;
-  the text verbs are `DenyHostFirewall` (see 3 below). `attach_zfs` /
+  the text verbs are `DenyHostFirewall` (see 3 below). *1.1.127:* a
+  per-user caller's anchor is `crate/<jail>_u<uid>` and it flushes only
+  those: a root run's anchor is `crate/<spec>_pid<pid>` while the kernel
+  names root's jail by its jid, so a tenant that named its jail so
+  flushed (or, through `set_jail_pf`, replaced) root's anchor. `attach_zfs` /
   `detach_zfs` gate the `jid` end as well as
   the dataset. The jid→owner registry is **reconciled** against the
   live kernel at startup and on every lookup hit (a jid that is gone or
@@ -234,7 +238,8 @@ remain uid-blind; the gate runs ahead of them.
 >    pool address (checked against `network_pool` and the caller's block
 >    of it), the NAT-mode epair (the jail's IPv6 is its peer's ULA), the
 >    `firewall:` policy on the caller's own epair halves, block-ip as
->    addresses only. The anchor's name is the jid's kernel name, the
+>    addresses only. The anchor's name is the jid's kernel name (a
+>    per-user caller's ends in `_u<uid>` since 1.1.127), the
 >    external interface and the host's IPv6 address are crated's own
 >    look at the host, an rdr6 host port goes through
 >    `rootless.inbound_ports` like an ipfw forward, and the anchor
@@ -264,11 +269,16 @@ remain uid-blind; the gate runs ahead of them.
 > tree (reachable from the host), run by the tenant from the host; and a
 > jid the tenant pre-claimed so that the registry handed it root's next
 > jail — which 1.1.126 closed (a nosuid mount of the per-user root, no
-> numeric jail names, the grace list only for an idle jid). Its other
-> findings are open in TODO §1: among them root's jails and crated
-> keeping separate firewall books, the jail's /dev reachable from the
-> host, 1.1.125's isolation being the caller's to ask for, and races
-> on interface names. 1.1.125 put the data plane between tenants in
+> numeric jail names, the grace list only for an idle jid). 1.1.127
+> put root's jails and crated on one firewall book: root's `crate run`
+> (which never goes through crated) takes ipfw slots below 750 and
+> crated the ones above, neither side brings the shared NAT up or down
+> while the other uses it, neither restores the forwarding sysctls
+> under the other's jails, and a tenant's pf anchors are its own
+> (`crate/<jail>_u<uid>`). Its other findings are open in TODO §1:
+> among them the jail's /dev reachable from the host, 1.1.125's
+> isolation being the caller's to ask for, and races on interface
+> names. 1.1.125 put the data plane between tenants in
 > place for a cooperating caller: a NAT-mode jail that asks for its
 > rules sends only from its own address and is not forwarded into
 > another jail's epair, and its epair is a `private` member of the

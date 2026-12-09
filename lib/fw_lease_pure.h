@@ -100,6 +100,13 @@ struct Transition {
 // OUT range. The daemon refuses an acquire beyond this with a clear
 // error instead of handing out a slot that would collide.
 constexpr int kMaxSlots = 1500;
+// 1.1.127 (the privops audit): root's `crate run` never goes through
+// crated (it has no privops socket at euid 0) and keeps its own slot
+// book (Ctx::FwSlots); crated kept this one. Both counted from 0, so a
+// tenant's set_jail_fw deleted and rewrote the rule numbers of a root
+// jail in the same slot. Root takes the slots below kCratedFirstSlot,
+// crated the ones from it up.
+constexpr int kCratedFirstSlot = 750;
 // 1.1.83: FreeBSD's JAIL_MAX. parse() took jids up to 65535 only, so a
 // lease of a later jail was written and then refused at the next start
 // of crated ("bad field value").
@@ -108,14 +115,15 @@ constexpr long long kMaxJid = 999999;
 Counts counts(const State &s);
 
 // Lowest slot >= 0 not held by any lease, or -1 when all are taken.
-int lowestFreeSlot(const State &s, int maxSlots = kMaxSlots);
+int lowestFreeSlot(const State &s, int maxSlots = kMaxSlots, int minSlot = 0);
 
 // Acquire (or re-acquire — idempotent per jid: an existing lease keeps
 // its slot and gains any newly requested references). `out` is the lease
 // after the call. Returns false with `err` set only when a slot was
 // requested and none is free.
 bool acquire(State &s, unsigned jid, bool wantSlot, bool want4, bool want6,
-             Entry &out, Transition &t, std::string &err, bool wantPfil = false);
+             Entry &out, Transition &t, std::string &err, bool wantPfil = false,
+             int minSlot = 0);   // 1.1.127: crated's book starts at kCratedFirstSlot
 
 // Release everything held by `jid`. `found` tells whether a lease
 // existed. The transition reports last4/last6 when the counts hit zero.
@@ -143,6 +151,18 @@ unsigned inboundClash(const State &s, unsigned jid, const IpfwJailPure::PortMap 
 // 1.1.122: "crate/<name>", the name a jail's (1..255 of [A-Za-z0-9_.-],
 // not starting with '.' or '-').
 bool isJailAnchor(const std::string &anchor);
+
+// 1.1.127 (the privops audit): the anchor crated loads for a jail. A
+// per-user caller's is crate/<name>_u<uid>: root's runs name their anchor
+// crate/<spec>_pid<pid> while the kernel names root's jail by its jid, so
+// a tenant that named its own jail <spec>_pid<pid> had set_jail_pf replace
+// root's anchor and flush_pf_anchor flush it. Root's anchors end in
+// _pid<digits>, a tenant's in _u<digits> — neither can be the other.
+std::string jailAnchor(const std::string &jailName, bool perUser, unsigned long uid);
+
+// 1.1.127: the jail name and uid of a per-user anchor, given the part
+// after "crate/" ("<jail>_u<uid>"); false for any other.
+bool tenantAnchor(const std::string &rest, std::string &jail, unsigned long &uid);
 
 // On-disk form (TSV):
 //   # crate fw leases v1
