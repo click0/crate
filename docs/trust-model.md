@@ -259,8 +259,12 @@ remain uid-blind; the gate runs ahead of them.
 > pins `set_iface_inet_addr` to a point-to-point prefix.
 >
 > **This is still not a full boundary against a hostile operator**, because
-> the rest of 3 remains: there is no per-uid quota, and nothing
-> separates one tenant's jails from another's on the data plane.
+> the rest of 3 remains: nothing separates one tenant's jails from
+> another's on the data plane. (1.1.124 added per-uid quotas —
+> crated.conf `rootless.quotas`: live epair pairs, the bridges a caller
+> created, the firewall slots of its jails, 64 / 8 / 64 by default, 429
+> past one — so one tenant can no longer take every fw slot or flood
+> the host with interfaces.)
 > (1.1.123 closed the bridge part: `bridge_add_member` and
 > `configure_iface` put a per-user caller's epair only on a bridge
 > listed in crated.conf `rootless.bridges` or one crate made — the
@@ -276,8 +280,8 @@ remain uid-blind; the gate runs ahead of them.
 > Handing an operator privops access is, for those verbs, still handing
 > them the old setuid `crate(1)`. Mutually distrusting operators get a
 > pool-scoped control socket or bearer token only (Plane 2). The
-> remaining step — per-uid quotas and data-plane isolation between
-> tenants — is tracked in TODO §1.
+> remaining step — data-plane isolation between tenants — is tracked
+> in TODO §1.
 
 ### Per-user namespacing is convenience, not a boundary
 

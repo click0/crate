@@ -88,6 +88,12 @@ PrivOpsAuthzPure::Owner IfaceOwnerRegistry::lookup(const std::string &ifname) co
   return o;
 }
 
+size_t IfaceOwnerRegistry::pairsOwnedBy(uint32_t uid) {
+  std::lock_guard<std::mutex> g(m_);
+  if (probe_ && IfaceOwnerRegistryPure::reconcile(entries_, probe_)) persistLocked_();
+  return IfaceOwnerRegistryPure::pairsOwnedBy(entries_, uid);
+}
+
 size_t IfaceOwnerRegistry::size() const {
   std::lock_guard<std::mutex> g(m_);
   return entries_.size();

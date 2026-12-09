@@ -239,6 +239,17 @@ log:
 #     - bridge0
 
 ##
+## 1.1.124: what one per-user caller may hold at once — the live epair
+## pairs it created, the bridges it created for itself, the firewall
+## slots its jails hold (of the host's 1500). A request past one gets
+## 429 naming the key; 0 lifts a limit. These are the defaults.
+#
+# quotas:
+#     epairs: 64
+#     bridges: 8
+#     fw_slots: 64
+
+##
 ## Equivalent nested form. Useful if you want to keep all rootless
 ## knobs grouped:
 #
@@ -252,6 +263,7 @@ log:
 #     share_source_prefixes: [/tmp/.X11-unix, /tmp/.ICE-unix]
 #     inbound_ports: ["8000-8999", 443]
 #     bridges: [bridge0]
+#     quotas: {epairs: 64, bridges: 8, fw_slots: 64}
 
 ##
 ## --- 0.9.14: privops Unix-socket listener (libnv transport) ---

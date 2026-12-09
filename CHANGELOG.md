@@ -6,6 +6,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.124] — 2026-12-09
+
+**One tenant in the privops group can no longer exhaust the host's
+interfaces or firewall slots (TODO §1 HIGH, the quota part). A per-user
+caller could create epair pairs and bridges without end and take every
+one of the 1500 firewall slots with its jails, leaving none for root or
+another tenant. Now crated holds each per-user caller to
+`rootless.quotas` in crated.conf: live epair pairs it created (64 by
+default), bridges it created for itself (8), and firewall slots its
+jails hold (64). A request past one gets 429 naming the key.**
+
+- **Epairs.** Counted from the interface-owner registry, reconciled
+  against the host first, so a pair that is gone does not count.
+- **Bridges.** Counted by crate's per-owner mark
+  (`crate-auto-bridge-u<uid>`, 1.1.123); the shared `network_pool`
+  bridge counts for nobody.
+- **Firewall slots.** `acquire_fw_lease` counts the slots of the leases
+  whose jid the jid-owner registry gives to the caller, after dropping
+  the leases of dead jails; a lease that has its slot already keeps it.
+- **crated.conf.** `rootless.quotas: {epairs, bridges, fw_slots}`; 0
+  lifts a limit. Root and a deployment without `rootless.per_user` are
+  not limited.
+- **Docs.** trust-model.md (and `.uk.md`): Plane 1's item 3 keeps the
+  data plane only; crated.8 CAVEATS; the sample config.
+- **TODO.** §1 keeps data-plane isolation. New (LOW): the epair pairs of
+  a killed `crate run` count toward the quota until torn down.
+
 ## [1.1.123] — 2026-12-09
 
 **A tenant in the privops group can no longer put its jail on any of

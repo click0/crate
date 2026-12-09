@@ -193,7 +193,8 @@ PrivOpsWirePure::DispatchResult handleSetIfaceInetAddr(const PrivOpsPure::SetIfa
 // 0.9.26: create an epair pair via libifconfig (with shell
 // fallback). The kernel assigns the next free unit number;
 // the response body carries the assigned A/B iface names.
-PrivOpsWirePure::DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &r);
+PrivOpsWirePure::DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &r,
+                                                  uint32_t uid = 0, bool perUser = false);   // 1.1.124
 
 // 1.1.39: ensure_user_root — create + chown /var/run/crate/<uid> for
 // the connection's peer uid. Takes the uid, not a request struct, so a
@@ -274,11 +275,15 @@ PrivOpsWirePure::DispatchResult handleCreateBridge(const PrivOpsPure::CreateBrid
 // 1.1.123 (TODO §1 HIGH): crated.conf rootless.bridges — the host bridges a
 // per-user caller may join besides the ones crate made (shared, or its own)
 void setBridgeAllowList(const std::vector<std::string> &bridges);
+// 1.1.124 (TODO §1 HIGH): crated.conf rootless.quotas — what one per-user
+// caller may hold at once (0 = no limit).
+void setQuotas(unsigned epairs, unsigned bridges, unsigned fwSlots);
 
 // 1.1.57: shared firewall state for NAT / bridge mode under rootless —
 // ipfw slot + forwarding refcount, owned by FwLeaseRegistry. 503 when
 // the daemon has no registry.
-PrivOpsWirePure::DispatchResult handleAcquireFwLease(const PrivOpsPure::AcquireFwLeaseReq &r);
+PrivOpsWirePure::DispatchResult handleAcquireFwLease(const PrivOpsPure::AcquireFwLeaseReq &r,
+                                                     uint32_t uid = 0, bool perUser = false);   // 1.1.124
 PrivOpsWirePure::DispatchResult handleReleaseFwLease(const PrivOpsPure::ReleaseFwLeaseReq &r);
 // 1.1.121: the jail's ipfw rules, composed by crated and kept with its lease.
 // perUser: the caller is a per-user tenant (rootless.inbound_ports, its

@@ -462,6 +462,15 @@ bridge, which every tenant shares, or one it created itself
 .Nm
 marks it with the creator's uid
 .Pc .
+Since 1.1.124 such a caller holds at most
+.Ar rootless.quotas
+of each kind at once: live epair pairs
+.Pq Ar epairs , No 64 by default ,
+bridges it created
+.Pq Ar bridges , No 8 ,
+and firewall slots of its jails
+.Pq Ar fw_slots , No 64 ;
+a request past one gets 429, and 0 lifts a limit.
 .El
 .Sh SEE ALSO
 .Xr crate 5 ,

@@ -153,6 +153,15 @@ struct Config {
   // and a deployment without rootless.per_user are not limited.
   std::vector<std::string> rootlessBridges;
 
+  // 1.1.124 (TODO §1 HIGH): what one per-user caller may hold at once —
+  // live epair pairs it created, bridges it created (its own mark), and
+  // firewall slots its jails' leases hold. `rootless.quotas` in
+  // crated.conf ({epairs, bridges, fw_slots}); 0 lifts a limit. Root and
+  // a deployment without rootless.per_user are not limited.
+  unsigned quotaEpairs = 64;
+  unsigned quotaBridges = 8;
+  unsigned quotaFwSlots = 64;
+
   // Master IPv4 CIDR + sub-prefix length for per-user network
   // allocation. See PerUserNetPure::composeIpv4. Empty master
   // disables v4 per-user (operator can still use v6).

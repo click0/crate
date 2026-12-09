@@ -43,8 +43,13 @@ class FwLeaseRegistry {
   // Returns an error string ("" on success) and fills `out`.
   // 1.1.85: wantPfil — a reference on net.link.bridge.pfil_member and
   // pfil_local_phys (a bridge jail with a `firewall:` policy).
+  // 1.1.124: slotQuota > 0 — the slots the leases of `sameOwner`'s jids
+  // hold (this jid's excepted) must stay below it for a new slot; a
+  // refusal sets *quotaHit.
   std::string acquire(unsigned jid, bool wantSlot, bool want4, bool want6, Result &out,
-                      bool wantPfil = false);
+                      bool wantPfil = false,
+                      const std::function<bool(unsigned jid)> &sameOwner = {},
+                      unsigned slotQuota = 0, bool *quotaHit = nullptr);
   Result release(unsigned jid);
 
   // Drop leases of dead jails (and restore the sysctls if that empties

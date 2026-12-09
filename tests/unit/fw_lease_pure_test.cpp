@@ -684,7 +684,48 @@ ATF_TEST_CASE_BODY(registry_owns_the_pf_anchor) {
   std::remove(path);
 }
 
+// 1.1.124: an operator's jails share its slot quota
+ATF_TEST_CASE_WITHOUT_HEAD(slot_quota_per_owner);
+ATF_TEST_CASE_BODY(slot_quota_per_owner) {
+  State s;
+  Entry a, b, c, d;
+  a.slot = 0; b.slot = 1; c.slot = 2; d.slot = -1; d.fwd4 = true;
+  s.leases[10] = a; s.leases[11] = b; s.leases[20] = c; s.leases[12] = d;
+  auto mine = [](unsigned jid) { return jid >= 10 && jid < 20; };   // 10, 11, 12 are the caller's
+  ATF_REQUIRE_EQ(slotsHeldBy(s, mine, 0), 2u);    // 12 holds no slot, 20 is another's
+  ATF_REQUIRE_EQ(slotsHeldBy(s, mine, 10), 1u);
+  ATF_REQUIRE_EQ(slotsHeldBy(s, {}, 0), 0u);
+
+  FwLeaseRegistry::SysctlIo io;
+  io.get = [](const char *) { return 1; };
+  io.set = [](const char *, int) {};
+  const char *path = "fw_leases_quota.tsv";
+  std::remove(path);
+  FwLeaseRegistry reg(path, io);
+  reg.setLiveProbe([](unsigned) { return true; });
+  FwLeaseRegistry::Result r;
+  bool hit = true;
+  ATF_REQUIRE_EQ(reg.acquire(10, true, false, false, r, false, mine, 2, &hit), std::string());
+  ATF_REQUIRE(!hit);
+  ATF_REQUIRE_EQ(reg.acquire(11, true, false, false, r, false, mine, 2, &hit), std::string());
+  ATF_REQUIRE_EQ(reg.acquire(20, true, false, false, r, false, [](unsigned j) { return j >= 20; }, 2, &hit),
+                 std::string());   // another operator's own count
+  // the third slot of the caller: refused, and said to be the quota
+  ATF_REQUIRE(!reg.acquire(12, true, false, false, r, false, mine, 2, &hit).empty());
+  ATF_REQUIRE(hit);
+  // a lease without a slot is not limited; one that has its slot keeps it
+  ATF_REQUIRE_EQ(reg.acquire(12, false, true, false, r, false, mine, 2, &hit), std::string());
+  ATF_REQUIRE_EQ(reg.acquire(11, true, true, false, r, false, mine, 2, &hit), std::string());
+  ATF_REQUIRE_EQ(r.slot, 1);
+  // a release frees one; 0 is no limit
+  reg.release(10);
+  ATF_REQUIRE_EQ(reg.acquire(13, true, false, false, r, false, mine, 2, &hit), std::string());
+  ATF_REQUIRE_EQ(reg.acquire(14, true, false, false, r, false, mine, 0, &hit), std::string());
+  std::remove(path);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, slot_quota_per_owner);   // 1.1.124
   ATF_ADD_TEST_CASE(tcs, registry_owns_the_pf_anchor);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, acquire_allocates_lowest_slot_and_counts);
   ATF_ADD_TEST_CASE(tcs, release_reports_last_and_unknown);

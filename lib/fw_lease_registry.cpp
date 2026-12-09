@@ -42,7 +42,9 @@ FwLeaseRegistry::FwLeaseRegistry(std::string path, SysctlIo io)
 }
 
 std::string FwLeaseRegistry::acquire(unsigned jid, bool wantSlot, bool want4, bool want6,
-                                     Result &out, bool wantPfil) {
+                                     Result &out, bool wantPfil,
+                                     const std::function<bool(unsigned)> &sameOwner,
+                                     unsigned slotQuota, bool *quotaHit) {
   std::lock_guard<std::mutex> g(m_);
   // 1.1.87: drop the leases of jails that died without a clean stop
   // (no release_fw_lease) before taking a new one. Until now that only
@@ -53,6 +55,19 @@ std::string FwLeaseRegistry::acquire(unsigned jid, bool wantSlot, bool want4, bo
   // the last to hold. The jail we are acquiring for is live, so it is
   // never the one dropped.
   reconcileLocked_();
+  // 1.1.124: a per-user caller's jails share its slot quota; a lease that
+  // has its slot already is not asking for another
+  if (quotaHit) *quotaHit = false;
+  if (wantSlot && slotQuota > 0 && sameOwner) {
+    auto it = state_.leases.find(jid);
+    const bool hasSlot = it != state_.leases.end() && it->second.slot >= 0;
+    const unsigned held = FwLeasePure::slotsHeldBy(state_, sameOwner, jid);
+    if (!hasSlot && held >= slotQuota) {
+      if (quotaHit) *quotaHit = true;
+      return "the operator's jails hold " + std::to_string(held) + " firewall slots already (quota "
+           + std::to_string(slotQuota) + ")";
+    }
+  }
   FwLeasePure::Entry e;
   FwLeasePure::Transition t;
   std::string err;
