@@ -6,7 +6,10 @@
 
 #include <fcntl.h>
 #include <pwd.h>
+#include <sys/mount.h>   // 1.1.126: statfs, getmntinfo, nmount
+#include <sys/param.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -50,6 +53,34 @@ std::string ensurePerUserRoot(uint32_t uid) {
   return "";
 }
 
+std::string ensurePerUserRootNosuid(uint32_t uid) {
+  if (uid == 0) return "";
+  if (auto e = ensurePerUserRoot(uid); !e.empty()) return e;
+  const std::string dir = RuntimePathsPure::perUserRoot(uid);
+  struct statfs sf{};
+  if (::statfs(dir.c_str(), &sf) != 0)
+    return "statfs(" + dir + "): " + std::strerror(errno);
+  if ((sf.f_flags & MNT_NOSUID) && dir == sf.f_mntonname) return "";   // in place
+  // something mounted under it already (a jail of an older crated)?
+  struct statfs *mnts = nullptr;
+  int n = ::getmntinfo(&mnts, MNT_NOWAIT);
+  const std::string under = dir + "/";
+  for (int i = 0; i < n; i++)
+    if (std::strncmp(mnts[i].f_mntonname, under.c_str(), under.size()) == 0)
+      return dir + " is not a nosuid mount yet and has mounts under it (" +
+             std::string(mnts[i].f_mntonname) + "): stop this user's jails once, then run again";
+  char fstype[] = "fstype", nullfs[] = "nullfs", fspath[] = "fspath", target[] = "target";
+  std::string d1 = dir, d2 = dir;
+  struct iovec iov[] = {
+    {fstype, sizeof fstype}, {nullfs, sizeof nullfs},
+    {fspath, sizeof fspath}, {d1.data(), d1.size() + 1},
+    {target, sizeof target}, {d2.data(), d2.size() + 1},
+  };
+  if (::nmount(iov, sizeof iov / sizeof iov[0], MNT_NOSUID) != 0)
+    return "nmount(nullfs " + dir + ", nosuid): " + std::strerror(errno);
+  return "";
+}
+
 bool appendPerUserAuditLine(uint32_t uid, const std::string &jsonLine) {
   // Skip the no-uid case silently — caller's choice not to wire
   // uid context yet (e.g. main bearer-token API in 0.9.13).
@@ -77,9 +108,18 @@ bool appendPerUserAuditLine(uint32_t uid, const std::string &jsonLine) {
   // slots, and 64 of them locked privops out for everyone. Non-blocking,
   // a reader-less FIFO is ENXIO and one with a reader is refused by the
   // fstat below; a regular file is unaffected.
+  // 1.1.126 (the privops audit): the file goes to the operator only when
+  // crated created it here (O_EXCL). An existing root-owned file with one
+  // link could be a host file the operator hard-linked in after its
+  // original name was gone, and fchown handed it over.
+  bool created = true;
   int fd = ::open(path.c_str(),
-                  O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
+                  O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
                   0600);
+  if (fd < 0 && errno == EEXIST) {
+    created = false;
+    fd = ::open(path.c_str(), O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+  }
   if (fd < 0) {
     std::fprintf(stderr,
         "audit_per_user: open(%s) failed: %s\n",
@@ -95,7 +135,7 @@ bool appendPerUserAuditLine(uint32_t uid, const std::string &jsonLine) {
     ::close(fd);
     return false;
   }
-  if (fst.st_uid != (uid_t)uid)
+  if (created && fst.st_uid != (uid_t)uid)
     (void)::fchown(fd, (uid_t)uid, (gid_t)-1);
 
   // One line + '\n'. POSIX guarantees append-mode writes <= PIPE_BUF

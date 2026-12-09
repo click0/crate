@@ -48,21 +48,73 @@ The bhyve/VM track is in TODO2.
       with auto_create_bridge and a renamed bridge (e.g. "lan0") gets a
       clear 400 under rootless — needs create + `name` rename in the
       daemon if that is wanted.
-* (MED, left open by 1.1.125) the known routes from the privops group
-  to the host closed one by one for a per-user split — 1.1.86 the
-  filesystem / jail / devfs ones, 1.1.121 free-form ipfw, 1.1.122
-  free-form pf, 1.1.123 any host bridge, 1.1.124 quotas, 1.1.125 the
-  data plane between tenants (trust-model.md Plane 1). What has not been
-  done since is a fresh audit of every verb against a hostile per-user
-  caller; until one finds nothing, the privops group stays for trusted
-  operators (CLAUDE.md) and mutually distrusting ones get a pool-scoped
-  control socket or token.
-* (LOW, bug hunt 1.1.71) a rootless ZFS jail is created with
-  allow.mount.zfs=true, so jail root can `zfs mount` its own
-  (attach_zfs-gated) dataset in-jail, bypassing the nosuid crate puts on
-  privops mounts. Check on 14.5 whether such a mountpoint is reachable
-  from the host and, if so, pin it nosuid or refuse in-jail zfs mounts
-  under per-user.
+* (HIGH, the privops audit of 1.1.126) the privops group is still not a
+  boundary against a hostile per-user caller (CLAUDE.md, trust-model.md
+  Plane 1). The audit of every verb found two routes to host root that
+  1.1.126 closed (a setuid-root file the jail's root left in the tenant's
+  tree, run from the host; a jid a tenant pre-claimed through the
+  registry's grace list) and more. Open, worst first:
+    - root's `crate run` never uses privops (chooseSocketPath, euid 0),
+      so root's jails and crated keep separate books: ipfw slots and the
+      shared NAT 50000 (a tenant's set_jail_fw deletes the rule numbers
+      of root's jail in its slot, release_fw_lease takes root's shared
+      NAT down), the forwarding sysctl refcounts, and pf anchors (root's
+      anchor is crate/<spec>_pid<pid> while the kernel names root's jail
+      by its jid: a tenant names its jail so and flushes or replaces
+      that anchor). One book for both.
+    - 1.1.125's isolation is the caller's to ask for: set_jail_fw writes
+      the anti-spoof / no-jail-to-jail rules for the epair the request
+      names, and a tenant that names another one (or never calls it)
+      has none. crated must put them on every per-user epair itself.
+    - the jail's /dev is reachable from the host through the tenant's
+      tree: the jail's root chowns /dev/bpf, the tenant opens it from
+      the host — bpf in the host's vnet (sniff / inject on its NICs).
+      The jail should run from a root-only view of the tree.
+    - an in-jail ZFS mount (allow.mount.zfs + attach_zfs) carries the
+      dataset's own setuid property under the tenant's tree, past the
+      nosuid of 1.1.126. Check on 14.5; pin setuid=off or refuse.
+    - configure_iface joins the DERIVED host half to the bridge after
+      running the jail's own ifconfig (no timeout): a tenant holds the
+      request, tears its epair down, and the next epair of that unit
+      (root's, another tenant's) joins the tenant's bridge, non-private.
+    - create_bridge takes any free bridge<N>/crate<N> name, crate0 (the
+      pool bridge) after a reboot or before root's auto_create included.
+    - set_iface_inet_addr takes any address with a /31: the host's
+      resolver, or another tenant's pool address, becomes a more
+      specific route into the tenant's epair.
+* (MED, the privops audit of 1.1.126)
+    - an `admin` token with `pools` reaches /api/v1/privops as uid 0
+      (the per-user gate never runs); ws-console needs admin, so a
+      tenant given a console gets privops.
+    - quotas that do not hold: the loginclass umbrella is not applied
+      to exec_in_jail's children (no LOGIN_SETLOGINCLASS, and the jail's
+      root may setloginclass); clear_rctl / set_jail_cpuset lift the
+      jail's limits; mount_tmpfs has no size or count limit; the epair
+      quota drops a pair whose a half was configure_iface'd into a jail;
+      create_bridge on an existing name leaves an unmarked bridge;
+      `description crate-auto-bridge-u<uid>` on any interface counts
+      against that uid's bridge quota; parallel requests pass a quota
+      together.
+    - exec_in_jail's child is traceable by the jail's root before
+      execve (login.conf is read after jail_attach; a FIFO parks it):
+      PT_IO reads crated's memory. procctl(PROC_TRACE_CTL) and the
+      login caps before attach; closefrom in JailExec::signalAll.
+    - reclaim_iface_from_vnet and destroy_jail return interfaces under
+      names the jail's root chose (an epair<next>a squats the cloner;
+      lo0 / tun / gif made in the vnet come back to the host).
+    - set_iface_mac takes any unicast MAC (the router's, on a shared
+      bridge).
+    - mount_nullfs passes the source to nmount by its path: a component
+      swapped between the check and the mount mounts another directory
+      until the post-check unmounts it.
+* (LOW, the privops audit of 1.1.126) the HTTP privops path skips the
+  libnv path's post-dispatch hooks (devfs ruleset reservation, the
+  registries); the fw lease live probe ignores the jail's name (a lease
+  can stick to a reused jid after a reboot); libnv nvlist_destroy
+  recursion on a deeply nested request (crated's stack); destroy_jail
+  without force runs `jail -r NAME`, which reads /etc/jail.conf (a
+  tenant jail named like a stopped jail.conf entry runs its exec.*
+  hooks); validateIfaceName lets a name start with '-'.
 * (LOW, left open by 1.1.125) the data plane between tenants is closed
   on the direct paths only: a jail on the shared network_pool bridge can
   still reach another there through the host (a route via its gateway:

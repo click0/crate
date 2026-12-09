@@ -991,7 +991,24 @@ ATF_TEST_CASE_BODY(pf_text_verbs_closed_set_jail_pf_gated) {
   ATF_REQUIRE(authorize(Verb::SetJailPf, req({}, 78), e, l) == Decision::DenyUnownedJid);
 }
 
+// 1.1.126 (the privops audit): a per-user split without a zfs prefix
+// gave every dataset to every caller
+ATF_TEST_CASE_WITHOUT_HEAD(zfs_fails_closed_without_a_prefix);
+ATF_TEST_CASE_BODY(zfs_fails_closed_without_a_prefix) {
+  auto e = env1000();
+  e.zfsPrefix.clear();
+  Request rq;
+  rq.dataset = "zroot/crate-tenants/1001/web";   // another tenant's
+  rq.jid = 77;
+  for (Verb v : {Verb::AttachZfs, Verb::DetachZfs})
+    ATF_REQUIRE(authorize(v, rq, e, fixedOwner(77, "web", 1000)) == Decision::DenyForeignDataset);
+  // no per-user split at all (no path_master_prefix): as before
+  e.pathMasterPrefix.clear();
+  ATF_REQUIRE(authorize(Verb::AttachZfs, rq, e, fixedOwner(77, "web", 1000)) == Decision::Allow);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, zfs_fails_closed_without_a_prefix);   // 1.1.126
   ATF_ADD_TEST_CASE(tcs, ipfw_verbs_closed_set_jail_fw_gated);   // 1.1.121
   ATF_ADD_TEST_CASE(tcs, pf_text_verbs_closed_set_jail_pf_gated);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, devfs_rules_only_private_range);          // 1.1.70

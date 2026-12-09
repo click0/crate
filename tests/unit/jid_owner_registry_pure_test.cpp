@@ -305,6 +305,12 @@ ATF_TEST_CASE_BODY(grace_lets_owner_clean_up_just_destroyed_jail) {
   const char *path = "jid_owners_grace.tsv";
   std::remove(path);
   JidOwnerRegistry reg(path);
+  // 1.1.126: the grace list answers only with the in-use probes set, and
+  // only for a jid / name nothing holds now
+  std::set<unsigned> liveJids;
+  std::set<std::string> liveNames;
+  reg.setInUseProbes([&liveJids](unsigned j) { return liveJids.count(j) > 0; },
+                     [&liveNames](const std::string &n) { return liveNames.count(n) > 0; });
   reg.recordCreate(7, 1000, "web_pid7", "/var/run/crate/1000/jail-web");
   ATF_REQUIRE(reg.lookupByJid(7).known);
   ATF_REQUIRE(reg.forgetByJid(7));
@@ -332,6 +338,7 @@ ATF_TEST_CASE_BODY(grace_lets_owner_clean_up_just_destroyed_jail) {
   const char *p2 = "jid_owners_grace2.tsv";
   std::remove(p2);
   JidOwnerRegistry reg2(p2);
+  reg2.setInUseProbes([](unsigned) { return false; }, [](const std::string &) { return false; });
   reg2.recordCreate(5, 1000, "web_pid5", "/var/run/crate/1000/jail-w5");
   bool alive = true;
   reg2.setLiveProbe([&alive](unsigned, const JidOwnerRegistryPure::Entry &) { return alive; });
@@ -342,6 +349,35 @@ ATF_TEST_CASE_BODY(grace_lets_owner_clean_up_just_destroyed_jail) {
   auto g2 = reg2.lookupByName("web_pid5");   // still owned via grace
   ATF_REQUIRE(g2.known); ATF_REQUIRE_EQ(g2.uid, 1000u);
   std::remove(p2);
+}
+
+// 1.1.126 (the privops audit): a tenant created and destroyed a jail on
+// the jid (or with the name) root's next jail took; the tombstone handed
+// root's jail to the tenant. Not while anything holds that jid / name.
+ATF_TEST_CASE_WITHOUT_HEAD(grace_not_for_a_jid_another_jail_holds);
+ATF_TEST_CASE_BODY(grace_not_for_a_jid_another_jail_holds) {
+  const char *path = "jid_owners_grace3.tsv";
+  std::remove(path);
+  JidOwnerRegistry reg(path);
+  std::set<unsigned> liveJids;
+  std::set<std::string> liveNames;
+  reg.setInUseProbes([&liveJids](unsigned j) { return liveJids.count(j) > 0; },
+                     [&liveNames](const std::string &n) { return liveNames.count(n) > 0; });
+  reg.recordCreate(4, 1002, "x_pid4", "/var/run/crate/1002/jx");
+  ATF_REQUIRE(reg.forgetByJid(4));
+  ATF_REQUIRE(reg.lookupByJid(4).known);          // its own teardown, nothing on jid 4
+  liveJids.insert(4);                             // root's jail took jid 4 (not recorded)
+  ATF_REQUIRE(!reg.lookupByJid(4).known);
+  liveNames.insert("x_pid4");
+  ATF_REQUIRE(!reg.lookupByName("x_pid4").known);
+  // without the probes the grace list answers nothing
+  JidOwnerRegistry bare("jid_owners_grace4.tsv");
+  bare.recordCreate(6, 1002, "y", "/var/run/crate/1002/jy");
+  ATF_REQUIRE(bare.forgetByJid(6));
+  ATF_REQUIRE(!bare.lookupByJid(6).known);
+  ATF_REQUIRE(!bare.lookupByName("y").known);
+  std::remove(path);
+  std::remove("jid_owners_grace4.tsv");
 }
 
 // 1.1.96: byName / byPath skip rows of jails that are gone instead of
@@ -421,5 +457,6 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, reconcile_drops_dead_and_renamed_keeps_live);
   ATF_ADD_TEST_CASE(tcs, reconcile_without_probe_is_noop);
   ATF_ADD_TEST_CASE(tcs, grace_lets_owner_clean_up_just_destroyed_jail);
+  ATF_ADD_TEST_CASE(tcs, grace_not_for_a_jid_another_jail_holds);   // 1.1.126
   ATF_ADD_TEST_CASE(tcs, lookups_skip_stale_rows);
 }

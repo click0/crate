@@ -258,15 +258,21 @@ remain uid-blind; the gate runs ahead of them.
 > narrows `create_jail` (no `enforce_statfs=0`) and
 > pins `set_iface_inet_addr` to a point-to-point prefix.
 >
-> **The known routes of 3 are closed for a per-user split since 1.1.125;
-> that is not yet a claim of a full boundary against a hostile
-> operator** — no fresh audit of every verb has been done since (TODO
-> §1). 1.1.125 closed the data plane between tenants: a per-user
-> caller's NAT-mode jail sends only from its own address and is not
-> forwarded into another jail's epair (crated's rules, ahead of every
-> slot), and its epair is a `private` member of the shared `network_pool`
-> bridge and of a listed one, so tenants' jails do not meet there at
-> layer 2. (1.1.124 added per-uid quotas —
+> **This is still not a boundary against a hostile operator.** The
+> audit of every verb in 1.1.126 found two routes to host root on
+> 1.1.125 — a setuid-root file the jail's root left in the tenant's own
+> tree (reachable from the host), run by the tenant from the host; and a
+> jid the tenant pre-claimed so that the registry handed it root's next
+> jail — which 1.1.126 closed (a nosuid mount of the per-user root, no
+> numeric jail names, the grace list only for an idle jid). Its other
+> findings are open in TODO §1: among them root's jails and crated
+> keeping separate firewall books, the jail's /dev reachable from the
+> host, 1.1.125's isolation being the caller's to ask for, and races
+> on interface names. 1.1.125 put the data plane between tenants in
+> place for a cooperating caller: a NAT-mode jail that asks for its
+> rules sends only from its own address and is not forwarded into
+> another jail's epair, and its epair is a `private` member of the
+> shared `network_pool` bridge and of a listed one. (1.1.124 added per-uid quotas —
 > crated.conf `rootless.quotas`: live epair pairs, the bridges a caller
 > created, the firewall slots of its jails, 64 / 8 / 64 by default, 429
 > past one — so one tenant can no longer take every fw slot or flood
@@ -283,12 +289,11 @@ remain uid-blind; the gate runs ahead of them.
 > `rdr` of a host port, `route-to` / `dup-to`.) Before those releases
 > each of them reached the host and through it every tenant.
 >
-> Until that audit, handing an operator privops access is treated as
-> handing them the old setuid `crate(1)`. Mutually distrusting operators
-> get a pool-scoped control socket or bearer token only (Plane 2). The
-> audit, and the LOW leftovers of the data plane (a route through the
-> pool bridge's gateway, a NAT jail to a pool-bridge jail through the
-> host), are tracked in TODO §1.
+> Handing an operator privops access is treated as handing them the old
+> setuid `crate(1)`. Mutually distrusting operators
+> get a pool-scoped control socket or a `viewer` token only (Plane 2;
+> an `admin` token with `pools` still reaches privops — TODO §1). The
+> audit's open findings are tracked in TODO §1.
 
 ### Per-user namespacing is convenience, not a boundary
 

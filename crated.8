@@ -10,7 +10,7 @@
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
 .\"
-.Dd December 8, 2026
+.Dd December 9, 2026
 .Dt CRATED 8
 .Os
 .Sh NAME
@@ -478,6 +478,23 @@ is a
 member of the
 .Ar network_pool
 bridge and of a listed one.
+Since 1.1.126
+.Pa /var/run/crate/<uid>
+is a nosuid mount of its own,
+.Nm
+sets
+.Va security.bsd.hardlink_check_uid
+and
+.Va hardlink_check_gid
+to 1, a per-user caller's read-write share must come from a nosuid file
+system, and its jails get neither
+.Cm allow.sysvipc , allow.quotas , allow.mlock
+nor more than 16
+.Cm children.max ;
+the devfs rulesets it may use are
+.Ar rootless.devfs_rulesets
+.Pq 4 by default .
+The privops audit of 1.1.126 lists what is still open in TODO \(sc1.
 .El
 .Sh SEE ALSO
 .Xr crate 5 ,

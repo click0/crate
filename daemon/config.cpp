@@ -227,6 +227,18 @@ Config Config::load(const std::string &path) {
       cfg.rootlessBridges.push_back(name);
     }
   };
+  // 1.1.126: the devfs rulesets a per-user caller may use
+  auto readDevfsRulesets = [&cfg](const YAML::Node &n) {
+    if (!n["devfs_rulesets"]) return;
+    if (!n["devfs_rulesets"].IsSequence())
+      throw std::runtime_error("devfs_rulesets: expected a list of ruleset numbers");
+    cfg.rootlessDevfsRulesets.clear();
+    for (const auto &v : n["devfs_rulesets"]) {
+      long long r = v.as<long long>();
+      if (r < 1 || r > 65535) throw std::runtime_error("devfs_rulesets: expected 1..65535");
+      cfg.rootlessDevfsRulesets.push_back((unsigned)r);
+    }
+  };
   // 1.1.124: per-user quotas
   auto readQuotas = [&cfg](const YAML::Node &n) {
     if (!n["quotas"]) return;
@@ -265,6 +277,7 @@ Config Config::load(const std::string &path) {
     readInboundPorts(rl);   // 1.1.121
     readBridges(rl);        // 1.1.123
     readQuotas(rl);         // 1.1.124
+    readDevfsRulesets(rl);  // 1.1.126
   }
   // Top-level shorthand (avoids the `rootless:` block for operators
   // who only flip the toggle without changing pools).
@@ -274,7 +287,7 @@ Config Config::load(const std::string &path) {
                           "network_master_cidr_v4", "network_sub_prefix_len_v4",
                           "network_master_cidr_v6", "network_sub_prefix_len_v6",
                           "share_source_prefixes", "inbound_ports",   // 1.1.121
-                          "bridges", "quotas"})                       // 1.1.123, 1.1.124
+                          "bridges", "quotas", "devfs_rulesets"})     // 1.1.123..1.1.126
       if (rl[k] && root[k])
         std::cerr << "crated.conf: both rootless." << k << " and top-level " << k
                   << " are set — the top-level value wins" << std::endl;
@@ -295,6 +308,7 @@ Config Config::load(const std::string &path) {
   readInboundPorts(root);
   readBridges(root);         // 1.1.123
   readQuotas(root);          // 1.1.124
+  readDevfsRulesets(root);   // 1.1.126
 
   // 0.9.14: privops Unix-socket listener (libnv transport).
   // Top-level form `privops_socket: ...` and nested form

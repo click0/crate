@@ -16,7 +16,7 @@
 .\"    without specific prior written permission.
 .\"
 .\"
-.Dd December 8, 2026
+.Dd December 9, 2026
 .Dt CRATE 5
 .Os
 .Sh NAME
@@ -750,6 +750,15 @@ The same holds for
 .Sy files/share
 and
 .Sy tmpfs .
+Under a per-user
+.Xr crated 8 ,
+since 1.1.126, a read-write share must come from a file system mounted
+nosuid
+.Pq the user's own Pa /var/run/crate/<uid> No is one ;
+a home on the root file system is shared
+.Li :ro
+or the run is refused with the reason: the jail's root could leave a
+setuid-root binary there for the host.
 .It Sy files/share
 Files shared between host and jail.
 Same format as

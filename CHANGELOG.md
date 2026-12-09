@@ -6,6 +6,70 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.126] — 2026-12-09
+
+**The privops audit found two routes from the privops group to host
+root, and this release closes them (TODO §1). Both ran on 1.1.125 in the
+FreeBSD 14.5 VM with nothing but crate's own commands:**
+- **A setuid file from the jail tree.** A per-user operator's jail trees
+  live in /var/run/crate/<uid>, which it owns and reaches from the host,
+  on a file system that honours setuid. Its jail's root (`crate console
+  -u root`) made a copy of sh setuid-root there, and the operator ran it
+  from the host: `euid=0`, /etc/master.passwd read.
+- **A pre-claimed jid.** `create_jail name=<digits>` makes the kernel use
+  that number as the jid. After `destroy_jail` the jid-owner registry's
+  grace list kept answering "the operator's" for it — also once root's
+  next jail had taken that jid. `exec_in_jail` into root's jail ran as
+  root there, on the host's files.
+
+**The privops group is still not a boundary against a hostile tenant:**
+the audit's other findings are in TODO §1, worst first.
+
+- **The per-user root is a nosuid mount.** crated mounts
+  /var/run/crate/<uid> over itself with nosuid (nullfs) at
+  `ensure_user_root` and before a per-user `create_jail`. A setuid file
+  under it no longer runs as its owner, from the host or in a jail. A
+  hard link of a host file into it is EXDEV. It is refused while mounts
+  from an older crated are under it (stop that user's jails once).
+  `unmount_nullfs` of the per-user root itself is refused.
+- **Hard links.** Under `rootless.per_user` crated sets
+  `security.bsd.hardlink_check_uid` and `hardlink_check_gid` to 1: a
+  tenant links only its own files.
+- **Jail names.** A per-user caller's jail name may not be all digits (a
+  jid) or contain a dot (a child of another jail).
+- **The registry's grace list** answers only for a jid or name no jail
+  holds now, and not at all without crated's probes.
+- **Read-write shares.** A per-user caller's read-write share must come
+  from a nosuid file system (its own tree is one). A home on the root
+  file system is shared read-only, or the run is refused with the
+  reason: the jail's root could leave a setuid-root binary there. The
+  GUI's shares were read-only already.
+- **Jail parameters.** A per-user caller no longer gets:
+  - `allow.sysvipc` (every SysV IPC object of the host);
+  - `allow.quotas` (quotas on shared file systems);
+  - `allow.mlock` (host memory);
+  - `children.max` above 16.
+- **devfs.**
+  - `mount_devfs` mounts with the `ruleset=4` option, and refuses when
+    ruleset 4 is not loaded. Before, the new /dev was every device of
+    the host until devfs(8) restricted it a moment later.
+  - A per-user caller applies or includes only rulesets listed in the
+    new crated.conf `rootless.devfs_rulesets` (4 by default). Any number
+    was taken, an operator's set that unhides disks among them.
+- **ZFS.** `attach_zfs` / `detach_zfs` fail closed under a per-user
+  split without `zfs_master_prefix`. Every dataset counted as the
+  caller's.
+- **exec_in_jail** stdio is a terminal, pipe, socket or regular file.
+  (A directory was refused by FreeBSD 14's jail_attach already.)
+- **The per-user audit file** goes to the operator only when crated
+  created it.
+- **Docs.**
+  - trust-model.md (and `.uk.md`): the audit and what is open;
+  - crated.8 CAVEATS;
+  - crate.5 (shares under per-user);
+  - the sample config.
+- **TODO.** §1 HIGH / MED / LOW: the audit's open findings.
+
 ## [1.1.125] — 2026-12-09
 
 **One tenant's jails no longer reach another tenant's, and no longer

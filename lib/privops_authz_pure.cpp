@@ -223,6 +223,12 @@ Decision authorize(PrivOpsPure::Verb v,
   switch (v) {
     case V::AttachZfs:
     case V::DetachZfs: {
+      // 1.1.126 (the privops audit): under a per-user split without a
+      // zfs_master_prefix every dataset counted as the caller's — another
+      // tenant's could be attached to its jail and mounted, destroyed or
+      // sent from there. Fail closed, as 1.1.86 did for jids and paths.
+      if (env.zfsPrefix.empty() && !env.pathMasterPrefix.empty())
+        return Decision::DenyForeignDataset;
       if (!datasetOwned(req.dataset, env.zfsPrefix))
         return Decision::DenyForeignDataset;
       // 1.1.36: the jid end too — a caller could otherwise attach its

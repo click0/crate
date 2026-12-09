@@ -162,6 +162,11 @@ struct Config {
   unsigned quotaBridges = 8;
   unsigned quotaFwSlots = 64;
 
+  // 1.1.126 (the privops audit): the devfs rulesets a per-user caller may
+  // apply (terminal/devfs_ruleset with `devices: all`) or include —
+  // `rootless.devfs_rulesets`; 4 (devfsrules_jail) by default.
+  std::vector<unsigned> rootlessDevfsRulesets{4};
+
   // Master IPv4 CIDR + sub-prefix length for per-user network
   // allocation. See PerUserNetPure::composeIpv4. Empty master
   // disables v4 per-user (operator can still use v6).
