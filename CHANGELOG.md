@@ -31,6 +31,10 @@ run`, and flushed a root run's pf anchor with two privops requests:
   `<spec>_pid<pid>` and `flush_pf_anchor` emptied root's anchor;
   `set_jail_pf` for that jail would have replaced it.
 
+On 1.1.127 the same steps leave the root jail's rules, `nat 50000` and
+forwarding alone (its DNS queries kept working in both orders), the
+tenant's jail takes slot 750 (rules 17501 / 57501), and the flush is a 403.
+
 **The privops group is still not a boundary against a hostile tenant**
 (TODO §1 lists what remains).
 

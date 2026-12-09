@@ -494,7 +494,7 @@ const char *decisionReason(Decision d) {
     case Decision::DenyUnownedPath:
       return "path is neither inside a jail owned by the caller nor inside the caller's per-user path prefix";
     case Decision::DenyForeignAnchor:
-      return "pf anchor is not a crate/<jail> anchor of a jail owned by the caller";
+      return "pf anchor is not a crate/<jail>_u<uid> anchor of a jail owned by the caller";   // 1.1.127
     case Decision::DenyUnownedJid:
       return "jid is not registered to the caller (exec_in_jail, set_jail_fw and set_jail_pf require a "
              "jail created through privops by the same operator)";   // 1.1.121, 1.1.122
