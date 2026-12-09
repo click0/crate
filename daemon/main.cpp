@@ -267,6 +267,16 @@ int main(int argc, char **argv) {
         auto j = JailQuery::getJailByJid((int)jid);
         return j && !j->dying && j->name == e.name;
       });
+    // 1.1.126: the grace list answers only for a jid / name no jail holds
+    jidOwnerRegistry.setInUseProbes(
+      [](unsigned jid) {
+        auto j = JailQuery::getJailByJid((int)jid);
+        return j && !j->dying;
+      },
+      [](const std::string &name) {
+        auto j = JailQuery::getJailByName(name);
+        return j && !j->dying;
+      });
     if (size_t dropped = jidOwnerRegistry.reconcile())
       std::cerr << "crated: jid_owner_registry: dropped " << dropped
                 << " stale entr" << (dropped == 1 ? "y" : "ies")
@@ -337,6 +347,25 @@ int main(int argc, char **argv) {
     Crated::setInboundPortsConfig(config.rootlessInboundPorts);
     Crated::setBridgeAllowList(config.rootlessBridges);   // 1.1.123
     Crated::setQuotas(config.quotaEpairs, config.quotaBridges, config.quotaFwSlots);   // 1.1.124
+    Crated::setDevfsRulesetAllowList(config.rootlessDevfsRulesets);   // 1.1.126
+    // 1.1.126 (the privops audit): under a per-user split an operator's
+    // hard link to a host file it cannot write (security.bsd.
+    // hardlink_check_*=0, the FreeBSD default) let its jail's root write
+    // that file — into a shared home, or the tree before its nosuid mount
+    // existed. A tenant links only its own files from here on.
+    if (config.rootlessPerUser) {
+      for (const char *knob : {"security.bsd.hardlink_check_uid", "security.bsd.hardlink_check_gid"}) {
+        try {
+          if (Util::getSysctlInt(knob) != 1) {
+            Util::setSysctlInt(knob, 1);
+            std::cerr << "crated: rootless.per_user: " << knob << "=1" << std::endl;
+          }
+        } catch (const std::exception &e) {
+          std::cerr << "crated: rootless.per_user: could not set " << knob << "=1: " << e.what()
+                    << " — a tenant can hard-link host files it does not own" << std::endl;
+        }
+      }
+    }
     if (size_t dropped = fwLeaseRegistry.reconcile())
       std::cerr << "crated: fw_lease_registry: dropped " << dropped
                 << " lease" << (dropped == 1 ? "" : "s") << " of dead jails" << std::endl;

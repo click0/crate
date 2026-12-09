@@ -86,6 +86,13 @@ bool JidOwnerRegistry::forgetByName(const std::string &name) {
   return false;
 }
 
+void JidOwnerRegistry::setInUseProbes(std::function<bool(unsigned)> jidInUse,
+                                      std::function<bool(const std::string &)> nameInUse) {
+  std::lock_guard<std::mutex> g(m_);
+  jidInUse_ = std::move(jidInUse);
+  nameInUse_ = std::move(nameInUse);
+}
+
 void JidOwnerRegistry::setLiveProbe(JidOwnerRegistryPure::LiveProbe probe) {
   std::lock_guard<std::mutex> g(m_);
   probe_ = std::move(probe);
@@ -130,6 +137,9 @@ PrivOpsAuthzPure::Owner JidOwnerRegistry::lookupByJid(unsigned jid) const {
   }
   // 1.1.87: grace fallback — a just-destroyed jail, so its own owner's
   // trailing teardown (release_fw_lease) still authorizes.
+  // 1.1.126: only for a jid no jail holds now (another jail on it is not
+  // the forgotten one's)
+  if (!jidInUse_ || jidInUse_(jid)) return o;
   for (auto rit = recentlyForgotten_.rbegin(); rit != recentlyForgotten_.rend(); ++rit)
     if (rit->first == jid) { o.known = true; o.uid = rit->second.uid; break; }
   return o;
@@ -155,6 +165,8 @@ PrivOpsAuthzPure::Owner JidOwnerRegistry::lookupByName(const std::string &name) 
   }
   // 1.1.87: grace fallback — the jail's own owner can still flush its
   // pf anchor (crate/<name>) right after destroy_jail forgot it.
+  // 1.1.126: only for a name no jail holds now
+  if (!nameInUse_ || nameInUse_(name)) return o;
   for (auto rit = recentlyForgotten_.rbegin(); rit != recentlyForgotten_.rend(); ++rit)
     if (rit->second.name == name) { o.known = true; o.uid = rit->second.uid; break; }
   return o;

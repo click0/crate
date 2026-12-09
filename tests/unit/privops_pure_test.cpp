@@ -1418,7 +1418,42 @@ ATF_TEST_CASE_BODY(set_jail_pf_validation) {
   ATF_REQUIRE(!parsePfPorts("-1", ports).empty());
 }
 
+// 1.1.126 (the privops audit): what a per-user caller's create_jail may
+// no longer carry, and the devfs rulesets it may use
+ATF_TEST_CASE_WITHOUT_HEAD(per_user_create_jail_narrowed);
+ATF_TEST_CASE_BODY(per_user_create_jail_narrowed) {
+  CreateJailReq r;
+  r.name = "web_pid42";
+  r.path = "/var/run/crate/1002/jail-web";
+  ATF_REQUIRE_EQ(validateCreateJail(r, true), std::string());
+  for (auto bad : {"77", "3", "web.x", "a.b.c"}) {
+    auto b = r; b.name = bad;
+    ATF_REQUIRE(!validateCreateJail(b, true).empty());
+    if (std::string(bad).find('.') == std::string::npos)
+      ATF_REQUIRE_EQ(validateCreateJail(b, false), std::string());   // root: as before
+  }
+  for (auto p : {"allow.sysvipc=1", "allow.sysvipc=true", "allow.quotas=1", "allow.mlock=true",
+                 "children.max=17", "children.max=999999999"}) {
+    ATF_REQUIRE(!validateJailParameters(p, true).empty());
+    ATF_REQUIRE_EQ(validateJailParameters(p, false), std::string());
+  }
+  for (auto ok : {"allow.sysvipc=0", "allow.mlock=false", "children.max=16", "children.max=0",
+                  "allow.raw_sockets=1 enforce_statfs=2"})
+    ATF_REQUIRE_EQ(validateJailParameters(ok, true), std::string());
+
+  const std::vector<unsigned> four{4};
+  ATF_REQUIRE_EQ(devfsRulesetRefusal(4, four), std::string());
+  ATF_REQUIRE(!devfsRulesetRefusal(5, four).empty());
+  ATF_REQUIRE(!devfsRulesetRefusal(4, {}).empty());
+  ATF_REQUIRE(devfsRulesetRefusal(5, four).find("rootless.devfs_rulesets") != std::string::npos);
+  ATF_REQUIRE_EQ(devfsIncludesRefusal({"hide", "include 4", "path null unhide"}, four), std::string());
+  ATF_REQUIRE(!devfsIncludesRefusal({"hide", "include 2"}, four).empty());
+  ATF_REQUIRE(!devfsIncludesRefusal({"include 65535"}, four).empty());
+  ATF_REQUIRE_EQ(devfsIncludesRefusal({"include 100"}, {4, 100}), std::string());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, per_user_create_jail_narrowed);   // 1.1.126
   ATF_ADD_TEST_CASE(tcs, set_jail_fw_validation);   // 1.1.121
   ATF_ADD_TEST_CASE(tcs, set_jail_pf_validation);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, exec_failure_text);

@@ -17,6 +17,7 @@
 #include "privops_authz_pure.h"
 
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -73,6 +74,14 @@ class JidOwnerRegistry {
   // a foreign caller (conservative) or an allow for its own owner.
   void setLiveProbe(JidOwnerRegistryPure::LiveProbe probe);
 
+  // 1.1.126 (the privops audit): "is any jail live with this jid / name".
+  // The grace list answers only for a jid / name nothing holds now: a jail
+  // the registry does not record (root's, jail.conf's) that took the jid or
+  // name of a forgotten tenant jail used to be handed to that tenant.
+  // Unset: the grace list does not answer at all (fail closed).
+  void setInUseProbes(std::function<bool(unsigned jid)> jidInUse,
+                      std::function<bool(const std::string &name)> nameInUse);
+
   // Drop every entry the probe rejects; returns the count. Called by
   // daemon/main.cpp right after loading the file, before the privops
   // listener starts. No-op without a probe.
@@ -82,6 +91,8 @@ class JidOwnerRegistry {
   std::string                              path_;
   JidOwnerRegistryPure::EntryMap           entries_;
   JidOwnerRegistryPure::LiveProbe          probe_;
+  std::function<bool(unsigned)>            jidInUse_;    // 1.1.126
+  std::function<bool(const std::string &)> nameInUse_;
   mutable std::mutex                       m_;
 
   // 1.1.87: a bounded, in-memory grace list of jails forgotten by

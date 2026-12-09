@@ -28,6 +28,16 @@
 
 namespace Crated {
 
+// 1.1.126 (the privops audit): the per-user root /var/run/crate/<uid> is
+// a nosuid mount of its own (nullfs over itself). The operator reaches
+// its jail trees from the host, and its jails' root wrote a setuid-root
+// binary there that the operator then ran on the host: root. A mount of
+// its own also makes a hard link of a host file into the tree EXDEV.
+// Mounted if it is not one yet; refused while something is mounted
+// under it (jails started by an older crated — their teardown unmounts
+// by path, which the new mount would hide). "" or the reason.
+std::string ensurePerUserRootNosuid(uint32_t uid);
+
 // Append a per-user audit line for a privops verb invocation.
 // Best-effort — never throws, returns true on successful write.
 //

@@ -461,6 +461,39 @@ std::string validateIpfwAction(const std::string &action) {
   return "unknown ipfw action";
 }
 
+// 1.1.126
+std::string devfsRulesetRefusal(unsigned ruleset, const std::vector<unsigned> &allowed) {
+  for (unsigned a : allowed)
+    if (a == ruleset) return "";
+  std::string list;
+  for (unsigned a : allowed) list += (list.empty() ? "" : ", ") + std::to_string(a);
+  return "devfs ruleset " + std::to_string(ruleset) + " is not one a per-user caller may use "
+         "(crated.conf rootless.devfs_rulesets: " + (list.empty() ? "none" : list) + ")";
+}
+
+std::string devfsIncludesRefusal(const std::vector<std::string> &rules,
+                                 const std::vector<unsigned> &allowed) {
+  for (const auto &rule : rules) {
+    std::istringstream is(rule);
+    std::string w0, w1, extra;
+    is >> w0 >> w1 >> extra;
+    if (w0 != "include") continue;
+    unsigned long n = 0;
+    if (w1.empty() || w1.size() > 5 || w1.find_first_not_of("0123456789") != std::string::npos)
+      return "include: ruleset number must be decimal";
+    n = std::strtoul(w1.c_str(), nullptr, 10);
+    if (auto e = devfsRulesetRefusal((unsigned)n, allowed); !e.empty()) return "include: " + e;
+  }
+  return "";
+}
+
+// 1.1.126
+bool allDigitsName(const std::string &s) {
+  if (s.empty()) return false;
+  for (char c : s) if (c < '0' || c > '9') return false;
+  return true;
+}
+
 // --- Per-verb validators ---
 
 namespace {
@@ -567,12 +600,39 @@ std::string validateJailParameters(const std::string &parameters, bool perUser) 
     if (perUser && key == "enforce_statfs" && val == "0")
       return "jail parameters: 'enforce_statfs=0' is not allowed for a per-user caller "
              "(it exposes every mount of the host)";
+    // 1.1.126 (the privops audit): what a per-user caller's jail root
+    // would hold over the host and the other tenants.
+    //  - allow.sysvipc is sysvshm/sysvsem/sysvmsg=inherit: every SysV IPC
+    //    object of the host (X11 MIT-SHM, databases), read/write/remove;
+    //  - allow.quotas sets quotas on file systems the host and other
+    //    jails share;
+    //  - allow.mlock wires host memory up to vm.max_user_wired;
+    //  - children.max lets jail root create persistent jails crated never
+    //    sees (kernel memory, the jid space) — a few are kept for nesting.
+    const bool truthy = val == "1" || val == "true";
+    if (perUser && truthy && (key == "allow.sysvipc" || key == "allow.quotas" || key == "allow.mlock"))
+      return "jail parameters: '" + key + "' is not allowed for a per-user caller (" +
+             (key == "allow.sysvipc" ? "it shares every SysV IPC object of the host"
+              : key == "allow.quotas" ? "it sets quotas on file systems the host shares"
+              : "it wires host memory") + ")";
+    if (perUser && key == "children.max" && std::stoul(val) > kPerUserMaxChildren)
+      return "jail parameters: 'children.max=" + val + "' is more than a per-user caller may have (" +
+             std::to_string(kPerUserMaxChildren) + ")";
   }
   return "";
 }
 
 std::string validateCreateJail(const CreateJailReq &r, bool perUser) {
   if (auto e = validateJailName(r.name); !e.empty()) return e;
+  // 1.1.126 (the privops audit): a per-user caller's jail name is a name.
+  // All digits, the kernel takes it as the jid to use — a tenant could
+  // pick the jids root's jails get next and own them through the
+  // registry's grace list; with a dot it names a child of another jail
+  // (another tenant's, root's).
+  if (perUser && allDigitsName(r.name))
+    return "jail name '" + r.name + "' is all digits (a jid); a per-user caller names its jails";
+  if (perUser && r.name.find('.') != std::string::npos)
+    return "jail name '" + r.name + "' has a dot (a child of another jail)";
   if (auto e = validateAbsolutePath(r.path); !e.empty()) return e;
   if (auto e = validateHostname(r.hostname); !e.empty()) return e;
   // `parameters` is the optional jail(8) parameter list. 1.1.35: it is

@@ -197,7 +197,7 @@ DispatchResult handleDetachZfs(const PrivOpsPure::DetachZfsReq &r) {
 
 // --- handleMountNullfs / handleUnmountNullfs ---
 
-DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r) {
+DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r, uint32_t uid, bool perUser) {
   // 1.1.35: both ends must be canonical. The target must exist for
   // nullfs anyway, so a symlink there is always caught; a source that
   // is a symlink is refused too (the authorizer judged the string).
@@ -224,6 +224,20 @@ DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r) {
   try {
     MountAt::Point at(r.target, MountAt::Walk::NoSymlinks);
     MountAt::Point source(r.source, MountAt::Walk::NoSymlinks);
+    // 1.1.126 (the privops audit): a per-user caller's read-write share
+    // comes from a nosuid file system only. Its jails' root writes there,
+    // and a setuid-root binary it left in the operator's home ran from the
+    // host as root (the share is nosuid in the jail, the home is not).
+    // The caller's own tree is a nosuid mount (ensurePerUserRootNosuid).
+    if (perUser && !r.readOnly) {
+      struct statfs sf{};
+      if (::fstatfs(source.dirFd(), &sf) != 0 || !(sf.f_flags & MNT_NOSUID))
+        return {403, PrivOpsWirePure::formatHandlerError(
+                      "forbidden", "a read-write share of " + r.source + " (on " + sf.f_mntonname +
+                      ", which allows setuid): the jail's root could leave a setuid-root binary "
+                      "there for the host; share it read-only, mount that file system nosuid, "
+                      "or keep the data under " + RuntimePathsPure::perUserRoot(uid))};
+    }
     MountAt::nmount(at, "nullfs", {}, flags, &source);
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", e.what())};
@@ -232,8 +246,12 @@ DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r) {
 #endif
 }
 
-DispatchResult handleUnmountNullfs(const PrivOpsPure::UnmountNullfsReq &r) {
+DispatchResult handleUnmountNullfs(const PrivOpsPure::UnmountNullfsReq &r, uint32_t uid, bool perUser) {
   if (auto e = nonCanonicalReason(r.target, "target"); !e.empty()) return rejectNonCanonical(e);
+  // 1.1.126: not the nosuid mount of the caller's own root
+  if (perUser && r.target == RuntimePathsPure::perUserRoot(uid))
+    return {403, PrivOpsWirePure::formatHandlerError(
+                  "forbidden", r.target + " is the nosuid mount crated keeps under this user's jails")};
 #ifndef __FreeBSD__
   return {500, PrivOpsWirePure::formatHandlerError(
                 "platform_unsupported",
@@ -596,6 +614,13 @@ DispatchResult handleSetIfaceInetAddr(const PrivOpsPure::SetIfaceInetAddrReq &r)
                   r.ifname, r.addr, r.prefixLen)};
 }
 
+// 1.1.126: crated.conf rootless.devfs_rulesets
+namespace { std::vector<unsigned> g_devfsRulesetAllowList{4}; }
+
+void setDevfsRulesetAllowList(const std::vector<unsigned> &rulesets) {
+  g_devfsRulesetAllowList = rulesets;
+}
+
 // --- 1.1.124: per-user quotas (TODO §1 HIGH) ---
 
 // the registries live further down, in the dispatcher's anonymous
@@ -648,6 +673,9 @@ DispatchResult handleEnsureUserRoot(uint32_t peerUid) {
     return {200, PrivOpsWirePure::formatEnsureUserRootSuccess(0, RuntimePathsPure::rootJailsRoot())};   // 1.1.73
   if (auto e = ensurePerUserRoot(peerUid); !e.empty())
     return {500, PrivOpsWirePure::formatHandlerError("mkdir_failed", e)};
+  // 1.1.126: and a nosuid mount of its own (ensurePerUserRootNosuid)
+  if (auto e = ensurePerUserRootNosuid(peerUid); !e.empty())
+    return {409, PrivOpsWirePure::formatHandlerError("not_nosuid", e)};
   return {200, PrivOpsWirePure::formatEnsureUserRootSuccess(
                 peerUid, RuntimePathsPure::perUserRoot(peerUid))};
 }
@@ -832,11 +860,27 @@ DispatchResult handleMountDevfs(const PrivOpsPure::MountDevfsReq &r) {
   // through the same descriptor (`devfs -m .` standing in it): by path,
   // a swapped component sent `ruleset 4` to another devfs — the host's
   // /dev among them.
+  // 1.1.126 (the privops audit): the mount is born with the ruleset
+  // (devfs's "ruleset" mount option). It used to be applied by devfs(8)
+  // after nmount: until then the new /dev was ruleset 0, every device of
+  // the host, and a jail's root that opened one in that window kept it.
+  // A ruleset 4 the host never loaded (/etc/defaults/devfs.rules) would
+  // be empty — the same open /dev — so it must have rules.
+  try {
+    auto rules = Util::execCommandGetOutput({CRATE_PATH_DEVFS, "rule", "-s", "4", "show"},
+                                            "privops mount_devfs (ruleset 4 loaded?)");
+    if (rules.find_first_not_of(" \t\n") == std::string::npos)
+      return {500, PrivOpsWirePure::formatHandlerError(
+                    "devfs_ruleset_missing",
+                    "devfs ruleset 4 (devfsrules_jail) is not loaded on this host: service devfs restart")};
+  } catch (const std::exception &e) {
+    return {500, PrivOpsWirePure::formatHandlerError("devfs_ruleset_missing", e.what())};
+  }
   std::unique_ptr<MountAt::Point> at;
   try {
     at = std::make_unique<MountAt::Point>(r.target, MountAt::Walk::NoSymlinks);
     // 1.1.86: nosuid (devfs needs its device nodes, so no nodev).
-    MountAt::nmount(*at, "devfs", {}, MNT_IGNORE | MNT_NOSUID);
+    MountAt::nmount(*at, "devfs", {{"ruleset", "4"}}, MNT_IGNORE | MNT_NOSUID);
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", e.what())};
   }
@@ -1343,6 +1387,19 @@ DispatchResult handleExecInJail(const PrivOpsPure::ExecInJailReq &r,
                   "exec_in_jail needs stdin/stdout/stderr descriptors "
                   "(libnv transport only)")};
   }
+  // 1.1.126 (the privops audit): a terminal, pipe, socket or file — not a
+  // directory (or anything else) of the caller's choosing handed to a
+  // process that is about to be root in a jail. FreeBSD 14 refuses the
+  // jail_attach of a process with an open directory; this does not rely
+  // on it.
+  for (int fd : {io.stdinFd, io.stdoutFd, io.stderrFd}) {
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 ||
+        !(S_ISCHR(st.st_mode) || S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode) || S_ISREG(st.st_mode)))
+      return {400, PrivOpsWirePure::formatHandlerError(
+                    "bad_descriptor",
+                    "exec_in_jail stdio must be a terminal, pipe, socket or regular file")};
+  }
   auto ji = JailQuery::getJailByJid((int)r.jid);
   if (!ji || ji->dying) {
     return {404, PrivOpsWirePure::formatHandlerError(
@@ -1826,7 +1883,7 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateMountNullfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleMountNullfs(r);
+      return handleMountNullfs(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.126
     }
     case Verb::UnmountNullfs: {
       PrivOpsPure::UnmountNullfsReq r;
@@ -1834,7 +1891,7 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateUnmountNullfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleUnmountNullfs(r);
+      return handleUnmountNullfs(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.126
     }
     case Verb::ConfigureIface: {
       PrivOpsPure::ConfigureIfaceReq r;
@@ -2351,7 +2408,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateMountNullfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleMountNullfs(r);
+      return handleMountNullfs(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.126
     }
     case Verb::UnmountNullfs: {
       PrivOpsPure::UnmountNullfsReq r;
@@ -2359,7 +2416,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateUnmountNullfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleUnmountNullfs(r);
+      return handleUnmountNullfs(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.126
     }
     case Verb::ConfigureIface: {
       PrivOpsPure::ConfigureIfaceReq r;
@@ -2418,6 +2475,11 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       if (auto e = PrivOpsPure::validateCreateJail(r, rootlessPerUser && operatorUid > 0);
           !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      // 1.1.126: a per-user caller's jail is created on its nosuid root
+      // only (whether or not it asked ensure_user_root first)
+      if (rootlessPerUser && operatorUid > 0)
+        if (auto e = ensurePerUserRootNosuid(operatorUid); !e.empty())
+          return {409, PrivOpsWirePure::formatHandlerError("not_nosuid", e)};
       return handleCreateJail(r);
     }
     case Verb::DestroyJail: {
@@ -2541,6 +2603,9 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateApplyDevfsRuleset(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      if (rootlessPerUser && operatorUid > 0)   // 1.1.126
+        if (auto e = PrivOpsPure::devfsRulesetRefusal(r.ruleset, g_devfsRulesetAllowList); !e.empty())
+          return {403, PrivOpsWirePure::formatHandlerError("forbidden", e)};
       return handleApplyDevfsRuleset(r);
     }
     case Verb::AddDevfsUnhideRule: {
@@ -2557,6 +2622,9 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateApplyDevfsRules(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      if (rootlessPerUser && operatorUid > 0)   // 1.1.126
+        if (auto e = PrivOpsPure::devfsIncludesRefusal(r.rules, g_devfsRulesetAllowList); !e.empty())
+          return {403, PrivOpsWirePure::formatHandlerError("forbidden", e)};
       return handleApplyDevfsRules(r);
     }
     case Verb::MountTmpfs: {   // 1.1.63

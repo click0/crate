@@ -665,6 +665,19 @@ constexpr size_t   kExecInJailMaxArgvBytes = 65536;   // sum of all args
 
 // 1.1.86: perUser narrows the jail-parameter whitelist (rejects
 // allow.mount*, enforce_statfs=0) for an unprivileged caller.
+// 1.1.126 (the privops audit): the devfs rulesets a per-user caller may
+// apply (apply_devfs_ruleset) or include (apply_devfs_rules "include N"):
+// crated.conf rootless.devfs_rulesets, 4 (devfsrules_jail) by default. Any
+// number was taken: an operator's set that unhides disks, or one that
+// does not exist — an empty set that hides nothing. "" or the reason.
+std::string devfsRulesetRefusal(unsigned ruleset, const std::vector<unsigned> &allowed);
+std::string devfsIncludesRefusal(const std::vector<std::string> &rules,
+                                 const std::vector<unsigned> &allowed);
+
+// 1.1.126: children.max a per-user caller's jail may have (nesting, not
+// a jail factory)
+constexpr unsigned kPerUserMaxChildren = 16;
+bool allDigitsName(const std::string &s);
 std::string validateCreateJail(const CreateJailReq &r, bool perUser = false);
 // 1.1.35: create_jail `parameters` whitelist. Whitespace-separated
 // key=value tokens; key must be one of allow.raw_sockets,

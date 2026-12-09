@@ -118,8 +118,12 @@ PrivOpsWirePure::DispatchResult handleDetachZfs(const PrivOpsPure::DetachZfsReq 
 // without the RAII unmount-on-destruct from the Mount class —
 // privops mounts persist across handler returns, lifetime owned
 // by the operator via paired unmount_nullfs calls).
-PrivOpsWirePure::DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r);
-PrivOpsWirePure::DispatchResult handleUnmountNullfs(const PrivOpsPure::UnmountNullfsReq &r);
+// 1.1.126: uid / perUser — a per-user caller's rw share from a nosuid file system only,
+// and not the unmount of its own root's nosuid mount
+PrivOpsWirePure::DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r,
+                                                  uint32_t uid = 0, bool perUser = false);
+PrivOpsWirePure::DispatchResult handleUnmountNullfs(const PrivOpsPure::UnmountNullfsReq &r,
+                                                    uint32_t uid = 0, bool perUser = false);
 
 // 0.9.6 — VNET interface configuration / teardown.
 //
@@ -278,6 +282,9 @@ void setBridgeAllowList(const std::vector<std::string> &bridges);
 // 1.1.124 (TODO §1 HIGH): crated.conf rootless.quotas — what one per-user
 // caller may hold at once (0 = no limit).
 void setQuotas(unsigned epairs, unsigned bridges, unsigned fwSlots);
+// 1.1.126: crated.conf rootless.devfs_rulesets — what a per-user caller may
+// apply or include (PrivOpsPure::devfsRulesetRefusal); 4 by default.
+void setDevfsRulesetAllowList(const std::vector<unsigned> &rulesets);
 
 // 1.1.57: shared firewall state for NAT / bridge mode under rootless —
 // ipfw slot + forwarding refcount, owned by FwLeaseRegistry. 503 when
