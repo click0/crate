@@ -1243,7 +1243,9 @@ DispatchResult handleSetJailPf(const PrivOpsPure::SetJailPfReq &r, uint32_t uid,
   if (!ji || ji->dying)
     return {404, PrivOpsWirePure::formatHandlerError(
                   "jail_not_found", "jid " + std::to_string(r.jid) + " is not a running jail")};
-  const std::string anchor = "crate/" + ji->name;
+  // 1.1.127: a per-user caller's anchor is crate/<name>_u<uid> — named
+  // crate/<name>, a tenant's jail called like root's anchor took it over
+  const std::string anchor = FwLeasePure::jailAnchor(ji->name, perUser, uid);
   if (!FwLeasePure::isJailAnchor(anchor))
     return {400, PrivOpsWirePure::formatValidateError("jail name '" + ji->name + "' cannot name a pf anchor")};
   if (!PfctlOps::present())

@@ -702,14 +702,20 @@ ATF_TEST_CASE_BODY(pf_anchor_verbs_name_scoped) {
   // 1.1.122: add_pf_rule / remove_pf_rule are DenyHostFirewall now
   // (pf_text_verbs_closed_set_jail_pf_gated); flush stays name-scoped
   for (Verb v : {Verb::FlushPfAnchor}) {
-    // own jail's anchor -> Allow
-    ATF_REQUIRE(authorize(v, reqAnchor("crate/web_pid1"), e, mine) == Decision::Allow);
+    // own jail's anchor -> Allow (1.1.127: crate/<jail>_u<uid>)
+    ATF_REQUIRE(authorize(v, reqAnchor("crate/web_pid1_u1000"), e, mine) == Decision::Allow);
     // another tenant's jail anchor -> Deny (flush/inject into their rules)
-    ATF_REQUIRE(authorize(v, reqAnchor("crate/web_pid1"), e, foreign)
+    ATF_REQUIRE(authorize(v, reqAnchor("crate/web_pid1_u1000"), e, foreign)
                 == Decision::DenyForeignAnchor);
     // 1.1.86: an unknown jail's anchor -> Deny under a per-user split
     // (checkOwnedName fails closed; the pf arm maps it to DenyForeignAnchor)
-    ATF_REQUIRE(authorize(v, reqAnchor("crate/legacy_pid9"), e, foreign) == Decision::DenyForeignAnchor);
+    ATF_REQUIRE(authorize(v, reqAnchor("crate/legacy_pid9_u1000"), e, foreign) == Decision::DenyForeignAnchor);
+    // 1.1.127: the anchor of a root run (crate/<spec>_pid<pid>) even when
+    // the tenant's own jail carries that name — the audit's route
+    ATF_REQUIRE(authorize(v, reqAnchor("crate/web_pid1"), e, mine) == Decision::DenyForeignAnchor);
+    // another uid's namespace, or a second spelling of one's own
+    ATF_REQUIRE(authorize(v, reqAnchor("crate/web_pid1_u1001"), e, mine) == Decision::DenyForeignAnchor);
+    ATF_REQUIRE(authorize(v, reqAnchor("crate/web_pid1_u01000"), e, mine) == Decision::DenyForeignAnchor);
     // not a per-jail crate anchor at all -> Deny: root "crate", nested,
     // or some unrelated host anchor; a tenant has no business there.
     ATF_REQUIRE(authorize(v, reqAnchor("crate"), e, mine) == Decision::DenyForeignAnchor);

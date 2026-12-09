@@ -6,6 +6,7 @@
 #include <atf-c++.hpp>
 
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -724,7 +725,153 @@ ATF_TEST_CASE_BODY(slot_quota_per_owner) {
   std::remove(path);
 }
 
+// 1.1.127 (the privops audit): crated's slots start where root's end, and
+// a per-user caller's pf anchor is crate/<jail>_u<uid> — never a root
+// run's crate/<spec>_pid<pid>
+ATF_TEST_CASE_WITHOUT_HEAD(crated_slots_and_tenant_anchors);
+ATF_TEST_CASE_BODY(crated_slots_and_tenant_anchors) {
+  State s;
+  Entry e; Transition t; std::string err;
+  ATF_REQUIRE(acquire(s, 10, true, false, false, e, t, err, false, kCratedFirstSlot));
+  ATF_REQUIRE_EQ(e.slot, kCratedFirstSlot);
+  ATF_REQUIRE(acquire(s, 11, true, false, false, e, t, err, false, kCratedFirstSlot));
+  ATF_REQUIRE_EQ(e.slot, kCratedFirstSlot + 1);
+  ATF_REQUIRE_EQ(lowestFreeSlot(s), 0);                          // root's range untouched
+  ATF_REQUIRE_EQ(lowestFreeSlot(s, kMaxSlots, kCratedFirstSlot), kCratedFirstSlot + 2);
+  // a lease from before the split keeps its slot
+  Entry old; old.slot = 3;
+  s.leases[12] = old;
+  ATF_REQUIRE(acquire(s, 12, true, true, false, e, t, err, false, kCratedFirstSlot));
+  ATF_REQUIRE_EQ(e.slot, 3);
+  // the range runs out at kMaxSlots
+  State full;
+  for (int i = kCratedFirstSlot; i < kMaxSlots; i++)
+    ATF_REQUIRE(acquire(full, (unsigned)(i + 1), true, false, false, e, t, err, false, kCratedFirstSlot));
+  ATF_REQUIRE(!acquire(full, 99999, true, false, false, e, t, err, false, kCratedFirstSlot));
+  ATF_REQUIRE(err.find("no free firewall slot") != std::string::npos);
+
+  ATF_REQUIRE_EQ(jailAnchor("web_pid12", false, 0), std::string("crate/web_pid12"));
+  ATF_REQUIRE_EQ(jailAnchor("web_pid12", true, 1002), std::string("crate/web_pid12_u1002"));
+  ATF_REQUIRE(isJailAnchor(jailAnchor("web_pid12", true, 1002)));
+  std::string jail;
+  unsigned long uid = 0;
+  ATF_REQUIRE(tenantAnchor("web_pid12_u1002", jail, uid));
+  ATF_REQUIRE_EQ(jail, std::string("web_pid12"));
+  ATF_REQUIRE_EQ(uid, 1002ul);
+  ATF_REQUIRE(tenantAnchor("a_u7_u0", jail, uid));               // the last _u counts
+  ATF_REQUIRE_EQ(jail, std::string("a_u7"));
+  ATF_REQUIRE_EQ(uid, 0ul);
+  // a root run's anchor never reads as a tenant's, whatever its spec name
+  for (auto bad : {"web_pid12", "u1002_pid5", "x_u1002_pid5", "_u1002", "web_u", "web_u01",
+                   "web_u12a", "web_u99999999999", "web_u4294967296", "web"})
+    ATF_REQUIRE(!tenantAnchor(bad, jail, uid));
+}
+
+namespace {
+// what root's book says, for the registry (FwIo::withRootBook)
+struct FakeRootBook {
+  FwLeaseRegistry::RootBook rb;
+  unsigned calls = 0;
+  void into(FwLeaseRegistry::FwIo &io) {
+    io.withRootBook = [this](const std::function<void(const FwLeaseRegistry::RootBook &)> &fn) {
+      calls++;
+      fn(rb);
+    };
+  }
+};
+}
+
+// 1.1.127: crated neither brings up nor takes down the shared NAT root's
+// jails use, and its last user leaves forwarding on while root's jails
+// still forward
+ATF_TEST_CASE_WITHOUT_HEAD(registry_shares_the_host_with_root);
+ATF_TEST_CASE_BODY(registry_shares_the_host_with_root) {
+  std::map<std::string, int> sysctl = {{"net.inet.ip.forwarding", 0},
+                                       {"net.inet6.ip6.forwarding", 0},
+                                       {"net.inet6.ip6.rfc6204w3", 0}};
+  FwLeaseRegistry::SysctlIo io;
+  io.get = [&sysctl](const char *n) { return sysctl.at(n); };
+  io.set = [&sysctl](const char *n, int v) { sysctl.at(n) = v; };
+  const char *path = "fw_leases_root.tsv";
+  std::remove(path);
+  FakeIpfw ipfw;
+  FakeRootBook root;
+  auto fio = ipfw.io();
+  root.into(fio);
+  FwLeaseRegistry reg(path, io);
+  reg.setFirstSlot(kCratedFirstSlot);
+  reg.setLiveProbe([](unsigned) { return true; });
+  reg.setFwIo(fio);
+  int status = 0;
+  auto compose = [](const std::string &ip) {
+    return [ip](const State &, const Entry &e, FwLeaseRegistry::FwInstall &out) {
+      out = natInstall((unsigned)e.slot, ip);
+      return std::string();
+    };
+  };
+
+  // root's jails have the shared NAT up: crated leaves it as it is
+  root.rb.sharedNat = true;
+  FwLeaseRegistry::Result r;
+  ATF_REQUIRE_EQ(reg.acquire(70, true, true, false, r), std::string());
+  ATF_REQUIRE_EQ(r.slot, kCratedFirstSlot);
+  ATF_REQUIRE_EQ(reg.installFw(70, compose("10.0.0.101"), status), std::string());
+  ATF_REQUIRE(!ipfw.has("nat 50000 config ip 192.168.1.10"));
+  ATF_REQUIRE(!ipfw.has("delete 50000"));
+  ATF_REQUIRE(ipfw.has("add 57501 nat 50000 all from 10.0.0.101 to any out xmit em0"));
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 1);
+  ipfw.ran.clear();
+  // the last tenant goes while root's jails use both: neither is undone
+  root.rb.fwd4 = 1;
+  reg.release(70);
+  ATF_REQUIRE(ipfw.has("delete 57501"));
+  ATF_REQUIRE(!ipfw.has("delete 50000"));
+  ATF_REQUIRE(!ipfw.has("nat 50000 delete"));
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 1);
+  ipfw.ran.clear();
+
+  // root's jails are gone: crated brings it up and takes it down itself
+  root.rb = FwLeaseRegistry::RootBook{};
+  sysctl["net.inet.ip.forwarding"] = 0;
+  ATF_REQUIRE_EQ(reg.acquire(71, true, true, false, r), std::string());
+  ATF_REQUIRE_EQ(reg.installFw(71, compose("10.0.0.103"), status), std::string());
+  ATF_REQUIRE(ipfw.has("nat 50000 config ip 192.168.1.10"));
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 1);
+  reg.release(71);
+  ATF_REQUIRE(ipfw.has("delete 50000"));
+  ATF_REQUIRE(ipfw.has("nat 50000 delete"));
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 0);   // restored
+  ATF_REQUIRE(root.calls > 0);
+  std::remove(path);
+
+  // root's file book spares crated's users the same way (FwLeaseFile)
+  const char *rootPath = "ctx_forwarding_root.tsv";
+  std::remove(rootPath);
+  sysctl["net.inet.ip.forwarding"] = 0;
+  auto live = [](unsigned) { return true; };
+  FwLeasePure::Counts crated;
+  auto others = [&crated] { return crated; };
+  FwLeaseFile::acquire(rootPath, io, 5, true, false, live, false, others);
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 1);
+  crated.fwd4 = 1;                                         // a tenant forwards too
+  FwLeaseFile::release(rootPath, io, 5, live, others);
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 1);
+  crated.fwd4 = 0;
+  sysctl["net.inet.ip.forwarding"] = 0;
+  FwLeaseFile::acquire(rootPath, io, 6, true, false, live, false, others);
+  FwLeaseFile::release(rootPath, io, 6, live, others);
+  ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 0);    // nobody else: restored
+  // what crated reads of it, under its lock
+  FwLeaseFile::acquire(rootPath, io, 7, true, false, live, false, others);
+  unsigned seen = 0;
+  FwLeaseFile::withLocked(rootPath, [&seen](const State &st) { seen = counts(st).fwd4; });
+  ATF_REQUIRE_EQ(seen, 1u);
+  std::remove(rootPath);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, crated_slots_and_tenant_anchors);      // 1.1.127
+  ATF_ADD_TEST_CASE(tcs, registry_shares_the_host_with_root);   // 1.1.127
   ATF_ADD_TEST_CASE(tcs, slot_quota_per_owner);   // 1.1.124
   ATF_ADD_TEST_CASE(tcs, registry_owns_the_pf_anchor);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, acquire_allocates_lowest_slot_and_counts);

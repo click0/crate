@@ -51,7 +51,9 @@ public:
   ~FwSlots();
   static std::unique_ptr<FwSlots> lock();
   void unlock();
-  unsigned allocate(pid_t pid);  // returns a unique slot number (0-based)
+  // returns a unique slot number (0-based). 1.1.127: none of `taken`
+  // (crated's, RunNet::cratedFwSlots) and none from kCratedFirstSlot up
+  unsigned allocate(pid_t pid, const std::set<unsigned> &taken = {});
   void release(pid_t pid);
 private:
   static std::string file();

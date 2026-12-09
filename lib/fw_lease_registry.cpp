@@ -71,7 +71,7 @@ std::string FwLeaseRegistry::acquire(unsigned jid, bool wantSlot, bool want4, bo
   FwLeasePure::Entry e;
   FwLeasePure::Transition t;
   std::string err;
-  if (!FwLeasePure::acquire(state_, jid, wantSlot, want4, want6, e, t, err, wantPfil))
+  if (!FwLeasePure::acquire(state_, jid, wantSlot, want4, want6, e, t, err, wantPfil, firstSlot_))
     return err;
   applyTransitionLocked_(t);
   persistLocked_();
@@ -166,9 +166,14 @@ void FwLeaseRegistry::removePfLocked_(const FwLeasePure::Entry &e) const {
 void FwLeaseRegistry::maybeDropSharedNatLocked_() {
   if (state_.sharedRules.empty() && state_.sharedNats.empty()) return;
   if (FwLeasePure::sharedNatUsers(state_) > 0) return;
-  runIgnoringLocked_(IpfwJailPure::teardown(state_.sharedRules, state_.sharedNats));
-  state_.sharedRules.clear();
-  state_.sharedNats.clear();
+  // 1.1.127: not while root's jails use it — this book only lets go
+  withRootBookLocked_([&](const RootBook &rb) {
+    if (!rb.sharedNat)
+      runIgnoringLocked_(IpfwJailPure::teardown(state_.sharedRules, state_.sharedNats));
+    state_.sharedRules.clear();
+    state_.sharedNats.clear();
+    try { persistLocked_(); } catch (...) {}
+  });
 }
 
 std::string FwLeaseRegistry::installFw(
@@ -211,15 +216,28 @@ std::string FwLeaseRegistry::installFw(
   std::string err;
   bool broughtShared = false;
   if (in.plan.sharedNat && state_.sharedRules.empty() && state_.sharedNats.empty()) {
-    runIgnoringLocked_(IpfwJailPure::teardown(in.sharedUp.rules, in.sharedUp.nats));
-    if (!run(in.sharedUp, err)) {
-      runIgnoringLocked_(IpfwJailPure::teardown(in.sharedUp.rules, in.sharedUp.nats));
+    // 1.1.127: brought up only when root's jails do not have it up —
+    // tearing theirs down and re-creating it lost their translations;
+    // recorded either way, so root's last jail leaves it for these
+    bool failed = false;
+    withRootBookLocked_([&](const RootBook &rb) {
+      if (!rb.sharedNat) {
+        runIgnoringLocked_(IpfwJailPure::teardown(in.sharedUp.rules, in.sharedUp.nats));
+        if (!run(in.sharedUp, err)) {
+          runIgnoringLocked_(IpfwJailPure::teardown(in.sharedUp.rules, in.sharedUp.nats));
+          failed = true;
+          return;
+        }
+        broughtShared = true;
+      }
+      state_.sharedRules = in.sharedUp.rules;
+      state_.sharedNats = in.sharedUp.nats;
+      try { persistLocked_(); } catch (...) {}
+    });
+    if (failed) {
       persistLocked_();
       return "the shared NAT: " + err;
     }
-    state_.sharedRules = in.sharedUp.rules;
-    state_.sharedNats = in.sharedUp.nats;
-    broughtShared = true;
   }
   if (!run(in.plan, err)) {
     runIgnoringLocked_(IpfwJailPure::teardown(in.plan.rules, in.plan.nats));
@@ -281,6 +299,11 @@ std::string FwLeaseRegistry::installPf(
   return "";
 }
 
+void FwLeaseRegistry::setFirstSlot(int slot) {
+  std::lock_guard<std::mutex> g(m_);
+  firstSlot_ = slot;
+}
+
 size_t FwLeaseRegistry::size() const {
   std::lock_guard<std::mutex> g(m_);
   return state_.leases.size();
@@ -336,8 +359,26 @@ void FwLeaseRegistry::applyTransition(FwLeasePure::State &state, const FwLeasePu
   }
 }
 
-void FwLeaseRegistry::applyTransitionLocked_(const FwLeasePure::Transition &t) {
-  applyTransition(state_, t, io_);
+void FwLeaseRegistry::withRootBookLocked_(const std::function<void(const RootBook &)> &fn) {
+  if (fwIo_.withRootBook) fwIo_.withRootBook(fn);
+  else fn(RootBook{});
+}
+
+// 1.1.127: a last user here does not restore what root's jails still use
+// (the forwarding sysctls); the original value is forgotten instead —
+// the sysctl may stay on once both sides are done, never off under a
+// jail that needs it. A first user's switch-on is done under root's
+// locks too, so root's restore cannot slip between it and the file.
+void FwLeaseRegistry::applyTransitionLocked_(const FwLeasePure::Transition &t0) {
+  if (!(t0.first4 || t0.last4 || t0.first6 || t0.last6 || t0.firstPfil || t0.lastPfil)) return;
+  withRootBookLocked_([&](const RootBook &rb) {
+    auto t = t0;
+    if (t.last4 && rb.fwd4) { t.last4 = false; state_.orig4 = -1; }
+    if (t.last6 && rb.fwd6) { t.last6 = false; state_.orig6 = -1; state_.origRa6 = -1; }
+    if (t.lastPfil && rb.pfil) { t.lastPfil = false; state_.origPfilMember = state_.origPfilLocal = -1; }
+    applyTransition(state_, t, io_);
+    try { persistLocked_(); } catch (...) {}
+  });
 }
 
 void FwLeaseRegistry::persistLocked_() const {
@@ -395,10 +436,21 @@ struct LockedFile {
   }
 };
 
+// 1.1.127: a last user does not restore what the other book still uses
+void sparedByOthers(FwLeasePure::State &st, FwLeasePure::Transition &t,
+                    const std::function<FwLeasePure::Counts()> &others) {
+  if (!others || !(t.last4 || t.last6 || t.lastPfil)) return;
+  const auto c = others();
+  if (t.last4 && c.fwd4) { t.last4 = false; st.orig4 = -1; }
+  if (t.last6 && c.fwd6) { t.last6 = false; st.orig6 = -1; st.origRa6 = -1; }
+  if (t.lastPfil && c.pfil) { t.lastPfil = false; st.origPfilMember = st.origPfilLocal = -1; }
+}
+
 // Load and drop the leases of jails that are gone (a killed `crate run`).
 FwLeasePure::State loadReconciled(const LockedFile &f, const std::string &path,
                                   const FwLeaseRegistry::SysctlIo &io,
-                                  const std::function<bool(unsigned)> &isLive) {
+                                  const std::function<bool(unsigned)> &isLive,
+                                  const std::function<FwLeasePure::Counts()> &others = {}) {
   FwLeasePure::State st;
   std::string err;
   if (!FwLeasePure::parse(f.read(), st, err)) {
@@ -408,6 +460,7 @@ FwLeasePure::State loadReconciled(const LockedFile &f, const std::string &path,
   if (isLive) {
     size_t dropped = 0;
     auto t = FwLeasePure::reconcile(st, isLive, dropped);
+    sparedByOthers(st, t, others);   // 1.1.127
     if (dropped) FwLeaseRegistry::applyTransition(st, t, io);
   }
   return st;
@@ -428,9 +481,10 @@ namespace FwLeaseFile {
 
 FwLeaseRegistry::Result acquire(const std::string &path, const FwLeaseRegistry::SysctlIo &io,
                                 unsigned jid, bool want4, bool want6,
-                                const std::function<bool(unsigned)> &isLive, bool wantPfil) {
+                                const std::function<bool(unsigned)> &isLive, bool wantPfil,
+                                const std::function<FwLeasePure::Counts()> &others) {
   LockedFile f(path);
-  auto st = loadReconciled(f, path, io, isLive);
+  auto st = loadReconciled(f, path, io, isLive, others);
   FwLeasePure::Entry e;
   FwLeasePure::Transition t;
   std::string err;
@@ -443,16 +497,26 @@ FwLeaseRegistry::Result acquire(const std::string &path, const FwLeaseRegistry::
 
 FwLeaseRegistry::Result release(const std::string &path, const FwLeaseRegistry::SysctlIo &io,
                                 unsigned jid,
-                                const std::function<bool(unsigned)> &isLive) {
+                                const std::function<bool(unsigned)> &isLive,
+                                const std::function<FwLeasePure::Counts()> &others) {
   LockedFile f(path);
-  auto st = loadReconciled(f, path, io, isLive);
+  auto st = loadReconciled(f, path, io, isLive, others);
   bool found = false;
   auto t = FwLeasePure::release(st, jid, found);
+  sparedByOthers(st, t, others);   // 1.1.127
   if (found) FwLeaseRegistry::applyTransition(st, t, io);
   f.write(FwLeasePure::serialize(st));
   auto r = resultOf(st);
   r.released = found;
   return r;
+}
+
+void withLocked(const std::string &path, const std::function<void(const FwLeasePure::State &)> &fn) {
+  LockedFile f(path);
+  FwLeasePure::State st;
+  std::string err;
+  if (!FwLeasePure::parse(f.read(), st, err)) st = FwLeasePure::State{};
+  fn(st);
 }
 
 }

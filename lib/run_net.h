@@ -8,6 +8,7 @@
 #include "ipfw_jail_pure.h"
 #include "privops_pure.h"
 
+#include <set>
 #include <string>
 #include <vector>
 #include <functional>
@@ -59,7 +60,7 @@ std::string jailNameserver(bool *viaForwarder = nullptr);
 bool setJailFwPrivops(const PrivOpsPure::SetJailFwReq &req);
 // 1.1.122: the jail's pf anchor through crated's set_jail_pf (crated
 // composes, loads and flushes it). false: crated predates the verb.
-bool setJailPfPrivops(const PrivOpsPure::SetJailPfReq &req);
+bool setJailPfPrivops(const PrivOpsPure::SetJailPfReq &req, std::string *anchor = nullptr);   // 1.1.127: anchor
 // 1.1.121: the spec's inbound-tcp / inbound-udp as port maps
 std::vector<IpfwJailPure::PortMap> inboundPortMaps(const Spec::NetOptDetails &net);
 
@@ -130,6 +131,11 @@ RunAtEnd setupBridgeIpfwNat(const std::string &jailIp, const GatewayInfo &gw,
 std::pair<unsigned, unsigned> acquireForwardingRoot(int jid, bool want4, bool want6,
                                                     bool wantPfil = false);
 void releaseForwardingRoot(int jid);
+
+// 1.1.127: the ipfw slots crated's book holds for live jails — root's
+// slot book (Ctx::FwSlots) skips them: a tenant's lease from before
+// 1.1.127 may hold a slot below FwLeasePure::kCratedFirstSlot.
+std::set<unsigned> cratedFwSlots();
 
 // 1.1.57: remove the shared outbound NAT rule (the last rootless NAT user
 // does this after release_fw_lease says fwd4_users == 0).

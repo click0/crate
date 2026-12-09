@@ -17,6 +17,8 @@
 #include "../lib/jail_query.h"
 #include "../lib/pathnames.h"        // 1.1.121: CRATE_PATH_IPFW
 #include "../lib/pfctl_ops.h"        // 1.1.122: the lease's pf anchor
+#include "../lib/ctx.h"              // 1.1.127: root's shared NAT users
+#include "../lib/locs.h"             // 1.1.127: the books' paths
 
 #include "err.h"
 #include "version.h"   // 1.1.80: generated from VERSION by the Makefile
@@ -305,7 +307,8 @@ int main(int argc, char **argv) {
     FwLeaseRegistry::SysctlIo sysctlIo;
     sysctlIo.get = [](const char *n) { return Util::getSysctlInt(n); };
     sysctlIo.set = [](const char *n, int v) { Util::setSysctlInt(n, v); };
-    static FwLeaseRegistry fwLeaseRegistry("/var/db/crate/fw_leases.tsv", sysctlIo);
+    static FwLeaseRegistry fwLeaseRegistry(Locations::cratedFwLeasesFilePath, sysctlIo);   // 1.1.127: shared name
+    fwLeaseRegistry.setFirstSlot(FwLeasePure::kCratedFirstSlot);   // 1.1.127: root's are below
     fwLeaseRegistry.setLiveProbe([](unsigned jid) {
       auto j = JailQuery::getJailByJid((int)jid);
       return j && !j->dying;
@@ -341,6 +344,33 @@ int main(int argc, char **argv) {
           return e.what();
         }
         return "";
+      };
+      // 1.1.127 (the privops audit): root's `crate run` keeps its own book
+      // (its shared NAT users, its forwarding references). Under its two
+      // locks, so its own decisions wait for ours.
+      fwIo.withRootBook = [](const std::function<void(const FwLeaseRegistry::RootBook &)> &fn) {
+        std::unique_ptr<Ctx::FwUsers> users(Ctx::FwUsers::lock());
+        try {
+          users->garbageCollect();
+          FwLeaseRegistry::RootBook rb;
+          rb.sharedNat = !users->isEmpty();
+          FwLeaseFile::withLocked(Locations::ctxForwardingFilePath, [&](const FwLeasePure::State &book) {
+            auto st = book;   // a killed root run's lease does not count
+            for (auto it = st.leases.begin(); it != st.leases.end(); ) {
+              auto j = JailQuery::getJailByJid((int)it->first);
+              it = j && !j->dying ? std::next(it) : st.leases.erase(it);
+            }
+            auto c = FwLeasePure::counts(st);
+            rb.fwd4 = c.fwd4;
+            rb.fwd6 = c.fwd6;
+            rb.pfil = c.pfil;
+            fn(rb);
+          });
+        } catch (...) {
+          users->unlock();
+          throw;
+        }
+        users->unlock();
       };
       fwLeaseRegistry.setFwIo(fwIo);
     }

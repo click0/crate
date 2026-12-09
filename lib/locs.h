@@ -12,6 +12,7 @@ extern const char *jailSubDirectoryIfaces;
 extern const char *cacheDirectoryPath;
 extern const std::string ctxFwUsersFilePath;
 extern const std::string ctxForwardingFilePath;   // 1.1.83
+extern const std::string cratedFwLeasesFilePath;  // 1.1.127: crated's book, read by root's runs
 extern const std::string ctxGuiRegistryFilePath;
 extern const std::string baseArchive;
 

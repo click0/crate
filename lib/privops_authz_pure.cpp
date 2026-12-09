@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "privops_authz_pure.h"
+#include "fw_lease_pure.h"   // 1.1.127: tenantAnchor
 
 namespace PrivOpsAuthzPure {
 
@@ -244,9 +245,15 @@ Decision authorize(PrivOpsPure::Verb v,
     // anchors) is host state a tenant has no business touching.
     // 1.1.122: add_pf_rule / remove_pf_rule left the arm (DenyHostFirewall
     // below): the anchor was the tenant's, its text was not checked.
+    // 1.1.127: a per-user caller's anchors are crate/<jail>_u<uid>
+    // (FwLeasePure::jailAnchor). crate/<jail> let a tenant that named
+    // its jail like a root run's anchor (crate/<spec>_pid<pid> — the
+    // kernel names root's jail by its jid) flush that anchor.
     case V::FlushPfAnchor: {
-      const std::string jail = anchorJailName(req.anchor);
-      if (jail.empty()) return Decision::DenyForeignAnchor;
+      std::string jail;
+      unsigned long uid = 0;
+      if (!FwLeasePure::tenantAnchor(anchorJailName(req.anchor), jail, uid) || uid != env.uid)
+        return Decision::DenyForeignAnchor;
       Decision d = checkOwnedName(jail, env, lookup);
       return d == Decision::DenyForeignJailName ? Decision::DenyForeignAnchor : d;
     }
