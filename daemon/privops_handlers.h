@@ -138,7 +138,9 @@ PrivOpsWirePure::DispatchResult handleUnmountNullfs(const PrivOpsPure::UnmountNu
 // a jail, the destroy will fail; the operator should issue
 // `ifconfig <iface> -vnet <jail>` first or rely on jail teardown
 // to release the interface.
-PrivOpsWirePure::DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r);
+// 1.1.123: uid / perUser — a per-user caller's bridge is checked (setBridgeAllowList)
+PrivOpsWirePure::DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r,
+                                                     uint32_t uid = 0, bool perUser = false);
 PrivOpsWirePure::DispatchResult handleTeardownIface(const PrivOpsPure::TeardownIfaceReq &r);
 
 // 0.9.7 — pf / ipfw firewall rules + jail lifecycle.
@@ -180,7 +182,8 @@ PrivOpsWirePure::DispatchResult handleDisableIfaceOffload(const PrivOpsPure::Dis
 
 // 0.9.24: bridge membership ops. Wraps
 // IfconfigOps::bridgeAddMember / bridgeDelMember.
-PrivOpsWirePure::DispatchResult handleBridgeAddMember(const PrivOpsPure::BridgeAddMemberReq &r);
+PrivOpsWirePure::DispatchResult handleBridgeAddMember(const PrivOpsPure::BridgeAddMemberReq &r,
+                                                      uint32_t uid = 0, bool perUser = false);
 PrivOpsWirePure::DispatchResult handleBridgeDelMember(const PrivOpsPure::BridgeDelMemberReq &r);
 
 // 0.9.25: set host-side IPv4 address. Wraps
@@ -266,7 +269,11 @@ PrivOpsWirePure::DispatchResult handleExecInJail(const PrivOpsPure::ExecInJailRe
 // IfconfigOps::createNamedInterface + setUp.
 PrivOpsWirePure::DispatchResult handleSetIfaceMac(const PrivOpsPure::SetIfaceMacReq &r);
 PrivOpsWirePure::DispatchResult handleDeleteIpfwNat(const PrivOpsPure::DeleteIpfwNatReq &r);
-PrivOpsWirePure::DispatchResult handleCreateBridge(const PrivOpsPure::CreateBridgeReq &r);
+PrivOpsWirePure::DispatchResult handleCreateBridge(const PrivOpsPure::CreateBridgeReq &r,
+                                                   uint32_t uid = 0, bool perUser = false);
+// 1.1.123 (TODO §1 HIGH): crated.conf rootless.bridges — the host bridges a
+// per-user caller may join besides the ones crate made (shared, or its own)
+void setBridgeAllowList(const std::vector<std::string> &bridges);
 
 // 1.1.57: shared firewall state for NAT / bridge mode under rootless —
 // ipfw slot + forwarding refcount, owned by FwLeaseRegistry. 503 when

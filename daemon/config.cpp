@@ -6,6 +6,7 @@
 #include "../lib/auth_pure.h"
 #include "../lib/retune_pure.h"
 #include "../lib/ipfw_jail_pure.h"   // 1.1.121: rootless.inbound_ports
+#include "../lib/bridge_pure.h"      // 1.1.123: rootless.bridges
 
 #include <yaml-cpp/yaml.h>
 #include <iostream>   // 1.1.43: override warning
@@ -213,6 +214,19 @@ Config Config::load(const std::string &path) {
       cfg.rootlessInboundPorts.push_back(r);
     }
   };
+  // 1.1.123: the host bridges a per-user caller may join
+  auto readBridges = [&cfg](const YAML::Node &n) {
+    if (!n["bridges"]) return;
+    if (!n["bridges"].IsSequence())
+      throw std::runtime_error("bridges: expected a list of bridge interface names");
+    cfg.rootlessBridges.clear();
+    for (const auto &b : n["bridges"]) {
+      const auto name = b.as<std::string>();
+      if (auto e = BridgePure::validateBridgeName(name); !e.empty())
+        throw std::runtime_error("bridges: '" + name + "': " + e);
+      cfg.rootlessBridges.push_back(name);
+    }
+  };
   if (auto rl = root["rootless"]) {
     if (rl["per_user"])
       cfg.rootlessPerUser = rl["per_user"].as<bool>();
@@ -233,6 +247,7 @@ Config Config::load(const std::string &path) {
     // "only the caller's slice and home").
     readSharePrefixes(rl);
     readInboundPorts(rl);   // 1.1.121
+    readBridges(rl);        // 1.1.123
   }
   // Top-level shorthand (avoids the `rootless:` block for operators
   // who only flip the toggle without changing pools).
@@ -241,7 +256,8 @@ Config Config::load(const std::string &path) {
     for (const char *k : {"zfs_master_prefix", "path_master_prefix",
                           "network_master_cidr_v4", "network_sub_prefix_len_v4",
                           "network_master_cidr_v6", "network_sub_prefix_len_v6",
-                          "share_source_prefixes", "inbound_ports"})   // 1.1.121
+                          "share_source_prefixes", "inbound_ports",   // 1.1.121
+                          "bridges"})                                 // 1.1.123
       if (rl[k] && root[k])
         std::cerr << "crated.conf: both rootless." << k << " and top-level " << k
                   << " are set — the top-level value wins" << std::endl;
@@ -260,6 +276,7 @@ Config Config::load(const std::string &path) {
     cfg.networkSubPrefixLen6 = root["network_sub_prefix_len_v6"].as<unsigned>();
   readSharePrefixes(root);   // 1.1.121
   readInboundPorts(root);
+  readBridges(root);         // 1.1.123
 
   // 0.9.14: privops Unix-socket listener (libnv transport).
   // Top-level form `privops_socket: ...` and nested form

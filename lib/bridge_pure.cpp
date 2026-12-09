@@ -51,10 +51,56 @@ std::vector<std::string> members(const std::string &ifconfigOutput) {
   return m;
 }
 
+// 1.1.123: the plain mark or the per-owner one
 bool isAutoCreated(const std::string &ifconfigOutput) {
-  for (const auto &w : wordsOfLines(ifconfigOutput))
-    if (w.size() == 2 && w[0] == "description:" && w[1] == kAutoBridgeDescription) return true;
-  return false;
+  uint32_t uid = 0;
+  return autoMark(ifconfigOutput, uid) != AutoMark::None;
+}
+
+std::string autoBridgeDescription(uint32_t ownerUid) {
+  if (ownerUid == 0) return kAutoBridgeDescription;
+  return std::string(kAutoBridgeDescription) + "-u" + std::to_string(ownerUid);
+}
+
+AutoMark autoMark(const std::string &ifconfigOutput, uint32_t &ownerUid) {
+  ownerUid = 0;
+  const std::string plain = kAutoBridgeDescription;
+  const std::string owned = plain + "-u";
+  for (const auto &w : wordsOfLines(ifconfigOutput)) {
+    if (w.size() != 2 || w[0] != "description:") continue;
+    if (w[1] == plain) return AutoMark::Shared;
+    if (w[1].size() > owned.size() && w[1].size() <= owned.size() + 10
+        && w[1].compare(0, owned.size(), owned) == 0) {
+      unsigned long long v = 0;
+      bool digits = true;
+      for (size_t i = owned.size(); i < w[1].size(); i++) {
+        if (w[1][i] < '0' || w[1][i] > '9') { digits = false; break; }
+        v = v * 10 + (unsigned)(w[1][i] - '0');
+      }
+      if (digits && v > 0 && v <= 0xffffffffULL) {
+        ownerUid = (uint32_t)v;
+        return AutoMark::Owned;
+      }
+    }
+  }
+  return AutoMark::None;
+}
+
+std::string joinRefusal(const std::string &bridge, const std::vector<std::string> &allowList,
+                        const std::string &ifconfigOutput, uint32_t uid) {
+  for (const auto &b : allowList)
+    if (b == bridge) return "";
+  uint32_t owner = 0;
+  switch (autoMark(ifconfigOutput, owner)) {
+    case AutoMark::Shared: return "";
+    case AutoMark::Owned:
+      if (owner == uid) return "";
+      return "bridge " + bridge + " was made for another operator";
+    case AutoMark::None:
+      break;
+  }
+  return "bridge " + bridge + " is the host's, not one crate made, and is not in crated.conf "
+         "rootless.bridges";
 }
 
 bool isUnusedAutoBridge(const std::string &ifconfigOut, const std::string &ownMember) {

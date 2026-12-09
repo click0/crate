@@ -189,8 +189,9 @@ may name only epair halves: another operator's half is `403`
 (`DenyForeignIface`), a host interface by name (`em0`, `bridge0`,
 `vlan…`) is `403` (`DenyHostIface`) — the "move any host NIC into my
 vnet" hole is closed — and an unregistered half gets the same bootstrap
-Allow as an unknown jid. The bridge named in `bridge_*_member` /
-`configure_iface` stays shared host state. Everything else that carries
+Allow as an unknown jid. The bridge named in `bridge_add_member` /
+`configure_iface` is checked too since 1.1.123 (see 3 below);
+`bridge_del_member` takes only the caller's own half out. Everything else that carries
 an operator-controlled ownership signal is gated. The per-verb handlers
 remain uid-blind; the gate runs ahead of them.
 
@@ -258,9 +259,14 @@ remain uid-blind; the gate runs ahead of them.
 > pins `set_iface_inet_addr` to a point-to-point prefix.
 >
 > **This is still not a full boundary against a hostile operator**, because
-> the rest of 3 — the interface verbs — remains: `bridge_add_member`
-> names any host bridge, there is no per-uid quota, and nothing
+> the rest of 3 remains: there is no per-uid quota, and nothing
 > separates one tenant's jails from another's on the data plane.
+> (1.1.123 closed the bridge part: `bridge_add_member` and
+> `configure_iface` put a per-user caller's epair only on a bridge
+> listed in crated.conf `rootless.bridges` or one crate made — the
+> shared `network_pool` bridge, or one the same caller created, which
+> crated marks with its uid. The host's LAN and VM bridges are refused
+> until listed.)
 > (1.1.121 closed the ipfw part: free-form ipfw rules, the
 > client-created shared NAT and a freed slot's rules outliving it;
 > 1.1.122 the pf part: free-form anchor text — `block drop quick all`,
@@ -270,8 +276,8 @@ remain uid-blind; the gate runs ahead of them.
 > Handing an operator privops access is, for those verbs, still handing
 > them the old setuid `crate(1)`. Mutually distrusting operators get a
 > pool-scoped control socket or bearer token only (Plane 2). The
-> remaining step — a bridge allow-list, per-uid quotas and data-plane
-> isolation between tenants — is tracked in TODO §1.
+> remaining step — per-uid quotas and data-plane isolation between
+> tenants — is tracked in TODO §1.
 
 ### Per-user namespacing is convenience, not a boundary
 

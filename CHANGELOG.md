@@ -6,6 +6,41 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.123] — 2026-12-09
+
+**A tenant in the privops group can no longer put its jail on any of
+the host's bridges (TODO §1 HIGH, the bridge part). `bridge_add_member`
+and `configure_iface` took any bridge name: on 1.1.122 a per-user
+caller added its own epair half to the host's LAN bridge (`bridge0`
+with the uplink NIC on it) and was on that LAN at layer 2 — as it would
+be on a VM bridge or another tenant's. Now a per-user caller's epair
+joins only a bridge listed in crated.conf `rootless.bridges` or one
+crate made: the `network_pool` bridge, which every tenant shares, or one
+the same caller created.**
+
+- **`rootless.bridges` (crated.conf).** The host bridges a per-user
+  caller may join — the LAN bridge of a `mode: bridge` spec, an `extra:`
+  bridge, a `default_bridge` crate did not make. None by default; the
+  refusal names the key. Root and a deployment without
+  `rootless.per_user` are not limited.
+- **Bridges crate makes carry their owner.** crated's `create_bridge`
+  marks a per-user caller's bridge `crate-auto-bridge-u<uid>`; only that
+  caller may join it. The `network_pool` bridge and the bridges root's
+  crate makes keep the plain mark and are shared; a bridge an older
+  crate made counts as shared. Either mark makes the bridge crate's to
+  remove with its last member, as before.
+- **`pool_gateway` on the pool's bridge only.** A per-user caller asking
+  `create_bridge` for the pool gateway gets it only on crated's own
+  `default_bridge` (or `crate0`); before, any `bridge<N>` / `crate<N>`
+  got the pool's gateway address — a second one on the host — and the
+  shared mark.
+- **Docs.** trust-model.md (and `.uk.md`): Plane 1's item 3 keeps quotas
+  and the data plane; crated.8 CAVEATS; crate.5 (`mode: bridge`); the
+  sample config.
+- **TODO.** §1 keeps quotas and data-plane isolation (the shared
+  `network_pool` bridge and a listed one are still one L2 for every
+  tenant on them).
+
 ## [1.1.122] — 2026-12-08
 
 **A tenant in the privops group can no longer write the host's pf

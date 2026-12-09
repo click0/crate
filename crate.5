@@ -1874,6 +1874,19 @@ Requires the
 .Sy bridge
 field
 .Pq e.g., bridge: bridge0 .
+Under a per-user
+.Xr crated 8
+.Pq Li rootless.per_user ,
+since 1.1.123, a tenant's jail joins only a bridge listed in crated.conf
+.Li rootless.bridges
+or one crate made: the
+.Sy network_pool
+bridge of
+.Cm auto ,
+or a bridge the same user's
+.Sy auto_create_bridge
+created.
+The host's LAN or VM bridges need listing.
 .It Cm passthrough
 Physical network interface passed directly into the jail via
 .Xr vnet 9 .

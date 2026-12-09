@@ -9,6 +9,7 @@
 // spec opts in to creating it on the fly.
 //
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -75,5 +76,21 @@ const char *actionName(Action a);
 // Returns "" when the name is acceptable, otherwise a one-line
 // reason suitable for the error message.
 std::string validateBridgeName(const std::string &name);
+
+// 1.1.123 (TODO §1 HIGH): who a crate-made bridge is for. crated marks
+// a bridge it creates for a per-user caller — not the network_pool
+// one — with the caller's uid ("crate-auto-bridge-u1002"); the pool
+// bridge and the bridges root's crate creates carry the plain mark and
+// are shared. An older crate made only the plain mark.
+std::string autoBridgeDescription(uint32_t ownerUid);   // 0: the plain mark
+enum class AutoMark { None, Shared, Owned };
+AutoMark autoMark(const std::string &ifconfigOutput, uint32_t &ownerUid);
+
+// 1.1.123: "" when a per-user caller `uid` may put a member on `bridge`:
+// it is in crated.conf's `rootless.bridges`, or crate made it and it is
+// shared or the caller's. Otherwise the reason. `ifconfigOutput` is
+// `ifconfig <bridge>`; "" when that failed (no such bridge).
+std::string joinRefusal(const std::string &bridge, const std::vector<std::string> &allowList,
+                        const std::string &ifconfigOutput, uint32_t uid);
 
 } // namespace BridgePure
