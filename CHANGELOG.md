@@ -34,6 +34,10 @@ the same caller created.**
   `default_bridge` (or `crate0`); before, any `bridge<N>` / `crate<N>`
   got the pool's gateway address — a second one on the host — and the
   shared mark.
+- **crate(1).** A bridge jail whose epair could not join its bridge (a
+  refusal, or any later step of `RunNet::createBridgeEpair`) no longer
+  leaves the epair pair on the host: the caller armed its teardown only
+  once the function returned.
 - **Docs.** trust-model.md (and `.uk.md`): Plane 1's item 3 keeps quotas
   and the data plane; crated.8 CAVEATS; crate.5 (`mode: bridge`); the
   sample config.
