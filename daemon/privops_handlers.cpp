@@ -576,8 +576,10 @@ DispatchResult handleSetIfaceInetAddr(const PrivOpsPure::SetIfaceInetAddrReq &r)
 
 // --- 1.1.124: per-user quotas (TODO §1 HIGH) ---
 
-extern ::JidOwnerRegistry *g_jidOwnerRegistry;      // defined below
-extern ::IfaceOwnerRegistry *g_ifaceOwnerRegistry;
+// the registries live further down, in the dispatcher's anonymous
+// namespace; these two are defined next to their setters
+size_t epairPairsOwnedBy(uint32_t uid);
+bool jidOwnedBy(unsigned jid, uint32_t uid);
 
 namespace { unsigned g_quotaEpairs = 64, g_quotaBridges = 8, g_quotaFwSlots = 64; }
 
@@ -600,9 +602,8 @@ std::optional<DispatchResult> quotaRefusal(const char *what, const char *key, si
 
 DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &/*r*/, uint32_t uid, bool perUser) {
   // 1.1.124: the live pairs a per-user caller created, reconciled first
-  if (perUser && g_ifaceOwnerRegistry)
-    if (auto refused = quotaRefusal("epair pairs", "epairs", g_ifaceOwnerRegistry->pairsOwnedBy(uid),
-                                    g_quotaEpairs, uid))
+  if (perUser)
+    if (auto refused = quotaRefusal("epair pairs", "epairs", epairPairsOwnedBy(uid), g_quotaEpairs, uid))
       return *refused;
   std::pair<std::string, std::string> pair;
   try {
@@ -982,11 +983,8 @@ DispatchResult handleAcquireFwLease(const PrivOpsPure::AcquireFwLeaseReq &r, uin
     const bool pfil = r.bridgePfil && ::Config::get().firewallBridgePfil;
     // 1.1.124: the slots of a per-user caller's jails share its quota
     std::function<bool(unsigned)> sameOwner;
-    if (perUser && g_jidOwnerRegistry)
-      sameOwner = [uid](unsigned jid) {
-        auto o = g_jidOwnerRegistry->lookupByJid(jid);
-        return o.known && o.uid == uid;
-      };
+    if (perUser)
+      sameOwner = [uid](unsigned jid) { return jidOwnedBy(jid, uid); };
     bool quotaHit = false;
     if (auto e = g_fwLeaseRegistry->acquire(r.jid, r.slot, r.fwd4, r.fwd6, res, pfil, sameOwner,
                                             perUser ? g_quotaFwSlots : 0, &quotaHit); !e.empty()) {
@@ -2668,6 +2666,17 @@ void setUmbrellaConfig(const std::vector<std::pair<std::string, std::string>> &r
 
 void setPerUserAuthzConfig(const PerUserEnvPure::Config &cfg) {
   g_perUserAuthzCfg = cfg;
+}
+
+// 1.1.124: for the quotas (declared ahead of handleCreateEpair)
+size_t epairPairsOwnedBy(uint32_t uid) {
+  return g_ifaceOwnerRegistry ? g_ifaceOwnerRegistry->pairsOwnedBy(uid) : 0;
+}
+
+bool jidOwnedBy(unsigned jid, uint32_t uid) {
+  if (!g_jidOwnerRegistry) return false;
+  auto o = g_jidOwnerRegistry->lookupByJid(jid);
+  return o.known && o.uid == uid;
 }
 
 void setJidOwnerRegistry(::JidOwnerRegistry *registry) {

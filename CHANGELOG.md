@@ -28,6 +28,11 @@ jails hold (64). A request past one gets 429 naming the key.**
 - **crated.conf.** `rootless.quotas: {epairs, bridges, fw_slots}`; 0
   lifts a limit. Root and a deployment without `rootless.per_user` are
   not limited.
+- **crate(1).** A run whose `acquire_fw_lease` is refused (429 past the
+  quota, or 409 with every slot taken) no longer leaves its jail: the
+  lease was asked for before the jail's removal was armed. And the flag
+  that tells the lease's release whether crated owns the rules
+  (`fwByDaemon`, 1.1.121) now outlives that release when a run unwinds.
 - **Docs.** trust-model.md (and `.uk.md`): Plane 1's item 3 keeps the
   data plane only; crated.8 CAVEATS; the sample config.
 - **TODO.** §1 keeps data-plane isolation. New (LOW): the epair pairs of

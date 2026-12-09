@@ -1480,6 +1480,11 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // these used to be declared after destroyJail — so a failing run tore
   // the network down while the jail still existed and unmounted last.
   // Declared here (empty) and .reset() right after each acquisition.
+  // 1.1.121: crated composed and keeps this jail's ipfw rules (set_jail_fw):
+  // they and the shared NAT go with the lease, not with this process.
+  // 1.1.124: declared ahead of releaseFwLeaseAtEnd, whose teardown reads it
+  // — declared after it, it was gone when an exception unwound the run.
+  bool     fwByDaemon = false;
   RunAtEnd destroyEpipeAtEnd;
   RunAtEnd destroyBridgeEpairAtEnd;
   RunAtEnd destroyAutoBridgeAtEnd;      // 1.1.51: bridge we auto-created
@@ -1497,9 +1502,29 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   RunAtEnd releaseFwLeaseAtEnd;
   int      fwLeaseSlot = -1;
   unsigned fwLeaseNatUsers = 0;   // 1.1.83: was the fwd4 count
-  // 1.1.121: crated composed and keeps this jail's ipfw rules (set_jail_fw):
-  // they and the shared NAT go with the lease, not with this process
-  bool     fwByDaemon = false;
+  RunAtEnd destroyJail([jailInfo,&jailXname,runScript,&args]() {
+    // 1.1.75: a failing hook here no longer keeps the jail: the throw
+    // skipped removeJail (and, through doNow on the success path, the
+    // rest of the teardown). Each hook call stays on a line of its
+    // own: the Makefile greps them for the list of section names.
+    try {
+      runScript("run:before-remove-jail");
+    } catch (const std::exception &e) {
+      WARN("scripts/run:before-remove-jail: " << e.what())
+    }
+    LOG("removing jail " << jailXname << " jid=" << jailInfo.jid << " ...")
+    RunJail::removeJail(jailInfo);
+    try {
+      runScript("run:after-remove-jail");
+    } catch (const std::exception &e) {
+      WARN("scripts/run:after-remove-jail: " << e.what())
+    }
+    LOG("removing jail " << jailXname << " jid=" << jailInfo.jid << " done")
+  });
+
+  // 1.1.124: the lease is asked for once destroyJail is armed — a refused
+  // acquire_fw_lease (409, or 429 past rootless.quotas.fw_slots) threw
+  // with nothing to remove the jail, and it stayed.
   const bool rootlessNet = spec.optionExists("net") && !PrivOpsClient::detectSocketPath().empty();
   // 1.1.83: who needs the host to route. NAT mode does, and so does a
   // bridge jail addressed from network_pool (the pool's gateway is on the
@@ -1592,26 +1617,6 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       }
     });
   }
-
-  RunAtEnd destroyJail([jailInfo,&jailXname,runScript,&args]() {
-    // 1.1.75: a failing hook here no longer keeps the jail: the throw
-    // skipped removeJail (and, through doNow on the success path, the
-    // rest of the teardown). Each hook call stays on a line of its
-    // own: the Makefile greps them for the list of section names.
-    try {
-      runScript("run:before-remove-jail");
-    } catch (const std::exception &e) {
-      WARN("scripts/run:before-remove-jail: " << e.what())
-    }
-    LOG("removing jail " << jailXname << " jid=" << jailInfo.jid << " ...")
-    RunJail::removeJail(jailInfo);
-    try {
-      runScript("run:after-remove-jail");
-    } catch (const std::exception &e) {
-      WARN("scripts/run:after-remove-jail: " << e.what())
-    }
-    LOG("removing jail " << jailXname << " jid=" << jailInfo.jid << " done")
-  });
 
   runScript("run:after-create-jail");
   LOG("jail " << jailXname << " has been created, jid=" << jid)
