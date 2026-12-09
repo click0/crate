@@ -94,6 +94,13 @@ AutoMark autoMark(const std::string &ifconfigOutput, uint32_t &ownerUid);
 std::string joinRefusal(const std::string &bridge, const std::vector<std::string> &allowList,
                         const std::string &ifconfigOutput, uint32_t uid);
 
+// 1.1.125 (TODO §1 HIGH, the data plane): a per-user caller's member is
+// `private` on every bridge but its own — the network_pool bridge, a
+// listed one — so the jails of different tenants on it do not reach each
+// other at layer 2 (a private member talks to the bridge's own address
+// and to the members that are not private, such as the uplink).
+bool joinsPrivately(const std::string &ifconfigOutput, uint32_t uid);
+
 // 1.1.124: from `ifconfig -a`, how many interfaces carry the mark of
 // `uid`'s own bridges (autoBridgeDescription(uid), uid > 0).
 size_t bridgesMarkedFor(const std::string &ifconfigAll, uint32_t uid);

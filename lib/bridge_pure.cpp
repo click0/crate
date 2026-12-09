@@ -110,6 +110,11 @@ bool isUnusedAutoBridge(const std::string &ifconfigOut, const std::string &ownMe
   return true;
 }
 
+bool joinsPrivately(const std::string &ifconfigOutput, uint32_t uid) {
+  uint32_t owner = 0;
+  return !(autoMark(ifconfigOutput, owner) == AutoMark::Owned && owner == uid);
+}
+
 size_t bridgesMarkedFor(const std::string &ifconfigAll, uint32_t uid) {
   if (uid == 0) return 0;
   const std::string mark = autoBridgeDescription(uid);

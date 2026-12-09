@@ -471,6 +471,13 @@ bridges it created
 and firewall slots of its jails
 .Pq Ar fw_slots , No 64 ;
 a request past one gets 429, and 0 lifts a limit.
+Since 1.1.125 such a caller's NAT-mode jail sends only from its own
+address and is not forwarded into another jail's epair, and its epair
+is a
+.Cm private
+member of the
+.Ar network_pool
+bridge and of a listed one.
 .El
 .Sh SEE ALSO
 .Xr crate 5 ,

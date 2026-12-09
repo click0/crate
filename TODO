@@ -48,42 +48,36 @@ The bhyve/VM track is in TODO2.
       with auto_create_bridge and a renamed bridge (e.g. "lan0") gets a
       clear 400 under rootless — needs create + `name` rename in the
       daemon if that is wanted.
-* (HIGH, bug hunt 1.1.71; the filesystem/jail/devfs routes closed in
-  1.1.86, ipfw in 1.1.121, pf in 1.1.122, bridges in 1.1.123, quotas
-  in 1.1.124, the data-plane one still open)
-  privops is not yet a full boundary towards the host (trust-model.md
-  Plane 1, CLAUDE.md). 1.1.86,
-  for a per-user split, closed: the mount_nullfs source (now the
-  caller's slice / home / an approved prefix only — no more /etc
-  read-write), nosuid/nodev on every privops mount, a born-restricted
-  mount_devfs, apply_devfs_rules limited to the device-class globs, the
-  create_jail allow.mount*/enforce_statfs=0 grants, set_iface_inet_addr
-  prefix, and the unknown-jid/name/iface bootstrap concession that let a
-  tenant touch root/host jails. What a hostile tenant can STILL do, and
-  the next step:
-    - data-plane isolation between tenants: nothing stops jail→jail via
-      the host's forwarding (NAT mode) or the shared L2 (mode auto).
-      Fix: daemon-authored `deny ... recv epair* xmit epair*` and
-      `private` bridge members (1.1.123 keeps tenants off each other's
-      own bridges, but the network_pool bridge and a listed one are
-      shared L2).
-    - (LOW) a rootless ZFS jail is created with allow.mount.zfs=true, so
-      jail root can `zfs mount` its own (attach_zfs-gated) dataset
-      in-jail, bypassing the nosuid crate puts on privops mounts. Check
-      on 14.5 whether such a mountpoint is reachable from the host and,
-      if so, pin it nosuid or refuse in-jail zfs mounts under per-user.
+* (MED, left open by 1.1.125) the known routes from the privops group
+  to the host closed one by one for a per-user split — 1.1.86 the
+  filesystem / jail / devfs ones, 1.1.121 free-form ipfw, 1.1.122
+  free-form pf, 1.1.123 any host bridge, 1.1.124 quotas, 1.1.125 the
+  data plane between tenants (trust-model.md Plane 1). What has not been
+  done since is a fresh audit of every verb against a hostile per-user
+  caller; until one finds nothing, the privops group stays for trusted
+  operators (CLAUDE.md) and mutually distrusting ones get a pool-scoped
+  control socket or token.
+* (LOW, bug hunt 1.1.71) a rootless ZFS jail is created with
+  allow.mount.zfs=true, so jail root can `zfs mount` its own
+  (attach_zfs-gated) dataset in-jail, bypassing the nosuid crate puts on
+  privops mounts. Check on 14.5 whether such a mountpoint is reachable
+  from the host and, if so, pin it nosuid or refuse in-jail zfs mounts
+  under per-user.
+* (LOW, left open by 1.1.125) the data plane between tenants is closed
+  on the direct paths only: a jail on the shared network_pool bridge can
+  still reach another there through the host (a route via its gateway:
+  the host forwards back out the bridge), and a NAT-mode jail can reach
+  a pool-bridge jail through the host's forwarding (the epair-to-epair
+  deny does not cover `xmit crate0`). A hairpin deny on the pool bridge
+  and `xmit <pool bridge>` in the NAT slot would close both.
+* (LOW, left open by 1.1.125) on a shared bridge a tenant's own jails
+  are private members as well and no longer reach each other at layer 2
+  (they do on a bridge the tenant created, auto_create_bridge).
 * (LOW, left open by 1.1.124) the epair pairs of a `crate run` that was
   killed (-9) stay on the host and count toward the owner's
   rootless.quotas.epairs until it tears them down (teardown_iface);
   `crate clean` does not remove them. A reconcile of pairs no jail and
   no bridge holds would free them.
-* (LOW, left open by 1.1.121) a jail's root can put any address on its
-  own epair half and send from it; set_jail_fw's rules match the
-  jail's own address (`from <ip>`), so traffic from a spoofed source
-  falls through to the host's own ipfw policy, and an address of
-  another tenant's jail draws that jail's replies. Fix: a daemon-
-  authored `deny ip from not <ip> to any in recv <epair>a` per slot
-  (with the data-plane isolation item above).
 * (LOW, left open by 1.1.122) the `firewall:` policy that set_jail_pf
   composes passes a jail's allow-tcp / allow-udp ports with `pass in
   quick on epair<N>a` under `default: block`: that traffic of the

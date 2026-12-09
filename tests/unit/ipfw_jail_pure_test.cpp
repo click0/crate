@@ -192,8 +192,51 @@ ATF_TEST_CASE_BODY(port_maps)
   ATF_REQUIRE(!hostPortsAllowed({"tcp", 8080, 8080, 80, 80}, {}));
 }
 
+// 1.1.125: a tenant's NAT jail sends as itself, and to no other jail
+ATF_TEST_CASE_WITHOUT_HEAD(nat_mode_isolation);
+ATF_TEST_CASE_BODY(nat_mode_isolation)
+{
+  NatJail j;
+  j.slot = 2;
+  j.ip = "10.0.0.105";
+  j.outbound = true;
+  j.isolateEpair = "epair2a";
+  Plan p;
+  ATF_REQUIRE_EQ(natMode(Layout(), host(), j, p), std::string());
+  auto l = lines(p);
+  ATF_REQUIRE(l.size() >= 3);
+  ATF_REQUIRE_EQ(l[0], std::string("add 10021 deny ip4 from not 10.0.0.105 to any in recv epair2a"));
+  ATF_REQUIRE_EQ(l[1], std::string("add 10021 deny ip6 from not fe80::/10,::/128 to any in recv epair2a"));
+  ATF_REQUIRE_EQ(l[2], std::string("add 10021 deny ip from any to any out recv epair2a xmit epair*"));
+  // the IN group is now the slot's too, ahead of every OUT group
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({10021, 50021}));
+
+  // with IPv6 the jail's own address passes too; inbound shares the group
+  j.ip6 = "fd00:c7a7:e::106";
+  j.inbound = {{"tcp", 8080, 8080, 80, 80}};
+  ATF_REQUIRE_EQ(natMode(Layout(), host(), j, p), std::string());
+  l = lines(p);
+  ATF_REQUIRE_EQ(l[1], std::string("add 10021 deny ip6 from not fd00:c7a7:e::106,fe80::/10,::/128 "
+                                   "to any in recv epair2a"));
+  ATF_REQUIRE_EQ(l[3].rfind("nat 10021 config", 0), 0u);
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({10021, 50021, 50022}));
+
+  // not an epair host half: refused
+  for (auto bad : {"epair2b", "em0", "epair2a xmit any", ""}) {
+    auto b = j; b.isolateEpair = bad;
+    if (std::string(bad).empty()) continue;   // "" = no isolation
+    ATF_REQUIRE(!natMode(Layout(), host(), b, p).empty());
+  }
+  // without it, the rules of 1.1.121 as they were
+  j.isolateEpair.clear();
+  j.inbound.clear();
+  ATF_REQUIRE_EQ(natMode(Layout(), host(), j, p), std::string());
+  for (const auto &x : lines(p)) ATF_REQUIRE(x.find("epair") == std::string::npos);
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+  ATF_ADD_TEST_CASE(tcs, nat_mode_isolation);   // 1.1.125
   ATF_ADD_TEST_CASE(tcs, nat_mode_rules);
   ATF_ADD_TEST_CASE(tcs, nat_mode_ipv6_and_flags);
   ATF_ADD_TEST_CASE(tcs, nat_mode_refusals);
