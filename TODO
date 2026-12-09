@@ -319,6 +319,11 @@ The bhyve/VM track is in TODO2.
   reloaded under running jails (the instance gone), a tenant's jail got
   no `nat 50000`. Probing `ipfw nat 50000 show config` before skipping
   the bring-up would cover it.
+* (LOW, left open by 1.1.128) on a host with neither ipfw nor pf,
+  bridge_del_member of a per-user caller's epair whose other half is in
+  a jail destroys the pair (it cannot be isolated, and would be routed);
+  the rootless `crate run` that stops a bridge jail there then warns that
+  its teardown_iface found no such interface (403).
 * (LOW, left open by 1.1.128) an isolation anchor or own-bridges table
   entry of an interface root destroyed by hand stays until crated's next
   start (EpairIsolation::reconcile) or the next create_epair of that unit.

@@ -361,7 +361,9 @@ DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r, uin
   std::string isolate;
   if (perUser && r.bridge.empty()) {
     isolate = computeEpairPair(r.ifname);
-    if (!isolate.empty() && !EpairIsolation::available())
+    // a half on a bridge already (crate's bridge path joins it first) is
+    // the bridge's: nothing to isolate it with is needed
+    if (!isolate.empty() && !EpairIsolation::available() && !EpairIsolation::isBridgeMember(isolate))
       return {503, PrivOpsWirePure::formatHandlerError(
                     "no_firewall", "neither ipfw nor pf is loaded: crated isolates a per-user "
                     "caller's jail on its epair with one of them")};
@@ -615,12 +617,18 @@ DispatchResult handleBridgeDelMember(const PrivOpsPure::BridgeDelMemberReq &r, b
   if (perUser) {
     const std::string peer = computeEpairPair(r.member);
     if (!peer.empty() && !EpairIsolation::onHost(peer) && EpairIsolation::onHost(r.member)
-        && !EpairIsolation::isBridgeMember(r.member))
-      if (auto e = EpairIsolation::isolateEpair(r.member); !e.empty()) {
+        && !EpairIsolation::isBridgeMember(r.member)) {
+      if (!EpairIsolation::available()) {
+        // nothing to isolate it with: no routed epair. crate tears the
+        // pair down next anyway (its teardown_iface then finds no such
+        // interface: a warning, TODO §1 LOW)
+        try { IfconfigOps::destroyInterface(r.member); } catch (...) {}
+      } else if (auto e = EpairIsolation::isolateEpair(r.member); !e.empty()) {
         try { IfconfigOps::destroyInterface(r.member); } catch (...) {}   // fail closed: no routed epair without it
         return {500, PrivOpsWirePure::formatHandlerError("isolation_failed", r.member + ": " + e
                                                          + " (the pair is destroyed)")};
       }
+    }
   }
   // 1.1.83: a bridge crate made (create_bridge marks it) goes with its
   // last member, as it does on the root path. No verb of its own: a

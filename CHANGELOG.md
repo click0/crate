@@ -39,9 +39,11 @@ host deleted the outbound rules of every running NAT jail.
     would keep the flushed anchor listed, and FreeBSD's pf has no
     `received-on`.
 
-  Both are used when both are loaded. With neither, `configure_iface` is
-  refused (503), and so it is with pf alone when its main ruleset lacks
-  `anchor "crate/*"`. `set_jail_fw` no longer writes isolation of its own.
+  Both are used when both are loaded. With neither, `configure_iface` of
+  such a half is refused (503); with pf alone and no `anchor "crate/*"`
+  in its main ruleset the isolation fails (500). A half already on a
+  bridge (crate's bridge path) is the bridge's, and `bridge_del_member`
+  destroys a pair it cannot isolate. `set_jail_fw` no longer writes isolation of its own.
   crated drops what is left of gone interfaces at its start.
 - **A tenant's own bridge.** A bridge a per-user caller creates for
   itself (not the pool's) reaches nothing of the host's IP stack. It goes
