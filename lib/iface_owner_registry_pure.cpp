@@ -105,4 +105,11 @@ size_t reconcile(EntryMap &entries, const LiveProbe &isLive) {
   return dropped;
 }
 
+size_t pairsOwnedBy(const EntryMap &entries, uint32_t uid) {
+  size_t n = 0;
+  for (const auto &kv : entries)
+    if (kv.second == uid && isEpairName(kv.first) && kv.first.back() == 'a') n++;
+  return n;
+}
+
 } // namespace IfaceOwnerRegistryPure

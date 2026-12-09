@@ -59,4 +59,7 @@ std::string hostHalf(const std::string &name);
 using LiveProbe = std::function<bool(const std::string &ifname)>;
 size_t reconcile(EntryMap &entries, const LiveProbe &isLive);
 
+// 1.1.124: the epair pairs `uid` holds (counted by their host half).
+size_t pairsOwnedBy(const EntryMap &entries, uint32_t uid);
+
 } // namespace IfaceOwnerRegistryPure

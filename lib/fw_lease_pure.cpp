@@ -124,6 +124,14 @@ unsigned sharedNatUsers(const State &s) {
   return n;
 }
 
+unsigned slotsHeldBy(const State &s, const std::function<bool(unsigned jid)> &isOwners,
+                     unsigned exceptJid) {
+  unsigned n = 0;
+  for (auto &kv : s.leases)
+    if (kv.first != exceptJid && kv.second.slot >= 0 && isOwners && isOwners(kv.first)) n++;
+  return n;
+}
+
 unsigned inboundClash(const State &s, unsigned jid, const IpfwJailPure::PortMap &m) {
   for (auto &kv : s.leases) {
     if (kv.first == jid) continue;

@@ -110,6 +110,15 @@ bool isUnusedAutoBridge(const std::string &ifconfigOut, const std::string &ownMe
   return true;
 }
 
+size_t bridgesMarkedFor(const std::string &ifconfigAll, uint32_t uid) {
+  if (uid == 0) return 0;
+  const std::string mark = autoBridgeDescription(uid);
+  size_t n = 0;
+  for (const auto &w : wordsOfLines(ifconfigAll))
+    if (w.size() == 2 && w[0] == "description:" && w[1] == mark) n++;
+  return n;
+}
+
 bool hasInet4(const std::string &ifconfigOutput, const std::string &addr) {
   for (const auto &w : wordsOfLines(ifconfigOutput))
     if (w.size() >= 2 && w[0] == "inet" && w[1] == addr) return true;

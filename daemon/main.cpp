@@ -336,6 +336,7 @@ int main(int argc, char **argv) {
     }
     Crated::setInboundPortsConfig(config.rootlessInboundPorts);
     Crated::setBridgeAllowList(config.rootlessBridges);   // 1.1.123
+    Crated::setQuotas(config.quotaEpairs, config.quotaBridges, config.quotaFwSlots);   // 1.1.124
     if (size_t dropped = fwLeaseRegistry.reconcile())
       std::cerr << "crated: fw_lease_registry: dropped " << dropped
                 << " lease" << (dropped == 1 ? "" : "s") << " of dead jails" << std::endl;

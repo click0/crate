@@ -574,9 +574,37 @@ DispatchResult handleSetIfaceInetAddr(const PrivOpsPure::SetIfaceInetAddrReq &r)
                   r.ifname, r.addr, r.prefixLen)};
 }
 
+// --- 1.1.124: per-user quotas (TODO §1 HIGH) ---
+
+// the registries live further down, in the dispatcher's anonymous
+// namespace; these two are defined next to their setters
+size_t epairPairsOwnedBy(uint32_t uid);
+bool jidOwnedBy(unsigned jid, uint32_t uid);
+
+namespace { unsigned g_quotaEpairs = 64, g_quotaBridges = 8, g_quotaFwSlots = 64; }
+
+void setQuotas(unsigned epairs, unsigned bridges, unsigned fwSlots) {
+  g_quotaEpairs = epairs;
+  g_quotaBridges = bridges;
+  g_quotaFwSlots = fwSlots;
+}
+
+// One more of `what` past `limit` (0: no limit)? The refusal, or nothing.
+std::optional<DispatchResult> quotaRefusal(const char *what, const char *key, size_t held,
+                                           unsigned limit, uint32_t uid) {
+  if (limit == 0 || held < limit) return std::nullopt;
+  return DispatchResult{429, PrivOpsWirePure::formatHandlerError(
+      "quota_exceeded", "uid " + std::to_string(uid) + " holds " + std::to_string(held) + " " + what
+      + " (crated.conf rootless.quotas." + key + ": " + std::to_string(limit) + ")")};
+}
+
 // --- handleCreateEpair (0.9.26) ---
 
-DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &/*r*/) {
+DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &/*r*/, uint32_t uid, bool perUser) {
+  // 1.1.124: the live pairs a per-user caller created, reconciled first
+  if (perUser)
+    if (auto refused = quotaRefusal("epair pairs", "epairs", epairPairsOwnedBy(uid), g_quotaEpairs, uid))
+      return *refused;
   std::pair<std::string, std::string> pair;
   try {
     pair = IfconfigOps::createEpair();
@@ -897,6 +925,15 @@ DispatchResult handleCreateBridge(const PrivOpsPure::CreateBridgeReq &r, uint32_
                     "forbidden", "pool_gateway goes on " + poolBridge + " only (default_bridge of crated's crate.yml), not "
                     + r.name)};
   }
+  // 1.1.124: the bridges a per-user caller made for itself (its mark)
+  if (perUser && !r.poolGateway) {
+    std::string all;
+    try { all = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, "-a"}, "list the interfaces"); }
+    catch (const std::exception &) {}
+    if (auto refused = quotaRefusal("bridges", "bridges", BridgePure::bridgesMarkedFor(all, uid),
+                                    g_quotaBridges, uid))
+      return *refused;
+  }
   try {
     IfconfigOps::createNamedInterface(r.name);
     // 1.1.82: crate's mark. 1.1.123: with the caller's uid in it for a
@@ -930,7 +967,7 @@ void setFwLeaseRegistry(::FwLeaseRegistry *registry) {
   g_fwLeaseRegistry = registry;
 }
 
-DispatchResult handleAcquireFwLease(const PrivOpsPure::AcquireFwLeaseReq &r) {
+DispatchResult handleAcquireFwLease(const PrivOpsPure::AcquireFwLeaseReq &r, uint32_t uid, bool perUser) {
   if (!g_fwLeaseRegistry)
     return {503, PrivOpsWirePure::formatHandlerError(
                   "no_fw_lease_registry", "crated has no firewall-lease registry")};
@@ -944,8 +981,19 @@ DispatchResult handleAcquireFwLease(const PrivOpsPure::AcquireFwLeaseReq &r) {
     // allows crate to touch them — they are host-wide, and the request
     // is a caller's
     const bool pfil = r.bridgePfil && ::Config::get().firewallBridgePfil;
-    if (auto e = g_fwLeaseRegistry->acquire(r.jid, r.slot, r.fwd4, r.fwd6, res, pfil); !e.empty())
+    // 1.1.124: the slots of a per-user caller's jails share its quota
+    std::function<bool(unsigned)> sameOwner;
+    if (perUser)
+      sameOwner = [uid](unsigned jid) { return jidOwnedBy(jid, uid); };
+    bool quotaHit = false;
+    if (auto e = g_fwLeaseRegistry->acquire(r.jid, r.slot, r.fwd4, r.fwd6, res, pfil, sameOwner,
+                                            perUser ? g_quotaFwSlots : 0, &quotaHit); !e.empty()) {
+      if (quotaHit)
+        return {429, PrivOpsWirePure::formatHandlerError(
+                      "quota_exceeded", "uid " + std::to_string(uid) + ": " + e
+                      + " (crated.conf rootless.quotas.fw_slots)")};
       return {409, PrivOpsWirePure::formatHandlerError("fw_lease_exhausted", e)};
+    }
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("fw_lease_failed", e.what())};
   }
@@ -1878,7 +1926,7 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateCreateEpair(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleCreateEpair(r);
+      return handleCreateEpair(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.124
     }
     case Verb::SetLoginclassRctl: {
       PrivOpsPure::SetLoginclassRctlReq r;
@@ -2035,7 +2083,7 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateAcquireFwLease(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleAcquireFwLease(r);
+      return handleAcquireFwLease(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.124
     }
     case Verb::ReleaseFwLease: {
       PrivOpsPure::ReleaseFwLeaseReq r;
@@ -2405,7 +2453,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateCreateEpair(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleCreateEpair(r);
+      return handleCreateEpair(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.124
     }
     case Verb::SetLoginclassRctl: {
       PrivOpsPure::SetLoginclassRctlReq r;
@@ -2574,7 +2622,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateAcquireFwLease(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleAcquireFwLease(r);
+      return handleAcquireFwLease(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.124
     }
     case Verb::ReleaseFwLease: {
       PrivOpsPure::ReleaseFwLeaseReq r;
@@ -2618,6 +2666,17 @@ void setUmbrellaConfig(const std::vector<std::pair<std::string, std::string>> &r
 
 void setPerUserAuthzConfig(const PerUserEnvPure::Config &cfg) {
   g_perUserAuthzCfg = cfg;
+}
+
+// 1.1.124: for the quotas (declared ahead of handleCreateEpair)
+size_t epairPairsOwnedBy(uint32_t uid) {
+  return g_ifaceOwnerRegistry ? g_ifaceOwnerRegistry->pairsOwnedBy(uid) : 0;
+}
+
+bool jidOwnedBy(unsigned jid, uint32_t uid) {
+  if (!g_jidOwnerRegistry) return false;
+  auto o = g_jidOwnerRegistry->lookupByJid(jid);
+  return o.known && o.uid == uid;
 }
 
 void setJidOwnerRegistry(::JidOwnerRegistry *registry) {

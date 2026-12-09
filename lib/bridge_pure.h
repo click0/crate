@@ -9,6 +9,7 @@
 // spec opts in to creating it on the fly.
 //
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -92,5 +93,9 @@ AutoMark autoMark(const std::string &ifconfigOutput, uint32_t &ownerUid);
 // `ifconfig <bridge>`; "" when that failed (no such bridge).
 std::string joinRefusal(const std::string &bridge, const std::vector<std::string> &allowList,
                         const std::string &ifconfigOutput, uint32_t uid);
+
+// 1.1.124: from `ifconfig -a`, how many interfaces carry the mark of
+// `uid`'s own bridges (autoBridgeDescription(uid), uid > 0).
+size_t bridgesMarkedFor(const std::string &ifconfigAll, uint32_t uid);
 
 } // namespace BridgePure

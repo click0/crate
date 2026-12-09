@@ -100,7 +100,20 @@ ATF_TEST_CASE_BODY(reconcile_probes_host_half_and_drops_pairs) {
   ATF_REQUIRE(m2 == m);
 }
 
+// 1.1.124: the pairs one operator holds, for its epair quota
+ATF_TEST_CASE_WITHOUT_HEAD(pairs_owned_by);
+ATF_TEST_CASE_BODY(pairs_owned_by) {
+  using namespace IfaceOwnerRegistryPure;
+  EntryMap m{{"epair0a", 1002}, {"epair0b", 1002}, {"epair3a", 1002}, {"epair3b", 1002},
+             {"epair5a", 1003}, {"epair5b", 1003}, {"epair7b", 1002}};
+  ATF_REQUIRE_EQ(pairsOwnedBy(m, 1002), 2u);   // a lone b half is not a pair of its own
+  ATF_REQUIRE_EQ(pairsOwnedBy(m, 1003), 1u);
+  ATF_REQUIRE_EQ(pairsOwnedBy(m, 1004), 0u);
+  ATF_REQUIRE_EQ(pairsOwnedBy(EntryMap(), 1002), 0u);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, pairs_owned_by);   // 1.1.124
   ATF_ADD_TEST_CASE(tcs, epair_name_shape);
   ATF_ADD_TEST_CASE(tcs, serialize_parse_round_trip);
   ATF_ADD_TEST_CASE(tcs, parse_fails_closed);

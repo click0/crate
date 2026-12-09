@@ -227,6 +227,22 @@ Config Config::load(const std::string &path) {
       cfg.rootlessBridges.push_back(name);
     }
   };
+  // 1.1.124: per-user quotas
+  auto readQuotas = [&cfg](const YAML::Node &n) {
+    if (!n["quotas"]) return;
+    if (!n["quotas"].IsMap())
+      throw std::runtime_error("quotas: expected a map of epairs / bridges / fw_slots");
+    for (const auto &kv : n["quotas"]) {
+      const auto key = kv.first.as<std::string>();
+      long long v = kv.second.as<long long>();
+      if (v < 0 || v > 100000)
+        throw std::runtime_error("quotas: " + key + ": expected 0..100000 (0 = no limit)");
+      if (key == "epairs") cfg.quotaEpairs = (unsigned)v;
+      else if (key == "bridges") cfg.quotaBridges = (unsigned)v;
+      else if (key == "fw_slots") cfg.quotaFwSlots = (unsigned)v;
+      else throw std::runtime_error("quotas: unknown key '" + key + "' (epairs, bridges, fw_slots)");
+    }
+  };
   if (auto rl = root["rootless"]) {
     if (rl["per_user"])
       cfg.rootlessPerUser = rl["per_user"].as<bool>();
@@ -248,6 +264,7 @@ Config Config::load(const std::string &path) {
     readSharePrefixes(rl);
     readInboundPorts(rl);   // 1.1.121
     readBridges(rl);        // 1.1.123
+    readQuotas(rl);         // 1.1.124
   }
   // Top-level shorthand (avoids the `rootless:` block for operators
   // who only flip the toggle without changing pools).
@@ -257,7 +274,7 @@ Config Config::load(const std::string &path) {
                           "network_master_cidr_v4", "network_sub_prefix_len_v4",
                           "network_master_cidr_v6", "network_sub_prefix_len_v6",
                           "share_source_prefixes", "inbound_ports",   // 1.1.121
-                          "bridges"})                                 // 1.1.123
+                          "bridges", "quotas"})                       // 1.1.123, 1.1.124
       if (rl[k] && root[k])
         std::cerr << "crated.conf: both rootless." << k << " and top-level " << k
                   << " are set — the top-level value wins" << std::endl;
@@ -277,6 +294,7 @@ Config Config::load(const std::string &path) {
   readSharePrefixes(root);   // 1.1.121
   readInboundPorts(root);
   readBridges(root);         // 1.1.123
+  readQuotas(root);          // 1.1.124
 
   // 0.9.14: privops Unix-socket listener (libnv transport).
   // Top-level form `privops_socket: ...` and nested form

@@ -49,8 +49,8 @@ The bhyve/VM track is in TODO2.
       clear 400 under rootless — needs create + `name` rename in the
       daemon if that is wanted.
 * (HIGH, bug hunt 1.1.71; the filesystem/jail/devfs routes closed in
-  1.1.86, ipfw in 1.1.121, pf in 1.1.122, bridges in 1.1.123, the
-  quota / data-plane ones still open)
+  1.1.86, ipfw in 1.1.121, pf in 1.1.122, bridges in 1.1.123, quotas
+  in 1.1.124, the data-plane one still open)
   privops is not yet a full boundary towards the host (trust-model.md
   Plane 1, CLAUDE.md). 1.1.86,
   for a per-user split, closed: the mount_nullfs source (now the
@@ -61,12 +61,6 @@ The bhyve/VM track is in TODO2.
   prefix, and the unknown-jid/name/iface bootstrap concession that let a
   tenant touch root/host jails. What a hostile tenant can STILL do, and
   the next step:
-    - no per-uid quota on create_epair / create_bridge / fw-lease slots
-      (1500). 1.1.87 made acquire_fw_lease reconcile dead jails first, so
-      a killed jail no longer pins net.inet.ip.forwarding or a slot until
-      a crated restart (and dead leases no longer count toward any cap);
-      a per-uid quota on the live ones is still open. Fix: per-uid
-      quotas; the same reconcile-first for create_epair / create_bridge.
     - data-plane isolation between tenants: nothing stops jail→jail via
       the host's forwarding (NAT mode) or the shared L2 (mode auto).
       Fix: daemon-authored `deny ... recv epair* xmit epair*` and
@@ -78,6 +72,11 @@ The bhyve/VM track is in TODO2.
       in-jail, bypassing the nosuid crate puts on privops mounts. Check
       on 14.5 whether such a mountpoint is reachable from the host and,
       if so, pin it nosuid or refuse in-jail zfs mounts under per-user.
+* (LOW, left open by 1.1.124) the epair pairs of a `crate run` that was
+  killed (-9) stay on the host and count toward the owner's
+  rootless.quotas.epairs until it tears them down (teardown_iface);
+  `crate clean` does not remove them. A reconcile of pairs no jail and
+  no bridge holds would free them.
 * (LOW, left open by 1.1.121) a jail's root can put any address on its
   own epair half and send from it; set_jail_fw's rules match the
   jail's own address (`from <ip>`), so traffic from a spoofed source

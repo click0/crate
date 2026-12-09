@@ -131,6 +131,10 @@ Transition reconcile(State &s, const std::function<bool(unsigned jid)> &isLive,
 
 // 1.1.121: leases whose installed rules use the shared NAT.
 unsigned sharedNatUsers(const State &s);
+// 1.1.124: leases other than `exceptJid` that hold a slot and whose jid
+// `isOwners` accepts.
+unsigned slotsHeldBy(const State &s, const std::function<bool(unsigned jid)> &isOwners,
+                     unsigned exceptJid);
 // 1.1.121: the jid of another lease that already forwards a host port
 // `m` claims (same proto, ranges intersect), or 0.
 // 1.1.122: its rdr6 lines (pf) count too.

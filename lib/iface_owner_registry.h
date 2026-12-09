@@ -39,6 +39,11 @@ class IfaceOwnerRegistry {
 
   size_t size() const;
 
+  // 1.1.124: the live epair pairs `uid` holds — reconciled first, so a
+  // pair that is gone (a dead vnet took its b half, a teardown outside
+  // crated) does not count.
+  size_t pairsOwnedBy(uint32_t uid);
+
  private:
   std::string                        path_;
   IfaceOwnerRegistryPure::EntryMap   entries_;

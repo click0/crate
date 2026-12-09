@@ -213,7 +213,26 @@ ATF_TEST_CASE_BODY(per_user_bridge_join) {
   ATF_REQUIRE(joinRefusal("lan1", listed, "", 1002).empty());
 }
 
+// 1.1.124: an operator's own bridges, for its bridge quota
+ATF_TEST_CASE_WITHOUT_HEAD(bridges_marked_for_owner);
+ATF_TEST_CASE_BODY(bridges_marked_for_owner) {
+  using namespace BridgePure;
+  const std::string all =
+    "vtnet0: flags=1008843<UP> metric 0 mtu 1500\n\tdescription: uplink\n"
+    "bridge0: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge\n"
+    "bridge7: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u1002\n"
+    "bridge8: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u1002\n"
+    "bridge9: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u10023\n"
+    "crate5: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u1003\n";
+  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 1002), 2u);
+  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 1003), 1u);
+  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 10023), 1u);
+  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 0), 0u);   // the shared ones count for nobody
+  ATF_REQUIRE_EQ(bridgesMarkedFor("", 1002), 0u);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, bridges_marked_for_owner);   // 1.1.124
   ATF_ADD_TEST_CASE(tcs, per_user_bridge_join);   // 1.1.123
   ATF_ADD_TEST_CASE(tcs, action_existing_is_always_noop);
   ATF_ADD_TEST_CASE(tcs, action_missing_with_optin_creates);
