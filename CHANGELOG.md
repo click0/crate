@@ -6,6 +6,43 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.125] — 2026-12-09
+
+**One tenant's jails no longer reach another tenant's, and no longer
+send as someone else (TODO §1 HIGH, the data plane). On 1.1.124 one of
+alice's NAT-mode jails opened a TCP connection to another through the
+host's forwarding. A packet it sent from a spoofed source address
+reached the host although `outbound` without `host` refused the same
+packet from its own address. Two jails on the shared `network_pool`
+bridge talked to each other at layer 2. Now crated isolates a per-user
+caller's jails on both paths.**
+
+- **NAT mode (ipfw, set_jail_fw).** The IN group of a per-user caller's
+  slot starts with three rules on the jail's own epair half:
+  - `deny ip4 from not <jail ip>`: the jail sends as itself;
+  - `deny ip6 from not <jail ip6>,fe80::/10,::/128`: the same for IPv6,
+    with neighbour discovery left alone;
+  - `deny ip ... out recv <epair> xmit epair*`: nothing the jail sends
+    is forwarded into another jail's epair.
+
+  They sit in the IN group so they come before every slot's OUT rules
+  (a spoofed packet used to match the other jail's `allow`). Root's
+  jails get the rules as before.
+- **Shared bridges.** A per-user caller's epair joins the `network_pool`
+  bridge, and any bridge listed in `rootless.bridges`, as a `private`
+  member: it reaches the bridge's own address (the jail's gateway) and
+  the members that are not private (an uplink NIC), not another
+  tenant's jail. It also no longer reaches the same tenant's other jails
+  on that bridge. On a bridge the caller created for itself its members
+  stay as they were. A member that cannot be made private is taken off
+  the bridge again.
+- **Docs.** trust-model.md (and `.uk.md`): Plane 1's item 3 is closed
+  for a per-user split; crated.8 CAVEATS; crate.5 (`mode: auto`).
+- **TODO.** §1 HIGH is done; what is left of the data plane is LOW (a
+  jail on the pool bridge routing to another through its gateway; NAT
+  jail to pool-bridge jail through the host; the LOW spoofing item is
+  closed for tenants).
+
 ## [1.1.124] — 2026-12-09
 
 **One tenant in the privops group can no longer exhaust the host's

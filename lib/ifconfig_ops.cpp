@@ -246,6 +246,11 @@ void bridgeAddMember(const std::string &bridge, const std::string &member) {
     STR("add " << member << " to bridge " << bridge));
 }
 
+void bridgeSetPrivate(const std::string &bridge, const std::string &member) {
+  Util::execCommand({CRATE_PATH_IFCONFIG, bridge, "private", member},
+                    STR("make " << member << " a private member of " << bridge));
+}
+
 void bridgeDelMember(const std::string &bridge, const std::string &member) {
   int s = getIoctlSocket();
   if (s >= 0) {

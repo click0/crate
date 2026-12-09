@@ -3,6 +3,7 @@
 #include "ipfw_jail_pure.h"
 #include "auto_fw_pure.h"
 #include "netaddr_pure.h"
+#include "run_pure.h"   // 1.1.125: epairUnit
 
 #include <sstream>
 
@@ -132,6 +133,20 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
   const auto inS = std::to_string(l.inRule(j.slot));
   const auto outS = std::to_string(l.outRule(j.slot));
   const auto sharedS = std::to_string(l.sharedNat());
+
+  // 1.1.125: the jail sends as itself and to no other jail
+  if (!j.isolateEpair.empty()) {
+    unsigned unit = 0;
+    if (!RunPure::epairUnit(j.isolateEpair, unit) || j.isolateEpair.back() != 'a')
+      return "epair '" + j.isolateEpair + "' is not a host-side half epair<N>a";
+    const auto &e = j.isolateEpair;
+    add(out, {"add", inS, "deny", "ip4", "from", "not", j.ip, "to", "any", "in", "recv", e});
+    add(out, {"add", inS, "deny", "ip6", "from", "not",
+              (j.ip6.empty() ? std::string() : j.ip6 + ",") + "fe80::/10,::/128",
+              "to", "any", "in", "recv", e});
+    add(out, {"add", inS, "deny", "ip", "from", "any", "to", "any", "out", "recv", e, "xmit", "epair*"});
+    noteRule(out, l.inRule(j.slot));
+  }
 
   // IN: one NAT instance per jail with its redirect_port table, and the
   // rules that hand it what arrives for those host ports and what the

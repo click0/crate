@@ -261,6 +261,25 @@ void setBridgeAllowList(const std::vector<std::string> &bridges) {
   g_bridgeAllowList = bridges;
 }
 
+// 1.1.125: a per-user caller's member goes private on a bridge that is
+// not its own (BridgePure::joinsPrivately). Fails closed: a member that
+// cannot be made private is taken off the bridge again.
+void joinPrivatelyIfShared(const std::string &bridge, const std::string &member, uint32_t uid,
+                           bool perUser) {
+  if (!perUser) return;
+  std::string out;
+  try {
+    out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, bridge}, "query the bridge");
+  } catch (const std::exception &) {}
+  if (!BridgePure::joinsPrivately(out, uid)) return;
+  try {
+    IfconfigOps::bridgeSetPrivate(bridge, member);
+  } catch (...) {
+    try { IfconfigOps::bridgeDelMember(bridge, member); } catch (...) {}
+    throw;
+  }
+}
+
 std::optional<DispatchResult> bridgeJoinRefusal(const std::string &bridge, uint32_t uid, bool perUser) {
   if (!perUser) return std::nullopt;
   std::string out;
@@ -356,8 +375,10 @@ DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r, uin
 
     // 3. Host-side: attach the pair-A half to the bridge (shape
     //    already checked above).
-    if (!r.bridge.empty())
+    if (!r.bridge.empty()) {
       IfconfigOps::bridgeAddMember(r.bridge, hostHalf);
+      joinPrivatelyIfShared(r.bridge, hostHalf, uid, perUser);   // 1.1.125
+    }
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("exec_failed", e.what())};
   }
@@ -529,6 +550,7 @@ DispatchResult handleBridgeAddMember(const PrivOpsPure::BridgeAddMemberReq &r, u
   if (auto refused = bridgeJoinRefusal(r.bridge, uid, perUser)) return *refused;   // 1.1.123
   try {
     IfconfigOps::bridgeAddMember(r.bridge, r.member);
+    joinPrivatelyIfShared(r.bridge, r.member, uid, perUser);   // 1.1.125
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed",
                                                      e.what())};
@@ -1135,6 +1157,8 @@ DispatchResult handleSetJailFw(const PrivOpsPure::SetJailFwReq &r, uint32_t uid,
           j.outDns = r.outDns;
           j.outHost = r.outHost;
           j.outLan = r.outLan;
+          // 1.1.125: a tenant's jail sends as itself, to no other jail
+          if (perUser) j.isolateEpair = r.epair;
           ce = IpfwJailPure::natMode(layout, h, j, out.plan);
         } else {
           ce = IpfwJailPure::bridgeOutbound(layout, h, (unsigned)e.slot, r.jailIp, out.plan);

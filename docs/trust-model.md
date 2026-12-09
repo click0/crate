@@ -258,9 +258,15 @@ remain uid-blind; the gate runs ahead of them.
 > narrows `create_jail` (no `enforce_statfs=0`) and
 > pins `set_iface_inet_addr` to a point-to-point prefix.
 >
-> **This is still not a full boundary against a hostile operator**, because
-> the rest of 3 remains: nothing separates one tenant's jails from
-> another's on the data plane. (1.1.124 added per-uid quotas —
+> **The known routes of 3 are closed for a per-user split since 1.1.125;
+> that is not yet a claim of a full boundary against a hostile
+> operator** — no fresh audit of every verb has been done since (TODO
+> §1). 1.1.125 closed the data plane between tenants: a per-user
+> caller's NAT-mode jail sends only from its own address and is not
+> forwarded into another jail's epair (crated's rules, ahead of every
+> slot), and its epair is a `private` member of the shared `network_pool`
+> bridge and of a listed one, so tenants' jails do not meet there at
+> layer 2. (1.1.124 added per-uid quotas —
 > crated.conf `rootless.quotas`: live epair pairs, the bridges a caller
 > created, the firewall slots of its jails, 64 / 8 / 64 by default, 429
 > past one — so one tenant can no longer take every fw slot or flood
@@ -274,14 +280,15 @@ remain uid-blind; the gate runs ahead of them.
 > (1.1.121 closed the ipfw part: free-form ipfw rules, the
 > client-created shared NAT and a freed slot's rules outliving it;
 > 1.1.122 the pf part: free-form anchor text — `block drop quick all`,
-> `rdr` of a host port, `route-to` / `dup-to`.) Those reach the host and
-> through it every tenant.
+> `rdr` of a host port, `route-to` / `dup-to`.) Before those releases
+> each of them reached the host and through it every tenant.
 >
-> Handing an operator privops access is, for those verbs, still handing
-> them the old setuid `crate(1)`. Mutually distrusting operators get a
-> pool-scoped control socket or bearer token only (Plane 2). The
-> remaining step — data-plane isolation between tenants — is tracked
-> in TODO §1.
+> Until that audit, handing an operator privops access is treated as
+> handing them the old setuid `crate(1)`. Mutually distrusting operators
+> get a pool-scoped control socket or bearer token only (Plane 2). The
+> audit, and the LOW leftovers of the data plane (a route through the
+> pool bridge's gateway, a NAT jail to a pool-bridge jail through the
+> host), are tracked in TODO §1.
 
 ### Per-user namespacing is convenience, not a boundary
 

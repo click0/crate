@@ -44,6 +44,9 @@ void bridgeAddMember(const std::string &bridge, const std::string &member);
 
 // Remove a member interface from a bridge.
 void bridgeDelMember(const std::string &bridge, const std::string &member);
+// 1.1.125: `ifconfig <bridge> private <member>` — the member forwards to
+// no other private member of the bridge.
+void bridgeSetPrivate(const std::string &bridge, const std::string &member);
 
 // Set interface UP.
 void setUp(const std::string &iface);

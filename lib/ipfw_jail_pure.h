@@ -73,6 +73,13 @@ struct NatJail {
   bool outDns = false;
   bool outHost = false;
   bool outLan = false;
+  // 1.1.125 (TODO §1 HIGH, the data plane): the host-side half of the
+  // jail's epair (epair<N>a), "" = no isolation rules. Given, the slot's
+  // IN group starts with: nothing from the epair that is not from the
+  // jail's own address (IPv4; IPv6 but for link-local and ::), and
+  // nothing from the epair forwarded out another epair (jail -> jail).
+  // In the IN group so that they come before every slot's OUT rules.
+  std::string isolateEpair;
 };
 
 struct Plan {

@@ -231,7 +231,24 @@ ATF_TEST_CASE_BODY(bridges_marked_for_owner) {
   ATF_REQUIRE_EQ(bridgesMarkedFor("", 1002), 0u);
 }
 
+// 1.1.125: private on every bridge but the caller's own
+ATF_TEST_CASE_WITHOUT_HEAD(private_members_on_shared_bridges);
+ATF_TEST_CASE_BODY(private_members_on_shared_bridges) {
+  using namespace BridgePure;
+  auto bridge = [](const std::string &desc) {
+    return "bridge7: flags=8843<UP> metric 0 mtu 1500\n" +
+           (desc.empty() ? std::string() : "\tdescription: " + desc + "\n");
+  };
+  ATF_REQUIRE(joinsPrivately(bridge("crate-auto-bridge"), 1002));          // the pool bridge
+  ATF_REQUIRE(joinsPrivately(bridge(""), 1002));                           // a listed host bridge
+  ATF_REQUIRE(joinsPrivately(bridge("uplink"), 1002));
+  ATF_REQUIRE(!joinsPrivately(bridge("crate-auto-bridge-u1002"), 1002));   // its own
+  ATF_REQUIRE(joinsPrivately(bridge("crate-auto-bridge-u1003"), 1002));
+  ATF_REQUIRE(joinsPrivately("", 1002));
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, private_members_on_shared_bridges);   // 1.1.125
   ATF_ADD_TEST_CASE(tcs, bridges_marked_for_owner);   // 1.1.124
   ATF_ADD_TEST_CASE(tcs, per_user_bridge_join);   // 1.1.123
   ATF_ADD_TEST_CASE(tcs, action_existing_is_always_noop);
