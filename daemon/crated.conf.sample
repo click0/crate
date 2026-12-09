@@ -250,6 +250,14 @@ log:
 #     fw_slots: 64
 
 ##
+## 1.1.126: the devfs rulesets a per-user caller may apply (a spec's
+## terminal/devfs_ruleset with `devices: all`) or include in its jail's
+## own set. Any other number is refused: an operator's set that unhides
+## disks, or one that does not exist (an empty set hides nothing).
+#
+# devfs_rulesets: [4]
+
+##
 ## Equivalent nested form. Useful if you want to keep all rootless
 ## knobs grouped:
 #
@@ -264,6 +272,7 @@ log:
 #     inbound_ports: ["8000-8999", 443]
 #     bridges: [bridge0]
 #     quotas: {epairs: 64, bridges: 8, fw_slots: 64}
+#     devfs_rulesets: [4]
 
 ##
 ## --- 0.9.14: privops Unix-socket listener (libnv transport) ---
