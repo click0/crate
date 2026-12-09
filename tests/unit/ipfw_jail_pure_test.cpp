@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "ipfw_jail_pure.h"
+#include "run_pure.h"   // 1.1.128
 
 #include <atf-c++.hpp>
 
@@ -192,51 +193,65 @@ ATF_TEST_CASE_BODY(port_maps)
   ATF_REQUIRE(!hostPortsAllowed({"tcp", 8080, 8080, 80, 80}, {}));
 }
 
-// 1.1.125: a tenant's NAT jail sends as itself, and to no other jail
-ATF_TEST_CASE_WITHOUT_HEAD(nat_mode_isolation);
-ATF_TEST_CASE_BODY(nat_mode_isolation)
+// 1.1.128: crated isolates every per-user epair itself: one rule number
+// per unit in 30000..39999, the jail's addresses the other half's
+ATF_TEST_CASE_WITHOUT_HEAD(epair_isolation);
+ATF_TEST_CASE_BODY(epair_isolation)
 {
+  const Layout l;
+  ATF_REQUIRE_EQ(isolationBase(l), 30000u);
+  ATF_REQUIRE_EQ(epairIsolationRule(l, 0), 30001u);
+  ATF_REQUIRE_EQ(epairIsolationRule(l, 9998), 39999u);
+  ATF_REQUIRE_EQ(epairIsolationRule(l, 9999), 0u);     // 40000 up is clean's legacy sweep
+  unsigned unit = 0;
+  ATF_REQUIRE(isolationRuleUnit(l, 30003, unit));
+  ATF_REQUIRE_EQ(unit, 2u);
+  for (unsigned n : {30000u, 29999u, 40000u, 50001u, 10021u})
+    ATF_REQUIRE(!isolationRuleUnit(l, n, unit));
+
+  Plan p;
+  ATF_REQUIRE_EQ(epairIsolation(l, "epair2a", p), std::string());
+  auto x = lines(p);
+  ATF_REQUIRE_EQ(x.size(), 3u);
+  ATF_REQUIRE_EQ(x[0], std::string("add 30003 deny ip4 from not 10.0.0.105 to any in recv epair2a"));
+  ATF_REQUIRE_EQ(x[1], "add 30003 deny ip6 from not " + RunPure::epairIp6(2, 1)
+                       + ",fe80::/10,::/128 to any in recv epair2a");
+  ATF_REQUIRE_EQ(x[2], std::string("add 30003 deny ip from any to any out recv epair2a xmit epair*"));
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({30003}));
+  // the b half on the host: the jail is the a half
+  ATF_REQUIRE_EQ(epairIsolation(l, "epair2b", p), std::string());
+  ATF_REQUIRE_EQ(lines(p)[0], std::string("add 30003 deny ip4 from not 10.0.0.104 to any in recv epair2b"));
+  for (auto bad : {"em0", "epair2", "epair2c", "epair2a xmit any", "bridge0", ""})
+    ATF_REQUIRE(!epairIsolation(l, bad, p).empty());
+  ATF_REQUIRE(!epairIsolation(l, "epair9999a", p).empty());   // past the range
+
+  // a layout that leaves no room between the IN and the OUT range
+  Layout tight;
+  tight.outBase = 20000;
+  ATF_REQUIRE_EQ(isolationBase(tight), 0u);
+  ATF_REQUIRE(!epairIsolation(tight, "epair2a", p).empty());
+  ownBridgesUp(tight, p);
+  ATF_REQUIRE(p.cmds.empty());
+
+  // a tenant's own bridges: one table, one rule
+  ownBridgesUp(l, p);
+  x = lines(p);
+  ATF_REQUIRE_EQ(x.size(), 2u);
+  ATF_REQUIRE_EQ(x[0], std::string("table crate_own_bridges create type iface missing"));
+  ATF_REQUIRE_EQ(x[1], std::string("add 30000 deny ip from any to any in recv table(crate_own_bridges)"));
+
+  // set_jail_fw's NAT rules carry no isolation of their own any more
   NatJail j;
   j.slot = 2;
   j.ip = "10.0.0.105";
   j.outbound = true;
-  j.isolateEpair = "epair2a";
-  Plan p;
-  ATF_REQUIRE_EQ(natMode(Layout(), host(), j, p), std::string());
-  auto l = lines(p);
-  ATF_REQUIRE(l.size() >= 3);
-  ATF_REQUIRE_EQ(l[0], std::string("add 10021 deny ip4 from not 10.0.0.105 to any in recv epair2a"));
-  ATF_REQUIRE_EQ(l[1], std::string("add 10021 deny ip6 from not fe80::/10,::/128 to any in recv epair2a"));
-  ATF_REQUIRE_EQ(l[2], std::string("add 10021 deny ip from any to any out recv epair2a xmit epair*"));
-  // the IN group is now the slot's too, ahead of every OUT group
-  ATF_REQUIRE(p.rules == std::vector<unsigned>({10021, 50021}));
-
-  // with IPv6 the jail's own address passes too; inbound shares the group
-  j.ip6 = "fd00:c7a7:e::106";
-  j.inbound = {{"tcp", 8080, 8080, 80, 80}};
-  ATF_REQUIRE_EQ(natMode(Layout(), host(), j, p), std::string());
-  l = lines(p);
-  ATF_REQUIRE_EQ(l[1], std::string("add 10021 deny ip6 from not fd00:c7a7:e::106,fe80::/10,::/128 "
-                                   "to any in recv epair2a"));
-  ATF_REQUIRE_EQ(l[3].rfind("nat 10021 config", 0), 0u);
-  ATF_REQUIRE(p.rules == std::vector<unsigned>({10021, 50021, 50022}));
-
-  // not an epair host half: refused
-  for (auto bad : {"epair2b", "em0", "epair2a xmit any", ""}) {
-    auto b = j; b.isolateEpair = bad;
-    if (std::string(bad).empty()) continue;   // "" = no isolation
-    ATF_REQUIRE(!natMode(Layout(), host(), b, p).empty());
-  }
-  // without it, the rules of 1.1.121 as they were
-  j.isolateEpair.clear();
-  j.inbound.clear();
-  ATF_REQUIRE_EQ(natMode(Layout(), host(), j, p), std::string());
-  for (const auto &x : lines(p)) ATF_REQUIRE(x.find("epair") == std::string::npos);
+  ATF_REQUIRE_EQ(natMode(l, host(), j, p), std::string());
+  for (const auto &y : lines(p)) ATF_REQUIRE(y.find("epair") == std::string::npos);
 }
 
 ATF_INIT_TEST_CASES(tcs)
 {
-  ATF_ADD_TEST_CASE(tcs, nat_mode_isolation);   // 1.1.125
+  ATF_ADD_TEST_CASE(tcs, epair_isolation);   // 1.1.128
   ATF_ADD_TEST_CASE(tcs, nat_mode_rules);
   ATF_ADD_TEST_CASE(tcs, nat_mode_ipv6_and_flags);
   ATF_ADD_TEST_CASE(tcs, nat_mode_refusals);

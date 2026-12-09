@@ -19,6 +19,7 @@
 #include "../lib/pfctl_ops.h"        // 1.1.122: the lease's pf anchor
 #include "../lib/ctx.h"              // 1.1.127: root's shared NAT users
 #include "../lib/locs.h"             // 1.1.127: the books' paths
+#include "epair_isolation.h"           // 1.1.128
 
 #include "err.h"
 #include "version.h"   // 1.1.80: generated from VERSION by the Makefile
@@ -400,6 +401,9 @@ int main(int argc, char **argv) {
       std::cerr << "crated: fw_lease_registry: dropped " << dropped
                 << " lease" << (dropped == 1 ? "" : "s") << " of dead jails" << std::endl;
     Crated::setFwLeaseRegistry(&fwLeaseRegistry);
+    // 1.1.128: the isolation of epairs and bridges that went while crated
+    // was down (the rules of a live one stay: they are in the kernel)
+    EpairIsolation::reconcile();
 
     // 1.1.98: devfs ruleset claims survive a restart; sets of jails that
     // ended meanwhile are deleted here.

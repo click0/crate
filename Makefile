@@ -79,6 +79,7 @@ DAEMON_SRCS = daemon/main.cpp daemon/config.cpp daemon/server.cpp \
               daemon/rate_limit_pure.cpp daemon/rate_limit.cpp \
               daemon/socket_perms_pure.cpp \
               daemon/privops_handlers.cpp \
+              daemon/epair_isolation.cpp \
               daemon/audit_per_user.cpp \
               daemon/privops_listener.cpp
 

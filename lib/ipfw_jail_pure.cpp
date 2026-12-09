@@ -134,20 +134,6 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
   const auto outS = std::to_string(l.outRule(j.slot));
   const auto sharedS = std::to_string(l.sharedNat());
 
-  // 1.1.125: the jail sends as itself and to no other jail
-  if (!j.isolateEpair.empty()) {
-    unsigned unit = 0;
-    if (!RunPure::epairUnit(j.isolateEpair, unit) || j.isolateEpair.back() != 'a')
-      return "epair '" + j.isolateEpair + "' is not a host-side half epair<N>a";
-    const auto &e = j.isolateEpair;
-    add(out, {"add", inS, "deny", "ip4", "from", "not", j.ip, "to", "any", "in", "recv", e});
-    add(out, {"add", inS, "deny", "ip6", "from", "not",
-              (j.ip6.empty() ? std::string() : j.ip6 + ",") + "fe80::/10,::/128",
-              "to", "any", "in", "recv", e});
-    add(out, {"add", inS, "deny", "ip", "from", "any", "to", "any", "out", "recv", e, "xmit", "epair*"});
-    noteRule(out, l.inRule(j.slot));
-  }
-
   // IN: one NAT instance per jail with its redirect_port table, and the
   // rules that hand it what arrives for those host ports and what the
   // jail answers from them
@@ -219,6 +205,76 @@ std::string bridgeOutbound(const Layout &l, const Host &h, unsigned slot,
   noteRule(out, l.outRule(slot));
   out.sharedNat = true;
   return "";
+}
+
+// --- 1.1.128: the isolation of a per-user caller's epairs and bridges ---
+
+const char *const kOwnBridgesTable = "crate_own_bridges";
+
+namespace {
+// [base, end): the isolation range; both 0 when the layout leaves no room
+// between the last slot's IN rules and the OUT range
+std::pair<unsigned, unsigned> isolationRange(const Layout &l) {
+  if (l.outBase < 20000 || l.outBase > kMaxRule) return {0, 0};
+  const unsigned base = l.outBase - 20000, end = l.outBase - 10000;
+  const unsigned long long inEnd = (unsigned long long)l.inBase + (unsigned long long)kMaxSlots * l.slotSize;
+  if (base < inEnd) return {0, 0};
+  return {base, end};
+}
+}
+
+unsigned isolationBase(const Layout &l) {
+  return isolationRange(l).first;
+}
+
+unsigned epairIsolationRule(const Layout &l, unsigned unit) {
+  const auto r = isolationRange(l);
+  if (!r.first) return 0;
+  const unsigned long long n = (unsigned long long)r.first + 1ull + unit;
+  if (n >= r.second) return 0;
+  return (unsigned)n;
+}
+
+bool isolationRuleUnit(const Layout &l, unsigned rule, unsigned &unit) {
+  const auto r = isolationRange(l);
+  if (!r.first || rule <= r.first || rule >= r.second) return false;
+  unit = rule - r.first - 1;
+  return true;
+}
+
+std::string epairIsolation(const Layout &l, const std::string &hostHalf, Plan &out) {
+  out = Plan();
+  unsigned unit = 0;
+  if (!RunPure::epairUnit(hostHalf, unit) || (hostHalf.back() != 'a' && hostHalf.back() != 'b'))
+    return "'" + hostHalf + "' is not an epair half";
+  const unsigned rule = epairIsolationRule(l, unit);
+  if (!rule) {
+    const auto r = isolationRange(l);
+    if (!r.first) return "the ipfw layout leaves no room for the isolation rules before the OUT range";
+    return "epair unit " + std::to_string(unit) + " is past the isolation rules (" +
+           std::to_string(r.first + 1) + ".." + std::to_string(r.second - 1) + ")";
+  }
+  const unsigned jailIdx = hostHalf.back() == 'a' ? 1 : 0;   // the other half's
+  const std::string ip4 = RunPure::epairIp4(unit, jailIdx);
+  const std::string ip6 = RunPure::epairIp6(unit, jailIdx);
+  if (ip4.empty()) return "epair unit " + std::to_string(unit) + " is past the NAT address space";
+  const auto n = std::to_string(rule);
+  add(out, {"add", n, "deny", "ip4", "from", "not", ip4, "to", "any", "in", "recv", hostHalf});
+  add(out, {"add", n, "deny", "ip6", "from", "not", ip6 + ",fe80::/10,::/128",
+            "to", "any", "in", "recv", hostHalf});
+  add(out, {"add", n, "deny", "ip", "from", "any", "to", "any", "out", "recv", hostHalf, "xmit", "epair*"});
+  noteRule(out, rule);
+  return "";
+}
+
+void ownBridgesUp(const Layout &l, Plan &out) {
+  out = Plan();
+  if (!isolationBase(l)) return;
+  const auto n = std::to_string(isolationBase(l));
+  add(out, {"table", kOwnBridgesTable, "create", "type", "iface", "missing"});
+  add(out, {"add", n, "deny", "ip", "from", "any", "to", "any", "in", "recv",
+            std::string("table(") + kOwnBridgesTable + ")"});
+  noteRule(out, isolationBase(l));
 }
 
 std::string sharedNatUp(const Layout &l, const Host &h, Plan &out) {

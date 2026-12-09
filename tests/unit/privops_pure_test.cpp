@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "privops_pure.h"
+#include "run_pure.h"   // 1.1.128
 
 #include <atf-c++.hpp>
 
@@ -828,6 +829,31 @@ ATF_TEST_CASE_BODY(set_iface_inet_addr_minimal) {
   r.addr = "10.0.0.1";
   r.prefixLen = 33;
   ATF_REQUIRE(!validateSetIfaceInetAddr(r).empty());
+
+  // 1.1.128: a per-user caller sets only the epair half's own address
+  r.prefixLen = 31;
+  r.addr = "10.0.0.100";   // epair0a: RunPure::epairIp4(0, 0)
+  ATF_REQUIRE_EQ(validateSetIfaceInetAddr(r, true), std::string());
+  r.addr = "10.0.0.101";   // the jail half's
+  ATF_REQUIRE(!validateSetIfaceInetAddr(r, true).empty());
+  r.addr = "10.0.2.3";     // the host's resolver, say
+  ATF_REQUIRE(!validateSetIfaceInetAddr(r, true).empty());
+  ATF_REQUIRE_EQ(validateSetIfaceInetAddr(r), std::string());   // root / trusted: as before
+  r.ifname = "epair0b";
+  r.addr = "10.0.0.101";
+  ATF_REQUIRE_EQ(validateSetIfaceInetAddr(r, true), std::string());
+  r.ifname = "bridge0";
+  ATF_REQUIRE(!validateSetIfaceInetAddr(r, true).empty());
+  SetIfaceInetAddrReq v6;
+  v6.inet6 = true;
+  v6.ifname = "epair3a";
+  v6.prefixLen = 126;
+  v6.addr = RunPure::epairIp6(3, 0);
+  ATF_REQUIRE_EQ(validateSetIfaceInetAddr(v6, true), std::string());
+  v6.addr = RunPure::epairIp6(3, 1);
+  ATF_REQUIRE(!validateSetIfaceInetAddr(v6, true).empty());
+  ATF_REQUIRE(epairOwnAddressRefusal("epair3a", "10.0.0.106", false).empty());
+  ATF_REQUIRE(!epairOwnAddressRefusal("em0", "10.0.0.106", false).empty());
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(reclaim_iface_from_vnet_minimal);
