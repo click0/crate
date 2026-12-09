@@ -347,9 +347,9 @@ std::string isolationAnchor(const std::string &iface);
 std::string isolationAnchorIface(const std::string &name);
 // An epair half: the jail sends as itself (RunPure::epairIp4 / epairIp6
 // of the other half; IPv6 link-local and :: pass for neighbour
-// discovery), and nothing from its address leaves through another
-// epair. pf here has no received-on, so the second part goes by the
-// address the first part pins.
+// discovery, tagged CRATE_ISO6 by `match` rules), and nothing from its
+// address leaves through another epair. pf here has no received-on, so
+// the second part goes by the address the first part pins.
 std::string composeEpairIsolation(const std::string &hostHalf, std::string &err);
 // A tenant's own bridge: nothing in through it reaches the host.
 std::string composeBridgeIsolation(const std::string &bridge, std::string &err);

@@ -54,11 +54,8 @@ The bhyve/VM track is in TODO2.
   1.1.126 closed (a setuid-root file the jail's root left in the tenant's
   tree, run from the host; a jid a tenant pre-claimed through the
   registry's grace list) and more; 1.1.127 put root's jails and crated
-  on one firewall book. Open, worst first:
-    - 1.1.125's isolation is the caller's to ask for: set_jail_fw writes
-      the anti-spoof / no-jail-to-jail rules for the epair the request
-      names, and a tenant that names another one (or never calls it)
-      has none. crated must put them on every per-user epair itself.
+  on one firewall book, 1.1.128 made the epair isolation crated's own.
+  Open, worst first:
     - the jail's /dev is reachable from the host through the tenant's
       tree: the jail's root chowns /dev/bpf, the tenant opens it from
       the host — bpf in the host's vnet (sniff / inject on its NICs).
@@ -72,9 +69,6 @@ The bhyve/VM track is in TODO2.
       (root's, another tenant's) joins the tenant's bridge, non-private.
     - create_bridge takes any free bridge<N>/crate<N> name, crate0 (the
       pool bridge) after a reboot or before root's auto_create included.
-    - set_iface_inet_addr takes any address with a /31: the host's
-      resolver, or another tenant's pool address, becomes a more
-      specific route into the tenant's epair.
 * (MED, the privops audit of 1.1.126)
     - an `admin` token with `pools` reaches /api/v1/privops as uid 0
       (the per-user gate never runs); ws-console needs admin, so a
@@ -308,6 +302,26 @@ The bhyve/VM track is in TODO2.
   while one bridge jail with `firewall:` runs, pf filters every bridge
   member of the host, and the host's own ruleset has to pass what its
   other bridges carry. Nothing checks that ruleset.
+* (LOW, left open by 1.1.128) the throttle binds (20000+2*jid, up to
+  29999) share rule numbers with the IN rules of firewall slots 1000 and
+  up (10000+10*slot+1, crated's slots run to 1499): `crate throttle
+  --clear` on jid 500+ deletes the IN rules of the slot with that number
+  (`ipfw delete N` takes every rule numbered N). `crate clean` checks the
+  action since 1.1.128; the layouts themselves still overlap.
+* (LOW, found by 1.1.128) with `ifconfig_DEFAULT="DHCP"` in rc.conf (cloud
+  images) devd starts dhclient on every new epair half; a lease that
+  dhclient kept for that name from an earlier interface replaced
+  crate's /31 on the host half of a NAT jail (seen on 14.5: 10.0.3.17/24
+  on epair0a, the jail cut off). crate should keep dhclient off its
+  epairs (`ifconfig_epair*`/devd) or say so in doctor.
+* (LOW, found by 1.1.128) crated trusts root's book (Ctx::FwUsers) that
+  the shared NAT is up and does not look at the kernel: with ipfw
+  reloaded under running jails (the instance gone), a tenant's jail got
+  no `nat 50000`. Probing `ipfw nat 50000 show config` before skipping
+  the bring-up would cover it.
+* (LOW, left open by 1.1.128) an isolation anchor or own-bridges table
+  entry of an interface root destroyed by hand stays until crated's next
+  start (EpairIsolation::reconcile) or the next create_epair of that unit.
 * (LOW, left open by 1.1.127) root's and crated's books still remember
   each its own original value of the forwarding / bridge pfil sysctls.
   When one side switched a sysctl on and its last jail stops while the

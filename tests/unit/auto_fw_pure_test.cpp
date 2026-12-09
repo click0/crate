@@ -813,11 +813,14 @@ ATF_TEST_CASE_BODY(isolation_anchors) {
   ATF_REQUIRE_EQ(err, std::string());
   const std::string ip6 = RunPure::epairIp6(2, 1);
   ATF_REQUIRE_EQ(text,
-    "table <own6> const { " + ip6 + ", fe80::/10, ::/128 }\n"
+    "match in on epair2a inet6 from fe80::/10 to any tag CRATE_ISO6\n"
+    "match in on epair2a inet6 from ::/128 to any tag CRATE_ISO6\n"
+    "match in on epair2a inet6 from " + ip6 + " to any tag CRATE_ISO6\n"
     "block drop in quick on epair2a inet from ! 10.0.0.105 to any\n"
-    "block drop in quick on epair2a inet6 from ! <own6> to any\n"
+    "block drop in quick on epair2a inet6 all ! tagged CRATE_ISO6\n"
     "block drop out quick on epair inet from 10.0.0.105 to any\n"
     "block drop out quick on epair inet6 from " + ip6 + " to any\n");
+  ATF_REQUIRE(text.find("table") == std::string::npos);   // a flushed anchor with a table stays listed
   text = AutoFwPure::composeEpairIsolation("epair2b", err);
   ATF_REQUIRE(text.find("from ! 10.0.0.104 to any") != std::string::npos);
   for (auto bad : {"em0", "epair2", "epair2a\npass all", "bridge0", ""}) {

@@ -275,14 +275,22 @@ remain uid-blind; the gate runs ahead of them.
 > crated the ones above, neither side brings the shared NAT up or down
 > while the other uses it, neither restores the forwarding sysctls
 > under the other's jails, and a tenant's pf anchors are its own
-> (`crate/<jail>_u<uid>`). Its other findings are open in TODO §1:
-> among them the jail's /dev reachable from the host, 1.1.125's
-> isolation being the caller's to ask for, and races on interface
-> names. 1.1.125 put the data plane between tenants in
-> place for a cooperating caller: a NAT-mode jail that asks for its
-> rules sends only from its own address and is not forwarded into
-> another jail's epair, and its epair is a `private` member of the
-> shared `network_pool` bridge and of a listed one. (1.1.124 added per-uid quotas —
+> (`crate/<jail>_u<uid>`). 1.1.128 made the data plane crated's own:
+> every epair half of a per-user caller that stays on the host while
+> its other half is in a jail, on no bridge, gets the anti-spoof and
+> no-jail-to-jail rules from crated itself (ipfw rules 30000..39999,
+> pf anchors `crate/-iso-<iface>`) — 1.1.125 put them only on the epair
+> a `set_jail_fw` request named, so a tenant that named another one, or
+> moved a second epair into its jail, routed through the host as anyone.
+> A bridge such a caller makes for itself reaches nothing of the host's
+> IP stack, and `set_iface_inet_addr` takes only the epair half's own
+> address (any /31 made the host's gateway or resolver a route into the
+> tenant's epair). Its other findings are open in TODO §1: among them
+> the jail's /dev reachable from the host and races on interface names.
+> 1.1.125 put the data plane between tenants in place: a NAT-mode jail
+> sends only from its own address and is not forwarded into another
+> jail's epair, and its epair is a `private` member of the shared
+> `network_pool` bridge and of a listed one. (1.1.124 added per-uid quotas —
 > crated.conf `rootless.quotas`: live epair pairs, the bridges a caller
 > created, the firewall slots of its jails, 64 / 8 / 64 by default, 429
 > past one — so one tenant can no longer take every fw slot or flood

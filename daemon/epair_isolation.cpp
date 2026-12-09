@@ -54,9 +54,10 @@ std::string pfLoad(const std::string &anchor, const std::string &text) {
   return "";
 }
 
-// -F all: the anchor's table too (flushRules leaves tables)
+// the rules only: -F all leaves an Ethernet ruleset that keeps the
+// anchor listed (the isolation anchors hold no table)
 void pfFlush(const std::string &anchor) {
-  try { Util::execCommand({CRATE_PATH_PFCTL, "-a", anchor, "-F", "all"}, "flush an isolation anchor"); }
+  try { Util::execCommand({CRATE_PATH_PFCTL, "-a", anchor, "-F", "rules"}, "flush an isolation anchor"); }
   catch (...) {}
 }
 

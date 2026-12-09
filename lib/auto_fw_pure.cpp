@@ -618,10 +618,15 @@ std::string composeEpairIsolation(const std::string &hostHalf, std::string &err)
     err = "epair unit " + std::to_string(unit) + " is past the NAT address space";
     return "";
   }
+  // IPv6: what may come in (the jail's ULA, link-local and :: for
+  // neighbour discovery) is tagged, the rest dropped. Not a table: an
+  // anchor that held one stays listed after its flush.
   std::ostringstream o;
-  o << "table <own6> const { " << ip6 << ", fe80::/10, ::/128 }\n"
+  o << "match in on " << hostHalf << " inet6 from fe80::/10 to any tag CRATE_ISO6\n"
+    << "match in on " << hostHalf << " inet6 from ::/128 to any tag CRATE_ISO6\n"
+    << "match in on " << hostHalf << " inet6 from " << ip6 << " to any tag CRATE_ISO6\n"
     << "block drop in quick on " << hostHalf << " inet from ! " << ip4 << " to any\n"
-    << "block drop in quick on " << hostHalf << " inet6 from ! <own6> to any\n"
+    << "block drop in quick on " << hostHalf << " inet6 all ! tagged CRATE_ISO6\n"
     << "block drop out quick on epair inet from " << ip4 << " to any\n"
     << "block drop out quick on epair inet6 from " << ip6 << " to any\n";
   return o.str();
