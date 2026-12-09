@@ -6,6 +6,71 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.128] — 2026-12-09
+
+**crated isolates every per-user epair itself (TODO §1 HIGH, the data
+plane).** 1.1.125 wrote the anti-spoof and no-jail-to-jail rules only for
+the epair a `set_jail_fw` request named. On 1.1.127 in the FreeBSD 14.5 VM
+a tenant moved a second epair into its own NAT jail with three privops
+requests. Through it, its jail opened a TCP connection to root's NAT jail
+across the host. With the same verbs (`set_iface_inet_addr` took any /31)
+it put the host's resolver address on that epair, and the host's route
+to its own gateway pointed into the tenant's epair. `crate clean` on that
+host deleted the outbound rules of every running NAT jail.
+
+**The privops group is still not a boundary against a hostile tenant**
+(TODO §1 lists what remains).
+
+- **Every routed epair.** A per-user caller's epair half that stays on
+  the host while the other half is in a jail, and is on no bridge, gets
+  the isolation from crated at `configure_iface`. It comes off when the
+  half joins a bridge or is torn down, and goes back on at
+  `bridge_del_member`. A new pair's unit starts clean.
+  - **ipfw:** one rule number per epair unit, 30000 + 1 + unit (30001 to
+    39999), with:
+    - `deny ip4 from not <jail ip>`;
+    - `deny ip6 from not <jail ip6>,fe80::/10,::/128`;
+    - `deny ip ... out recv <half> xmit epair*`.
+
+    These sit past every slot's IN rules and before every OUT rule, clear
+    of the throttle binds and of `crate clean`'s legacy range.
+  - **pf:** an anchor `crate/-iso-<half>` that sorts before every jail's
+    anchor. IPv6 neighbour discovery passes through `match … tag`; a table
+    would keep the flushed anchor listed, and FreeBSD's pf has no
+    `received-on`.
+
+  Both are used when both are loaded. With neither, `configure_iface` of
+  such a half is refused (503); with pf alone and no `anchor "crate/*"`
+  in its main ruleset the isolation fails (500). A half already on a
+  bridge (crate's bridge path) is the bridge's, and `bridge_del_member`
+  destroys a pair it cannot isolate. `set_jail_fw` no longer writes isolation of its own.
+  crated drops what is left of gone interfaces at its start.
+- **A tenant's own bridge.** A bridge a per-user caller creates for
+  itself (not the pool's) reaches nothing of the host's IP stack. It goes
+  into an ipfw table of type iface, `crate_own_bridges`, matched by rule
+  30000, and gets a pf anchor `crate/-iso-<bridge>`. A jail on it could
+  reach the host past the epair rules by sending to the bridge's MAC.
+- **`set_iface_inet_addr`.** A per-user caller sets only the address
+  crate numbers its epair half with (RunPure::epairIp4 / epairIp6), and
+  only on an epair half.
+- **`crate clean`.**
+  - The legacy auto-fw sweep covered rules 40000 to 59999. Since 1.1.83,
+    50000 and up is the slot layout's OUT range, so it deleted the shared
+    NAT rule and every live NAT jail's outbound rules. It now stops at
+    49999.
+  - The throttle sweep takes only `pipe` rules: 20001 and up is also the
+    IN rule of slot 1000 and up.
+  - `ipfw nat show` (an error on 14.x) is now `ipfw nat show config`.
+  - Isolation anchors stay while their interface exists.
+- **Verified in the VM.**
+  - **On 1.1.127:** the second epair reached the other jail (CONNECTED);
+    `route get 10.0.2.2` showed the tenant's epair; `crate clean -n`
+    listed 50000 / 50001 of a running jail.
+  - **On 1.1.128:** the second epair is refused, with ipfw alone and with
+    pf alone (flushing the anchor by hand lets it through again). The /31
+    is a 400. clean lists nothing of the slots. A tenant's NAT jail with
+    IPv6 resolves and does neighbour discovery.
+
 ## [1.1.127] — 2026-12-09
 
 **Root's jails and crated keep one firewall book (TODO §1 HIGH, from the

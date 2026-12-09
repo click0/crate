@@ -2039,6 +2039,11 @@ may forward only the host ports crated.conf lists in
 .Li rootless.inbound_ports
 .Pq none by default ,
 and none that another jail forwards already.
+Since 1.1.128 such a caller's NAT-mode jail sends only from its own
+addresses on its epair and reaches no other jail through the host
+whatever its client asks:
+.Xr crated 8
+puts those rules on the epair itself.
 Since 1.1.122 the IPv6 forwards
 .Pq rdr6, see Sy ipv6
 are composed the same way, by pf.

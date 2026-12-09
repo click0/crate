@@ -73,13 +73,9 @@ struct NatJail {
   bool outDns = false;
   bool outHost = false;
   bool outLan = false;
-  // 1.1.125 (TODO §1 HIGH, the data plane): the host-side half of the
-  // jail's epair (epair<N>a), "" = no isolation rules. Given, the slot's
-  // IN group starts with: nothing from the epair that is not from the
-  // jail's own address (IPv4; IPv6 but for link-local and ::), and
-  // nothing from the epair forwarded out another epair (jail -> jail).
-  // In the IN group so that they come before every slot's OUT rules.
-  std::string isolateEpair;
+  // 1.1.125's isolateEpair is gone: 1.1.128 has crated put the isolation
+  // on every per-user epair itself (epairIsolation below), not on the
+  // one a set_jail_fw request names.
 };
 
 struct Plan {
@@ -105,6 +101,46 @@ std::string sharedNatUp(const Layout &l, const Host &h, Plan &out);
 // `nat N delete` per instance.
 std::vector<std::vector<std::string>> teardown(const std::vector<unsigned> &rules,
                                                const std::vector<unsigned> &nats);
+
+// 1.1.128 (TODO §1 HIGH, the data plane): crated isolates every routed
+// epair of a per-user caller whose other half is in a jail — not only the
+// one a set_jail_fw request names (1.1.125), and also when the tenant
+// never sends one. The rules sit past every slot's IN rules and before the
+// OUT range — outBase-20000 .. outBase-10001 (30000..39999), clear of the
+// throttle binds (20000+2*jid, up to 29999) and of the 40000 range
+// `crate clean` sweeps for the auto-fw layout before 1.1.83 — one rule
+// number per epair unit:
+//   isolationBase      the tenant bridges' rule (ownBridgesUp below)
+//   isolationBase+1+N  epair<N>'s rules
+// so that they come before every slot's OUT rules (a spoofed packet
+// used to match another jail's `allow`). 0 when the layout leaves no room.
+unsigned isolationBase(const Layout &l);
+// The rule number of epair<unit>'s rules; 0 when the unit does not fit
+// before the OUT range.
+unsigned epairIsolationRule(const Layout &l, unsigned unit);
+// The unit an isolation rule number is for; false for any other number
+// (the bridges' rule, a slot's, past the range).
+bool isolationRuleUnit(const Layout &l, unsigned rule, unsigned &unit);
+
+// The isolation of the epair whose half `hostHalf` (epair<N>a or
+// epair<N>b) stays on the host while the other is in a jail. The jail's
+// addresses are the other half's, as crate numbers them
+// (RunPure::epairIp4 / epairIp6):
+//   deny ip4 from not <jail ip> in recv <hostHalf>     the jail sends as itself
+//   deny ip6 from not <jail ip6>,fe80::/10,::/128 ...  the same for IPv6 (ND passes)
+//   deny ip ... out recv <hostHalf> xmit epair*        to no other jail
+// "" on success; else why (not an epair half, a unit past the range).
+std::string epairIsolation(const Layout &l, const std::string &hostHalf, Plan &out);
+
+// 1.1.128: a bridge a per-user caller created for itself carries its own
+// jails at layer 2 and nothing the host routes: no address of the host's
+// is on it. One rule drops what reaches the host's IP stack through such
+// a bridge (a jail on it that sent to the bridge's MAC got forwarded
+// with any source, past the epair rules above); the bridges are the
+// entries of an ipfw table of type iface.
+extern const char *const kOwnBridgesTable;   // "crate_own_bridges"
+// The table (created if missing) and its one rule.
+void ownBridgesUp(const Layout &l, Plan &out);
 
 // Two maps claim the same host port (same proto, ranges intersect).
 bool hostPortsOverlap(const PortMap &a, const PortMap &b);

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "auto_fw_pure.h"
+#include "run_pure.h"   // 1.1.128
 
 #include <atf-c++.hpp>
 
@@ -493,21 +494,26 @@ ATF_TEST_CASE_WITHOUT_HEAD(orphan_rules_skips_out_of_range);
 ATF_TEST_CASE_BODY(orphan_rules_skips_out_of_range) {
   // 1.1.38: the crate rule range is [40000, 60000): main 40000+2*jid,
   // loopback 40001+2*jid. Anything outside is operator-managed and
-  // left alone.
+  // left alone. 1.1.128: [40000, 50000) — 50000 up is the slot layout's
+  // OUT range (the shared NAT rule, every live NAT jail's outbound rules),
+  // which `crate clean` deleted.
   std::set<int> running;   // none running
   std::string out =
     "100 allow ip from any to any\n"
     "39999 allow ip from any to any\n"   // below crate range
     "40000 allow ip from any to any\n"   // jid 0 main = orphan
     "40011 allow ip from any to any\n"   // jid 5 loopback = orphan
-    "59999 allow ip from any to any\n"   // jid 9999 loopback = orphan
+    "49999 allow ip from any to any\n"   // jid 4999 loopback = orphan
+    "50000 nat 50000 ip from any to 10.0.2.15 in recv vtnet0\n"     // the shared NAT
+    "50001 nat 50000 ip from 10.0.0.101 to any out xmit vtnet0\n"   // slot 0 OUT
+    "59999 allow ip from any to any\n"
     "60000 allow ip from any to any\n"   // above crate range
     "65000 allow ip from any to any\n";
   auto orphans = AutoFwPure::pickOrphanIpfwRulesByJid(out, running);
   ATF_REQUIRE_EQ(orphans.size(), (size_t)3);
   ATF_REQUIRE_EQ(orphans[0], 40000u);
   ATF_REQUIRE_EQ(orphans[1], 40011u);
-  ATF_REQUIRE_EQ(orphans[2], 59999u);
+  ATF_REQUIRE_EQ(orphans[2], 49999u);
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(orphan_rules_handles_crlf_blanks);
@@ -534,7 +540,9 @@ ATF_TEST_CASE_BODY(orphan_throttle_pair_jid_division) {
     "20010 pipe 10010 ip from any to any\n"
     "20011 pipe 10011 ip from any to any\n"
     "20020 pipe 10020 ip from any to any\n"   // jid 10 = orphan
-    "20021 pipe 10021 ip from any to any\n";  // jid 10 = orphan
+    "20021 pipe 10021 ip from any to any\n"   // jid 10 = orphan
+    // 1.1.128: slot 1000's IN rule, not a throttle bind
+    "20001 nat 20001 tcp from any to 10.0.2.15 8080 in recv vtnet0\n";
   auto orphans = AutoFwPure::pickOrphanIpfwThrottleRulesByJid(out, running);
   ATF_REQUIRE_EQ(orphans.size(), (size_t)2);
   ATF_REQUIRE_EQ(orphans[0], 20020u);
@@ -787,7 +795,45 @@ ATF_TEST_CASE_BODY(jail_anchor_from_values) {
   ATF_REQUIRE(composeJailAnchor(allow, err).empty()); ATF_REQUIRE(!err.empty());
 }
 
+// 1.1.128: crated's isolation anchors, crate/-iso-<iface>
+ATF_TEST_CASE_WITHOUT_HEAD(isolation_anchors);
+ATF_TEST_CASE_BODY(isolation_anchors) {
+  ATF_REQUIRE_EQ(AutoFwPure::isolationAnchor("epair2a"), std::string("crate/-iso-epair2a"));
+  ATF_REQUIRE_EQ(AutoFwPure::isolationAnchorIface("-iso-epair2a"), std::string("epair2a"));
+  ATF_REQUIRE_EQ(AutoFwPure::isolationAnchorIface("-iso-crate1"), std::string("crate1"));
+  for (auto other : {"web_pid12", "web_pid12_u1002", "-iso-", "-iso-Epair", "-iso-a b", "iso-epair2a", ""})
+    ATF_REQUIRE_EQ(AutoFwPure::isolationAnchorIface(other), std::string());
+  // what `pfctl -a crate -s Anchors` lists comes back as the name
+  auto names = AutoFwPure::parseCrateAnchorJailNames("  crate/-iso-epair2a\n  crate/web_pid1\n");
+  ATF_REQUIRE_EQ(names.size(), 2u);
+  ATF_REQUIRE_EQ(AutoFwPure::isolationAnchorIface(names[0]), std::string("epair2a"));
+
+  std::string err;
+  auto text = AutoFwPure::composeEpairIsolation("epair2a", err);
+  ATF_REQUIRE_EQ(err, std::string());
+  const std::string ip6 = RunPure::epairIp6(2, 1);
+  ATF_REQUIRE_EQ(text,
+    "match in on epair2a inet6 from fe80::/10 to any tag CRATE_ISO6\n"
+    "match in on epair2a inet6 from ::/128 to any tag CRATE_ISO6\n"
+    "match in on epair2a inet6 from " + ip6 + " to any tag CRATE_ISO6\n"
+    "block drop in quick on epair2a inet from ! 10.0.0.105 to any\n"
+    "block drop in quick on epair2a inet6 all ! tagged CRATE_ISO6\n"
+    "block drop out quick on epair inet from 10.0.0.105 to any\n"
+    "block drop out quick on epair inet6 from " + ip6 + " to any\n");
+  ATF_REQUIRE(text.find("table") == std::string::npos);   // a flushed anchor with a table stays listed
+  text = AutoFwPure::composeEpairIsolation("epair2b", err);
+  ATF_REQUIRE(text.find("from ! 10.0.0.104 to any") != std::string::npos);
+  for (auto bad : {"em0", "epair2", "epair2a\npass all", "bridge0", ""}) {
+    ATF_REQUIRE_EQ(AutoFwPure::composeEpairIsolation(bad, err), std::string());
+    ATF_REQUIRE(!err.empty());
+  }
+  ATF_REQUIRE_EQ(AutoFwPure::composeBridgeIsolation("bridge7", err), std::string("block drop in quick on bridge7 all\n"));
+  ATF_REQUIRE_EQ(AutoFwPure::composeBridgeIsolation("bridge7 all\npass", err), std::string());
+  ATF_REQUIRE(!err.empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, isolation_anchors);   // 1.1.128
   ATF_ADD_TEST_CASE(tcs, jail_anchor_from_values);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, firewall_policy_scoped_to_jail);
   ATF_ADD_TEST_CASE(tcs, policy_cidr_validation);

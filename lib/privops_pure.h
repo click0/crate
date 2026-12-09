@@ -711,6 +711,9 @@ std::string validateBridgeDelMember(const BridgeDelMemberReq &r);
 // inet6) crate puts on an epair host end — a broad prefix hijacks host
 // routing.
 std::string validateSetIfaceInetAddr(const SetIfaceInetAddrReq &r, bool perUser = false);
+// 1.1.128: "" when `addr` is the address crate numbers epair half
+// `ifname` with (RunPure::epairIp4 / epairIp6), else why not.
+std::string epairOwnAddressRefusal(const std::string &ifname, const std::string &addr, bool inet6);
 std::string validateCreateEpair(const CreateEpairReq &r);
 std::string validateEnsureUserRoot(const EnsureUserRootReq &r);
 std::string validateSetLoginclassRctl(const SetLoginclassRctlReq &r);

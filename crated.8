@@ -506,6 +506,24 @@ is a
 member of the
 .Ar network_pool
 bridge and of a listed one.
+Since 1.1.128
+.Nm
+puts those rules itself on every epair half of such a caller that stays
+on the host while the other half is in a jail and that is on no bridge
+\(em ipfw rules 30000 to 39999 and pf anchors
+.Pa crate/-iso-<iface> ,
+whichever firewall is loaded
+\(em and takes them off when the half joins a bridge or goes;
+.Ar configure_iface
+is refused when neither ipfw nor pf is loaded, or when only pf is and
+its main ruleset lacks
+.Li anchor \(dqcrate/*\(dq .
+A bridge such a caller creates for itself reaches nothing of the host's
+IP stack
+.Pq ipfw table Li crate_own_bridges , No pf anchor Pa crate/-iso-<bridge> ,
+and
+.Ar set_iface_inet_addr
+takes only the address crate numbers the epair half with.
 Since 1.1.126
 .Pa /var/run/crate/<uid>
 is a nosuid mount of its own,

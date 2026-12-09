@@ -30,6 +30,7 @@
 #include "../lib/per_user_net_pure.h"  // 1.1.121: the caller's block of network_pool
 #include "../lib/run_net.h"            // 1.1.121: the host's gateway / resolver
 #include "../lib/auto_fw_pure.h"       // 1.1.122: set_jail_pf composes the anchor
+#include "epair_isolation.h"           // 1.1.128
 
 #include <iostream>
 #include <memory>
@@ -353,6 +354,20 @@ DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r, uin
                     + r.ifname + "')")};
     }
   }
+  // 1.1.128: a per-user caller's epair half that goes into a jail while
+  // the other stays on the host, on no bridge, is routed by the host:
+  // crated isolates it (EpairIsolation) — refused up front on a host
+  // with nothing to isolate it with
+  std::string isolate;
+  if (perUser && r.bridge.empty()) {
+    isolate = computeEpairPair(r.ifname);
+    // a half on a bridge already (crate's bridge path joins it first) is
+    // the bridge's: nothing to isolate it with is needed
+    if (!isolate.empty() && !EpairIsolation::available() && !EpairIsolation::isBridgeMember(isolate))
+      return {503, PrivOpsWirePure::formatHandlerError(
+                    "no_firewall", "neither ipfw nor pf is loaded: crated isolates a per-user "
+                    "caller's jail on its epair with one of them")};
+  }
 
   try {
     // 1. Move iface into the jail's vnet.
@@ -396,9 +411,20 @@ DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r, uin
     if (!r.bridge.empty()) {
       IfconfigOps::bridgeAddMember(r.bridge, hostHalf);
       joinPrivatelyIfShared(r.bridge, hostHalf, uid, perUser);   // 1.1.125
+      if (perUser) EpairIsolation::releaseEpair(hostHalf);        // 1.1.128: a bridge member now
     }
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("exec_failed", e.what())};
+  }
+  // 1.1.128: the half left on the host, on no bridge, is routed — isolated;
+  // with both halves in jails (or on a bridge) the host routes neither
+  if (!isolate.empty()) {
+    if (EpairIsolation::onHost(isolate) && !EpairIsolation::isBridgeMember(isolate)) {
+      if (auto e = EpairIsolation::isolateEpair(isolate); !e.empty())
+        return {500, PrivOpsWirePure::formatHandlerError("isolation_failed", isolate + ": " + e)};
+    } else {
+      EpairIsolation::releaseEpair(isolate);
+    }
   }
 
   return {200, PrivOpsWirePure::formatConfigureIfaceSuccess(
@@ -412,6 +438,7 @@ DispatchResult handleTeardownIface(const PrivOpsPure::TeardownIfaceReq &r) {
     return {500, PrivOpsWirePure::formatHandlerError("destroy_failed",
                                                      e.what())};
   }
+  EpairIsolation::releaseEpair(r.ifname);   // 1.1.128: no-op for a non-epair
   return {200, PrivOpsWirePure::formatTeardownIfaceSuccess(r.ifname)};
 }
 
@@ -573,15 +600,35 @@ DispatchResult handleBridgeAddMember(const PrivOpsPure::BridgeAddMemberReq &r, u
     return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed",
                                                      e.what())};
   }
+  // 1.1.128: the bridge carries it now (private on a shared one)
+  if (perUser) EpairIsolation::releaseEpair(r.member);
   return {200, PrivOpsWirePure::formatBridgeAddMemberSuccess(r.bridge, r.member)};
 }
 
-DispatchResult handleBridgeDelMember(const PrivOpsPure::BridgeDelMemberReq &r) {
+DispatchResult handleBridgeDelMember(const PrivOpsPure::BridgeDelMemberReq &r, bool perUser) {
   try {
     IfconfigOps::bridgeDelMember(r.bridge, r.member);
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed",
                                                      e.what())};
+  }
+  // 1.1.128: off the bridge, a half whose pair's other half is in a jail
+  // is routed by the host again — isolated like one configure_iface moved
+  if (perUser) {
+    const std::string peer = computeEpairPair(r.member);
+    if (!peer.empty() && !EpairIsolation::onHost(peer) && EpairIsolation::onHost(r.member)
+        && !EpairIsolation::isBridgeMember(r.member)) {
+      if (!EpairIsolation::available()) {
+        // nothing to isolate it with: no routed epair. crate tears the
+        // pair down next anyway (its teardown_iface then finds no such
+        // interface: a warning, TODO §1 LOW)
+        try { IfconfigOps::destroyInterface(r.member); } catch (...) {}
+      } else if (auto e = EpairIsolation::isolateEpair(r.member); !e.empty()) {
+        try { IfconfigOps::destroyInterface(r.member); } catch (...) {}   // fail closed: no routed epair without it
+        return {500, PrivOpsWirePure::formatHandlerError("isolation_failed", r.member + ": " + e
+                                                         + " (the pair is destroyed)")};
+      }
+    }
   }
   // 1.1.83: a bridge crate made (create_bridge marks it) goes with its
   // last member, as it does on the root path. No verb of its own: a
@@ -590,8 +637,10 @@ DispatchResult handleBridgeDelMember(const PrivOpsPure::BridgeDelMemberReq &r) {
   // auto_create_bridge left its bridge on the host for good.
   try {
     auto out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, r.bridge}, "query the bridge");
-    if (BridgePure::isUnusedAutoBridge(out))
+    if (BridgePure::isUnusedAutoBridge(out)) {
       IfconfigOps::destroyInterface(r.bridge);
+      EpairIsolation::releaseBridge(r.bridge);   // 1.1.128
+    }
   } catch (const std::exception &e) {
     std::cerr << "privops: bridge_del_member: " << r.bridge << " not removed: " << e.what() << std::endl;
   }
@@ -659,6 +708,8 @@ DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &/*r*/, uint3
     return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed",
                                                      e.what())};
   }
+  // 1.1.128: a new pair carries no isolation of an earlier one of its unit
+  EpairIsolation::releaseEpair(pair.first);
   return {200, PrivOpsWirePure::formatCreateEpairSuccess(pair.first,
                                                           pair.second)};
 }
@@ -1022,6 +1073,13 @@ DispatchResult handleCreateBridge(const PrivOpsPure::CreateBridgeReq &r, uint32_
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed", e.what())};
   }
+  // 1.1.128: a per-user caller's own bridge reaches nothing of the host's
+  // IP stack (EpairIsolation::isolateBridge)
+  if (perUser && !r.poolGateway)
+    if (auto e = EpairIsolation::isolateBridge(r.name); !e.empty()) {
+      try { IfconfigOps::destroyInterface(r.name); } catch (...) {}
+      return {500, PrivOpsWirePure::formatHandlerError("isolation_failed", r.name + ": " + e)};
+    }
   return {200, PrivOpsWirePure::formatCreateBridgeSuccess(r.name)};
 }
 
@@ -1201,8 +1259,8 @@ DispatchResult handleSetJailFw(const PrivOpsPure::SetJailFwReq &r, uint32_t uid,
           j.outDns = r.outDns;
           j.outHost = r.outHost;
           j.outLan = r.outLan;
-          // 1.1.125: a tenant's jail sends as itself, to no other jail
-          if (perUser) j.isolateEpair = r.epair;
+          // 1.1.128: the isolation of 1.1.125 is crated's own now, on
+          // every per-user epair (EpairIsolation), not on this one only
           ce = IpfwJailPure::natMode(layout, h, j, out.plan);
         } else {
           ce = IpfwJailPure::bridgeOutbound(layout, h, (unsigned)e.slot, r.jailIp, out.plan);
@@ -1989,7 +2047,7 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateBridgeDelMember(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleBridgeDelMember(r);
+      return handleBridgeDelMember(r, false);   // 1.1.128: the HTTP path is admin
     }
     case Verb::SetIfaceInetAddr: {
       PrivOpsPure::SetIfaceInetAddrReq r;
@@ -2522,7 +2580,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateBridgeDelMember(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleBridgeDelMember(r);
+      return handleBridgeDelMember(r, rootlessPerUser && operatorUid > 0);   // 1.1.128
     }
     case Verb::SetIfaceInetAddr: {
       PrivOpsPure::SetIfaceInetAddrReq r;

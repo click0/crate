@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "fw_lease_pure.h"   // 1.1.127: tenant anchors
+#include <net/if.h>          // 1.1.128: if_nametoindex
 #include "args.h"
 #include "auto_fw_pure.h"
 #include "ctx.h"
@@ -340,7 +341,7 @@ bool cleanCrates(const Args &args) {
   // delete via IpfwOps::deleteRule + IpfwOps::deleteNat.
   std::cout << rang::style::bold << "Scanning for orphan ipfw rules / NAT instances..."
             << rang::style::reset << std::endl;
-  if (::access("/sbin/ipfw", X_OK) != 0) {
+  if (::access(CRATE_PATH_IPFW, X_OK) != 0) {
     std::cout << "  /sbin/ipfw not present — skipping ipfw orphan sweep" << std::endl;
   } else if (!IpfwOps::present()) {
     // 1.1.82: was "ipfw: retrieving config failed: Protocol not available" twice
@@ -354,7 +355,7 @@ bool cleanCrates(const Args &args) {
 
     // 5a. orphan auto-fw rules (40000-range) + throttle binds (20000-range).
     try {
-      auto out = Util::execCommandGetOutput({"/sbin/ipfw", "-q", "list"},
+      auto out = Util::execCommandGetOutput({CRATE_PATH_IPFW, "-q", "list"},
                                              "ipfw -q list");
       auto autoFw = AutoFwPure::pickOrphanIpfwRulesByJid(out, runningJids);
       auto throttles = AutoFwPure::pickOrphanIpfwThrottleRulesByJid(out, runningJids);
@@ -393,8 +394,9 @@ bool cleanCrates(const Args &args) {
     // 5b. orphan NAT instances (30000-range). Separate ipfw call
     // because `nat list` and `list` are different commands.
     try {
-      auto natOut = Util::execCommandGetOutput({"/sbin/ipfw", "nat", "show"},
-                                                "ipfw nat show");
+      // 1.1.128: `nat show` alone is "Please specify action" on 14.x
+      auto natOut = Util::execCommandGetOutput({CRATE_PATH_IPFW, "nat", "show", "config"},
+                                                "ipfw nat show config");
       auto orphanNats = AutoFwPure::pickOrphanIpfwNatIds(natOut, runningJids);
       for (auto n : orphanNats) {
         if (dryRun) {
@@ -497,6 +499,10 @@ bool cleanCrates(const Args &args) {
         runningNames.insert(j.name);
       for (const auto &name : AutoFwPure::parseCrateAnchorJailNames(out)) {
         if (runningNames.count(name)) continue;
+        // 1.1.128: crated's isolation anchor crate/-iso-<iface> lives as
+        // long as its interface (EpairIsolation)
+        const std::string isoIface = AutoFwPure::isolationAnchorIface(name);
+        if (!isoIface.empty() && ::if_nametoindex(isoIface.c_str()) != 0) continue;
         // 1.1.127: crated names a per-user jail's anchor <jail>_u<uid>
         // (FwLeasePure::jailAnchor); it lives as long as that jail does
         std::string tenantJail;

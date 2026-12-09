@@ -335,4 +335,23 @@ struct JailAnchor {
 };
 std::string composeJailAnchor(const JailAnchor &a, std::string &err);
 
+// 1.1.128 (TODO §1 HIGH): the pf side of IpfwJailPure::epairIsolation —
+// crated's anchor crate/-iso-<iface> for a per-user caller's epair half
+// on the host (its other half in a jail) or its own bridge. The name
+// sorts before every jail's anchor under `anchor "crate/*"` (no jail
+// anchor starts with '-'), it ends in neither _pid<N> (a root run's) nor
+// _u<uid> (a tenant's), so no tenant can flush it.
+std::string isolationAnchor(const std::string &iface);
+// The interface of an isolation anchor, given the part after "crate/";
+// "" for any other.
+std::string isolationAnchorIface(const std::string &name);
+// An epair half: the jail sends as itself (RunPure::epairIp4 / epairIp6
+// of the other half; IPv6 link-local and :: pass for neighbour
+// discovery, tagged CRATE_ISO6 by `match` rules), and nothing from its
+// address leaves through another epair. pf here has no received-on, so
+// the second part goes by the address the first part pins.
+std::string composeEpairIsolation(const std::string &hostHalf, std::string &err);
+// A tenant's own bridge: nothing in through it reaches the host.
+std::string composeBridgeIsolation(const std::string &bridge, std::string &err);
+
 } // namespace AutoFwPure

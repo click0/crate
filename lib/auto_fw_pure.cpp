@@ -2,6 +2,7 @@
 
 #include "auto_fw_pure.h"
 #include "netaddr_pure.h"
+#include "run_pure.h"   // 1.1.128: epairUnit / epairIp4 / epairIp6
 
 #include <sstream>
 #include <utility>
@@ -212,7 +213,13 @@ namespace {
 // (30000+jid, must stay below 40000) runs out; kIpfwMaxJid pins both.
 constexpr unsigned kIpfwNatBase           = 30000;
 constexpr unsigned kIpfwRuleBase          = 40000;
-constexpr unsigned kIpfwRuleRangeEnd      = 60000;  // exclusive: rule ids live in [40000, 60000)
+// exclusive. 1.1.128: was 60000 — 50000 up is the slot layout's OUT range
+// since 1.1.83 (the shared NAT rule 50000, slot N's 50000+10N+1/+2), and
+// `crate clean` deleted every rule there whose "jid" (n-40000)/2 was not
+// running: the outbound rules of every live NAT jail. The layout this
+// range belongs to is not written since 1.1.83; what is left of it past
+// 50000 cannot be told from a slot's rules.
+constexpr unsigned kIpfwRuleRangeEnd      = 50000;
 constexpr unsigned kIpfwIdMax             = 65535;  // ipfw rule numbers are 16-bit
 constexpr int      kIpfwMaxJid            = 9999;
 
@@ -473,6 +480,14 @@ std::vector<unsigned> pickOrphanIpfwThrottleRulesByJid(
     if (!line.empty() && line.back() == '\r') line.pop_back();
     long n = parseLeadingNumber(line);
     if (n < 20000 || n >= 30000) continue;
+    // 1.1.128: a throttle bind's action is `pipe`; 20001 up is also the
+    // IN rule of firewall slot 1000 up (10000+10*slot+1)
+    {
+      std::istringstream ws(line);
+      std::string num, action;
+      ws >> num >> action;
+      if (action != "pipe") continue;
+    }
     // Throttle uses pairs (20000+jid*2, 20000+jid*2+1) — derive
     // jid by dividing the offset by 2 (integer division).
     int jid = (static_cast<int>(n) - 20000) / 2;
@@ -558,6 +573,72 @@ std::string composeJailAnchor(const JailAnchor &a, std::string &err) {
   }
   if (text.empty()) err = "nothing to load into the anchor";
   return text;
+}
+
+} // namespace AutoFwPure
+
+// --- 1.1.128: crated's isolation anchors ---
+
+namespace AutoFwPure {
+
+namespace {
+const char kIsolationPrefix[] = "-iso-";
+
+bool ifaceNameOk(const std::string &n) {
+  if (n.empty() || n.size() > 15) return false;   // IFNAMSIZ - 1
+  for (char c : n)
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return false;
+  return true;
+}
+}
+
+std::string isolationAnchor(const std::string &iface) {
+  return std::string("crate/") + kIsolationPrefix + iface;
+}
+
+std::string isolationAnchorIface(const std::string &name) {
+  const std::string p = kIsolationPrefix;
+  if (name.size() <= p.size() || name.compare(0, p.size(), p) != 0) return "";
+  const std::string iface = name.substr(p.size());
+  return ifaceNameOk(iface) ? iface : "";
+}
+
+std::string composeEpairIsolation(const std::string &hostHalf, std::string &err) {
+  err.clear();
+  unsigned unit = 0;
+  if (!ifaceNameOk(hostHalf) || !RunPure::epairUnit(hostHalf, unit)
+      || (hostHalf.back() != 'a' && hostHalf.back() != 'b')) {
+    err = "'" + hostHalf + "' is not an epair half";
+    return "";
+  }
+  const unsigned jailIdx = hostHalf.back() == 'a' ? 1 : 0;
+  const std::string ip4 = RunPure::epairIp4(unit, jailIdx);
+  const std::string ip6 = RunPure::epairIp6(unit, jailIdx);
+  if (ip4.empty()) {
+    err = "epair unit " + std::to_string(unit) + " is past the NAT address space";
+    return "";
+  }
+  // IPv6: what may come in (the jail's ULA, link-local and :: for
+  // neighbour discovery) is tagged, the rest dropped. Not a table: an
+  // anchor that held one stays listed after its flush.
+  std::ostringstream o;
+  o << "match in on " << hostHalf << " inet6 from fe80::/10 to any tag CRATE_ISO6\n"
+    << "match in on " << hostHalf << " inet6 from ::/128 to any tag CRATE_ISO6\n"
+    << "match in on " << hostHalf << " inet6 from " << ip6 << " to any tag CRATE_ISO6\n"
+    << "block drop in quick on " << hostHalf << " inet from ! " << ip4 << " to any\n"
+    << "block drop in quick on " << hostHalf << " inet6 all ! tagged CRATE_ISO6\n"
+    << "block drop out quick on epair inet from " << ip4 << " to any\n"
+    << "block drop out quick on epair inet6 from " << ip6 << " to any\n";
+  return o.str();
+}
+
+std::string composeBridgeIsolation(const std::string &bridge, std::string &err) {
+  err.clear();
+  if (!ifaceNameOk(bridge)) {
+    err = "'" + bridge + "' is not an interface name";
+    return "";
+  }
+  return "block drop in quick on " + bridge + " all\n";
 }
 
 } // namespace AutoFwPure

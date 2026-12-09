@@ -188,7 +188,7 @@ PrivOpsWirePure::DispatchResult handleDisableIfaceOffload(const PrivOpsPure::Dis
 // IfconfigOps::bridgeAddMember / bridgeDelMember.
 PrivOpsWirePure::DispatchResult handleBridgeAddMember(const PrivOpsPure::BridgeAddMemberReq &r,
                                                       uint32_t uid = 0, bool perUser = false);
-PrivOpsWirePure::DispatchResult handleBridgeDelMember(const PrivOpsPure::BridgeDelMemberReq &r);
+PrivOpsWirePure::DispatchResult handleBridgeDelMember(const PrivOpsPure::BridgeDelMemberReq &r, bool perUser = false);   // 1.1.128
 
 // 0.9.25: set host-side IPv4 address. Wraps
 // IfconfigOps::setInetAddr (3-arg primitive: iface + addr + prefixLen).

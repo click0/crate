@@ -808,6 +808,24 @@ std::string validateBridgeDelMember(const BridgeDelMemberReq &r) {
   return "";
 }
 
+// 1.1.128 (the privops audit): a per-user caller's address goes only on
+// an epair half, and only the one crate numbers that half with
+// (RunPure::epairIp4 / epairIp6: the a half 0, the b half 1). Any /31 was
+// taken: the host's resolver, or another tenant's pool address, became a
+// more specific route into the tenant's epair. The units of live epairs
+// differ, so no two pairs get the same address.
+std::string epairOwnAddressRefusal(const std::string &ifname, const std::string &addr, bool inet6) {
+  unsigned unit = 0;
+  if (!RunPure::epairUnit(ifname, unit) || (ifname.back() != 'a' && ifname.back() != 'b'))
+    return "a per-user caller sets an address on its epair halves only, not on '" + ifname + "'";
+  const unsigned idx = ifname.back() == 'a' ? 0 : 1;
+  const std::string own = inet6 ? RunPure::epairIp6(unit, idx) : RunPure::epairIp4(unit, idx);
+  if (own.empty() || addr != own)
+    return "the address of " + ifname + " is " + (own.empty() ? std::string("none (past the NAT address space)") : own)
+         + ", not " + addr;
+  return "";
+}
+
 std::string validateSetIfaceInetAddr(const SetIfaceInetAddrReq &r, bool perUser) {
   if (auto e = validateIfaceName(r.ifname); !e.empty()) return "ifname: " + e;
   if (r.inet6) {   // 1.1.57
@@ -821,6 +839,7 @@ std::string validateSetIfaceInetAddr(const SetIfaceInetAddrReq &r, bool perUser)
       return "prefix_len must be 126 for a per-user caller";
     std::string cidr6 = r.addr + "/" + std::to_string(r.prefixLen);
     if (auto e = validateIpv6Cidr(cidr6); !e.empty()) return "addr: " + e;
+    if (perUser) return epairOwnAddressRefusal(r.ifname, r.addr, true);   // 1.1.128
     return "";
   }
   if (r.prefixLen > 32) return "prefix_len out of range (0..32)";
@@ -832,6 +851,7 @@ std::string validateSetIfaceInetAddr(const SetIfaceInetAddrReq &r, bool perUser)
   // duplicating the IPv4 octet logic.
   std::string cidr = r.addr + "/" + std::to_string(r.prefixLen);
   if (auto e = validateIpv4Cidr(cidr); !e.empty()) return "addr: " + e;
+  if (perUser) return epairOwnAddressRefusal(r.ifname, r.addr, false);   // 1.1.128
   return "";
 }
 
