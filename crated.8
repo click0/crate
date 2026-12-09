@@ -453,6 +453,34 @@ lease.
 An rdr6 host port goes through
 .Ar rootless.inbound_ports
 as well.
+Since 1.1.127 that anchor is
+.Pa crate/<jail>_u<uid> ,
+and
+.Ar flush_pf_anchor
+from such a caller takes only those of its own jails: a root run's
+anchor
+.Pq Pa crate/<spec>_pid<pid>
+is out of its reach whatever it names its jails.
+Root's
+.Ic crate run
+never goes through
+.Nm
+and keeps its own books; since 1.1.127 both sides read each other's.
+Root's jails take ipfw slots 0 to 749,
+.Nm
+750 to 1499; neither side sets up or removes the shared NAT instance
+while the other uses it, or restores
+.Va net.inet.ip.forwarding
+and the bridge pfil sysctls under the other's jails
+.Po
+.Nm
+reads
+.Pa /var/run/crate/ctx-firewall-users
+and
+.Pa /var/run/crate/ctx-forwarding
+under their locks, root's runs read
+.Pa /var/db/crate/fw_leases.tsv
+.Pc .
 Since 1.1.123 such a caller's epair joins only a bridge listed in
 .Ar rootless.bridges
 or one crate made: the
