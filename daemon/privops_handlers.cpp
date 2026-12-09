@@ -252,6 +252,28 @@ DispatchResult handleUnmountNullfs(const PrivOpsPure::UnmountNullfsReq &r) {
 
 // --- handleConfigureIface / handleTeardownIface ---
 
+// 1.1.123 (TODO §1 HIGH): the bridges a per-user caller may put its epair
+// on — crated.conf rootless.bridges; crate's own (BridgePure::joinRefusal)
+// need no listing.
+namespace { std::vector<std::string> g_bridgeAllowList; }
+
+void setBridgeAllowList(const std::vector<std::string> &bridges) {
+  g_bridgeAllowList = bridges;
+}
+
+std::optional<DispatchResult> bridgeJoinRefusal(const std::string &bridge, uint32_t uid, bool perUser) {
+  if (!perUser) return std::nullopt;
+  std::string out;
+  try {
+    out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, bridge}, "query the bridge");
+  } catch (const std::exception &) {
+    out.clear();   // no such interface: refused unless listed
+  }
+  if (auto e = BridgePure::joinRefusal(bridge, g_bridgeAllowList, out, uid); !e.empty())
+    return DispatchResult{403, PrivOpsWirePure::formatHandlerError("forbidden", e)};
+  return std::nullopt;
+}
+
 namespace {
 
 // Compute the host-side epair half from an in-jail epair half name.
@@ -272,7 +294,7 @@ std::string computeEpairPair(const std::string &ifname) {
 
 } // anon
 
-DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r) {
+DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r, uint32_t uid, bool perUser) {
   auto jail = JailQuery::getJailByJid((int)r.jid);
   if (!jail) {
     return {404, PrivOpsWirePure::formatHandlerError(
@@ -285,6 +307,7 @@ DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r) {
   // that was going to be refused 400 had already moved the iface.
   std::string hostHalf;
   if (!r.bridge.empty()) {
+    if (auto refused = bridgeJoinRefusal(r.bridge, uid, perUser)) return *refused;   // 1.1.123
     hostHalf = computeEpairPair(r.ifname);
     if (hostHalf.empty()) {
       return {400, PrivOpsWirePure::formatHandlerError(
@@ -502,7 +525,8 @@ DispatchResult handleDisableIfaceOffload(const PrivOpsPure::DisableIfaceOffloadR
 
 // --- handleBridgeAddMember / handleBridgeDelMember (0.9.24) ---
 
-DispatchResult handleBridgeAddMember(const PrivOpsPure::BridgeAddMemberReq &r) {
+DispatchResult handleBridgeAddMember(const PrivOpsPure::BridgeAddMemberReq &r, uint32_t uid, bool perUser) {
+  if (auto refused = bridgeJoinRefusal(r.bridge, uid, perUser)) return *refused;   // 1.1.123
   try {
     IfconfigOps::bridgeAddMember(r.bridge, r.member);
   } catch (const std::exception &e) {
@@ -860,10 +884,26 @@ DispatchResult handleDeleteIpfwNat(const PrivOpsPure::DeleteIpfwNatReq &r) {
   return {200, PrivOpsWirePure::formatDeleteIpfwNatSuccess(r.number)};
 }
 
-DispatchResult handleCreateBridge(const PrivOpsPure::CreateBridgeReq &r) {
+DispatchResult handleCreateBridge(const PrivOpsPure::CreateBridgeReq &r, uint32_t uid, bool perUser) {
+  // 1.1.123: the pool's gateway goes on the pool's bridge only — the one
+  // `mode: auto` uses by crated's own crate.yml. A per-user caller naming
+  // another one would put a second gateway address on the host (and get
+  // a bridge every tenant may join).
+  if (perUser && r.poolGateway) {
+    const auto &cfg = ::Config::get();
+    const std::string poolBridge = cfg.defaultBridge.empty() ? std::string("crate0") : cfg.defaultBridge;
+    if (r.name != poolBridge)
+      return {403, PrivOpsWirePure::formatHandlerError(
+                    "forbidden", "pool_gateway goes on " + poolBridge + " only (default_bridge of crated's crate.yml), not "
+                    + r.name)};
+  }
   try {
     IfconfigOps::createNamedInterface(r.name);
-    IfconfigOps::setDescription(r.name, BridgePure::kAutoBridgeDescription);   // 1.1.82
+    // 1.1.82: crate's mark. 1.1.123: with the caller's uid in it for a
+    // per-user caller's own bridge, so no other tenant may join it; the
+    // network_pool bridge stays shared (every tenant's `mode: auto`).
+    IfconfigOps::setDescription(r.name, BridgePure::autoBridgeDescription(
+                                            perUser && !r.poolGateway ? uid : 0));
     IfconfigOps::setUp(r.name);
     // 1.1.82: the gateway of the daemon's own network_pool, when the
     // caller's `mode: auto` jail is about to take an address from it. The
@@ -1730,7 +1770,7 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateConfigureIface(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleConfigureIface(r);
+      return handleConfigureIface(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.123
     }
     case Verb::TeardownIface: {
       PrivOpsPure::TeardownIfaceReq r;
@@ -1810,7 +1850,7 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateBridgeAddMember(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleBridgeAddMember(r);
+      return handleBridgeAddMember(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.123
     }
     case Verb::BridgeDelMember: {
       PrivOpsPure::BridgeDelMemberReq r;
@@ -1971,7 +2011,7 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateCreateBridge(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleCreateBridge(r);
+      return handleCreateBridge(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.123
     }
     case Verb::SetJailFw: {   // 1.1.121 (admin HTTP: host-wide)
       PrivOpsPure::SetJailFwReq r;
@@ -2255,7 +2295,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateConfigureIface(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleConfigureIface(r);
+      return handleConfigureIface(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.123
     }
     case Verb::TeardownIface: {
       PrivOpsPure::TeardownIfaceReq r;
@@ -2338,7 +2378,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateBridgeAddMember(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleBridgeAddMember(r);
+      return handleBridgeAddMember(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.123
     }
     case Verb::BridgeDelMember: {
       PrivOpsPure::BridgeDelMemberReq r;
@@ -2510,7 +2550,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateCreateBridge(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleCreateBridge(r);
+      return handleCreateBridge(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.123
     }
     case Verb::SetJailFw: {   // 1.1.121
       PrivOpsPure::SetJailFwReq r;

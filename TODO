@@ -49,8 +49,8 @@ The bhyve/VM track is in TODO2.
       clear 400 under rootless — needs create + `name` rename in the
       daemon if that is wanted.
 * (HIGH, bug hunt 1.1.71; the filesystem/jail/devfs routes closed in
-  1.1.86, ipfw in 1.1.121, pf in 1.1.122, the bridge / quota / data-
-  plane ones still open)
+  1.1.86, ipfw in 1.1.121, pf in 1.1.122, bridges in 1.1.123, the
+  quota / data-plane ones still open)
   privops is not yet a full boundary towards the host (trust-model.md
   Plane 1, CLAUDE.md). 1.1.86,
   for a per-user split, closed: the mount_nullfs source (now the
@@ -61,9 +61,6 @@ The bhyve/VM track is in TODO2.
   prefix, and the unknown-jid/name/iface bootstrap concession that let a
   tenant touch root/host jails. What a hostile tenant can STILL do, and
   the next step:
-    - bridge_add_member names any host bridge (the LAN, a VM bridge,
-      another tenant's) — L2 presence there. Fix: a bridge allow-list in
-      crated.conf and `private` members.
     - no per-uid quota on create_epair / create_bridge / fw-lease slots
       (1500). 1.1.87 made acquire_fw_lease reconcile dead jails first, so
       a killed jail no longer pins net.inet.ip.forwarding or a slot until
@@ -73,7 +70,9 @@ The bhyve/VM track is in TODO2.
     - data-plane isolation between tenants: nothing stops jail→jail via
       the host's forwarding (NAT mode) or the shared L2 (mode auto).
       Fix: daemon-authored `deny ... recv epair* xmit epair*` and
-      `private` bridge members.
+      `private` bridge members (1.1.123 keeps tenants off each other's
+      own bridges, but the network_pool bridge and a listed one are
+      shared L2).
     - (LOW) a rootless ZFS jail is created with allow.mount.zfs=true, so
       jail root can `zfs mount` its own (attach_zfs-gated) dataset
       in-jail, bypassing the nosuid crate puts on privops mounts. Check

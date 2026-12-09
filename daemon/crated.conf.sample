@@ -228,6 +228,17 @@ log:
 #     - 443
 
 ##
+## 1.1.123: the host bridges a per-user caller may put its jail on
+## (`mode: bridge`, `extra:` bridges, a default_bridge crate did not
+## make). The bridges crate makes itself need no listing: the
+## network_pool one is every tenant's, an auto_create_bridge one only
+## its creator's. Anything else — the LAN bridge, a VM bridge — is
+## refused until it is listed here. None by default.
+#
+# bridges:
+#     - bridge0
+
+##
 ## Equivalent nested form. Useful if you want to keep all rootless
 ## knobs grouped:
 #
@@ -240,6 +251,7 @@ log:
 #     network_sub_prefix_len_v6: 64
 #     share_source_prefixes: [/tmp/.X11-unix, /tmp/.ICE-unix]
 #     inbound_ports: ["8000-8999", 443]
+#     bridges: [bridge0]
 
 ##
 ## --- 0.9.14: privops Unix-socket listener (libnv transport) ---

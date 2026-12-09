@@ -867,16 +867,24 @@ BridgeInfo createBridgeEpair(int jid, const std::string &jidStr,
   if (!RunPure::epairUnit(info.ifaceA, info.num))   // 1.1.44
     ERR2("run_net", "create_epair returned an unexpected interface name '" << info.ifaceA << "'")
 
-  // disable checksum offload (FreeBSD 15 workaround)
-  disableOffloadPrivopsOrLocal(info.ifaceA);
-  disableOffloadPrivopsOrLocal(info.ifaceB);
+  // 1.1.123: the pair goes again when a step below fails — the caller
+  // arms its teardown only once this returns, and a refused bridge (403,
+  // rootless.bridges) left both halves on the host
+  try {
+    // disable checksum offload (FreeBSD 15 workaround)
+    disableOffloadPrivopsOrLocal(info.ifaceA);
+    disableOffloadPrivopsOrLocal(info.ifaceB);
 
-  // bring host-side up and add to bridge
-  setUpPrivopsOrLocal(info.ifaceA);
-  bridgeAddMemberPrivopsOrLocal(bridgeIface, info.ifaceA);
+    // bring host-side up and add to bridge
+    setUpPrivopsOrLocal(info.ifaceA);
+    bridgeAddMemberPrivopsOrLocal(bridgeIface, info.ifaceA);
 
-  // move jail-side into jail
-  moveToVnetPrivopsOrLocal(info.ifaceB, jid);
+    // move jail-side into jail
+    moveToVnetPrivopsOrLocal(info.ifaceB, jid);
+  } catch (...) {
+    try { teardownIface(info.ifaceA); } catch (...) {}
+    throw;
+  }
 
   return info;
 }

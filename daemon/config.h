@@ -145,6 +145,14 @@ struct Config {
   // not limited.
   std::vector<std::pair<unsigned, unsigned>> rootlessInboundPorts;
 
+  // 1.1.123 (TODO §1 HIGH): the host bridges a per-user caller may put
+  // its jail's epair on (bridge mode, `extra:` bridges, a default_bridge
+  // crate did not make). `rootless.bridges` in crated.conf, e.g.
+  // ["bridge0"]. Empty (the default): only the bridges crate made — the
+  // network_pool one, and the caller's own auto_create_bridge ones. Root
+  // and a deployment without rootless.per_user are not limited.
+  std::vector<std::string> rootlessBridges;
+
   // Master IPv4 CIDR + sub-prefix length for per-user network
   // allocation. See PerUserNetPure::composeIpv4. Empty master
   // disables v4 per-user (operator can still use v6).

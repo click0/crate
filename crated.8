@@ -453,6 +453,15 @@ lease.
 An rdr6 host port goes through
 .Ar rootless.inbound_ports
 as well.
+Since 1.1.123 such a caller's epair joins only a bridge listed in
+.Ar rootless.bridges
+or one crate made: the
+.Ar network_pool
+bridge, which every tenant shares, or one it created itself
+.Po
+.Nm
+marks it with the creator's uid
+.Pc .
 .El
 .Sh SEE ALSO
 .Xr crate 5 ,

@@ -173,7 +173,48 @@ ATF_TEST_CASE_BODY(auto_bridge) {
   ATF_REQUIRE(std::string(kAutoBridgeDescription).find(' ') == std::string::npos);
 }
 
+// 1.1.123: which bridges a per-user caller may join
+ATF_TEST_CASE_WITHOUT_HEAD(per_user_bridge_join);
+ATF_TEST_CASE_BODY(per_user_bridge_join) {
+  using namespace BridgePure;
+  auto bridge = [](const std::string &desc) {
+    std::string out = "bridge7: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> metric 0 mtu 1500\n";
+    if (!desc.empty()) out += "\tdescription: " + desc + "\n";
+    return out + "\tmember: epair3a flags=143<LEARNING,DISCOVER,AUTOEDGE,AUTOPTP>\n";
+  };
+  ATF_REQUIRE_EQ(autoBridgeDescription(0), std::string(kAutoBridgeDescription));
+  ATF_REQUIRE_EQ(autoBridgeDescription(1002), std::string("crate-auto-bridge-u1002"));
+  uint32_t uid = 9;
+  ATF_REQUIRE(autoMark(bridge("crate-auto-bridge"), uid) == AutoMark::Shared);
+  ATF_REQUIRE_EQ(uid, 0u);
+  ATF_REQUIRE(autoMark(bridge("crate-auto-bridge-u1002"), uid) == AutoMark::Owned);
+  ATF_REQUIRE_EQ(uid, 1002u);
+  for (auto d : {"", "uplink", "crate-auto-bridge-u", "crate-auto-bridge-u0", "crate-auto-bridge-ux",
+                 "crate-auto-bridge-u99999999999", "crate-auto-bridge-u12 x", "xcrate-auto-bridge"})
+    ATF_REQUIRE(autoMark(bridge(d), uid) == AutoMark::None);
+  // an owned bridge is crate's too: it goes with its last member
+  ATF_REQUIRE(isAutoCreated(bridge("crate-auto-bridge-u1002")));
+  ATF_REQUIRE(isUnusedAutoBridge(bridge("crate-auto-bridge-u1002"), "epair3a"));
+
+  const std::vector<std::string> none, listed{"bridge0", "lan1"};
+  // the host's bridge (the LAN, a VM bridge): only when listed
+  ATF_REQUIRE(!joinRefusal("bridge0", none, bridge(""), 1002).empty());
+  ATF_REQUIRE(joinRefusal("bridge0", none, bridge(""), 1002).find("rootless.bridges") != std::string::npos);
+  ATF_REQUIRE(joinRefusal("bridge0", listed, bridge(""), 1002).empty());
+  ATF_REQUIRE(!joinRefusal("bridge0", none, bridge("uplink"), 1002).empty());
+  // the pool bridge, and one an older crate made: shared
+  ATF_REQUIRE(joinRefusal("crate0", none, bridge("crate-auto-bridge"), 1002).empty());
+  // the caller's own; another operator's
+  ATF_REQUIRE(joinRefusal("bridge7", none, bridge("crate-auto-bridge-u1002"), 1002).empty());
+  ATF_REQUIRE(!joinRefusal("bridge7", none, bridge("crate-auto-bridge-u1003"), 1002).empty());
+  ATF_REQUIRE(joinRefusal("bridge7", {"bridge7"}, bridge("crate-auto-bridge-u1003"), 1002).empty());
+  // no such interface (ifconfig failed): refused unless listed
+  ATF_REQUIRE(!joinRefusal("bridge9", none, "", 1002).empty());
+  ATF_REQUIRE(joinRefusal("lan1", listed, "", 1002).empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, per_user_bridge_join);   // 1.1.123
   ATF_ADD_TEST_CASE(tcs, action_existing_is_always_noop);
   ATF_ADD_TEST_CASE(tcs, action_missing_with_optin_creates);
   ATF_ADD_TEST_CASE(tcs, action_missing_without_optin_errors);
