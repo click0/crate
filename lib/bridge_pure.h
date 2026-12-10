@@ -101,6 +101,21 @@ std::string joinRefusal(const std::string &bridge, const std::vector<std::string
 // and to the members that are not private, such as the uplink).
 bool joinsPrivately(const std::string &ifconfigOutput, uint32_t uid);
 
+// 1.1.130 (TODO §1 HIGH, the privops audit): "" when a per-user caller may
+// create `name` as a bridge of its own (create_bridge without
+// pool_gateway): not the network_pool bridge (`poolBridge`) and not one
+// crated.conf lists in rootless.bridges. A tenant that took the pool
+// bridge's name first (after a reboot, before any root run) made every
+// jail that later joined "crate0" a member of its own, non-private bridge.
+std::string ownCreateRefusal(const std::string &name, const std::string &poolBridge,
+                             const std::vector<std::string> &allowList);
+
+// 1.1.130: "" when root's `crate run` may put its jail on the existing
+// `bridge` (`ifconfigOutput` is `ifconfig <bridge>`); a bridge crated made
+// for a per-user caller (its uid mark) is that tenant's: root's jail
+// would sit on it as an ordinary, non-private member.
+std::string rootJoinRefusal(const std::string &bridge, const std::string &ifconfigOutput);
+
 // 1.1.124: from `ifconfig -a`, how many interfaces carry the mark of
 // `uid`'s own bridges (autoBridgeDescription(uid), uid > 0).
 size_t bridgesMarkedFor(const std::string &ifconfigAll, uint32_t uid);

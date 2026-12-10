@@ -6,6 +6,55 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.130] — 2026-12-10
+
+**Bridge races closed (TODO §1 HIGH, the last two findings of the privops
+audit of 1.1.126).** On 1.1.129 in the FreeBSD 14.5 VM:
+- **configure_iface.** Alice's `configure_iface` put an epair half into
+  her jail and onto her own bridge, but joined the bridge's "derived"
+  host half only after running the jail's own `/sbin/ifconfig` through
+  jexec. She had replaced that file from the host with a 40-second sleep.
+  While crated waited she tore the pair down, and root made a new epair
+  of the same unit. That epair, which would have been a root jail's,
+  became a non-private member of her bridge.
+- **create_bridge.** Alice created `crate0`, the network_pool bridge's
+  name, as a bridge of her own. Root's next `mode: auto` jail joined it
+  as an ordinary member.
+
+**The privops group is still not a boundary against a hostile tenant**
+(TODO §1, the MED list).
+
+- **configure_iface, in order.** The half is moved into the jail, then
+  joined to the bridge (or isolated, 1.1.128) at once. Only then is the
+  jail's address set.
+  - For a per-user caller the pair is checked again right before the
+    join: the moved half is off the host, the other half is on it, and
+    the iface registry still has it as the caller's. Otherwise 409.
+  - The jail's addresses, MAC and up are set by the host's `ifconfig -j
+    <jid>`, not by the jail's own `/sbin/ifconfig` through jexec. That
+    was a binary the jail's root wrote, run by crated, and it could hold
+    a privops slot as long as it liked.
+- **create_bridge.** A per-user caller's own bridge (no `pool_gateway`)
+  may not take the network_pool bridge's name (crate.yml
+  `default_bridge`, `crate0`) or a name in crated.conf `rootless.bridges`
+  (403).
+- **Root's run.** Root's `crate run` refuses to put its jail on an
+  existing bridge that crated made for a tenant (its uid mark), whatever
+  its name.
+- **Verified in the VM on 1.1.130.**
+  - **The race.** The same `configure_iface` returns at once: the
+    jail's sleeping `/sbin/ifconfig` is not run. Alice's own half joins
+    the bridge before her teardown, and root's new epair of that unit
+    stays off it.
+  - **The address.** `ifconfig -j` sets the jail's address and up.
+  - **The squat.** Alice's `create_bridge crate0` gets 403, so root's
+    mode-auto jail makes and joins its own, shared `crate0`. A `crate0`
+    marked for uid 1002 makes root's run stop with the reason.
+- **TODO.** §1 has no HIGH item left. Two LOW items are new: crated's
+  HTTP stop runs the jail's own `/bin/kill`, and a tenant can still take
+  a bridge name root will auto-create later (root now refuses to join
+  it).
+
 ## [1.1.129] — 2026-12-10
 
 **A per-user caller's jails run from a root-only view of its tree (TODO §1

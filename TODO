@@ -48,21 +48,17 @@ The bhyve/VM track is in TODO2.
       with auto_create_bridge and a renamed bridge (e.g. "lan0") gets a
       clear 400 under rootless — needs create + `name` rename in the
       daemon if that is wanted.
-* (HIGH, the privops audit of 1.1.126) the privops group is still not a
-  boundary against a hostile per-user caller (CLAUDE.md, trust-model.md
-  Plane 1). The audit of every verb found two routes to host root that
-  1.1.126 closed (a setuid-root file the jail's root left in the tenant's
-  tree, run from the host; a jid a tenant pre-claimed through the
-  registry's grace list) and more; 1.1.127 put root's jails and crated
-  on one firewall book, 1.1.128 made the epair isolation crated's own,
-  1.1.129 runs a tenant's jails from a root-only view of its tree (the
-  jail's /dev and in-jail mounts out of its reach). Open, worst first:
-    - configure_iface joins the DERIVED host half to the bridge after
-      running the jail's own ifconfig (no timeout): a tenant holds the
-      request, tears its epair down, and the next epair of that unit
-      (root's, another tenant's) joins the tenant's bridge, non-private.
-    - create_bridge takes any free bridge<N>/crate<N> name, crate0 (the
-      pool bridge) after a reboot or before root's auto_create included.
+* (MED, was HIGH; the privops audit of 1.1.126) the privops group is
+  still not a boundary against a hostile per-user caller (CLAUDE.md,
+  trust-model.md Plane 1). The audit's HIGH findings are closed: 1.1.126
+  the two routes to host root (a setuid-root file the jail's root left in
+  the tenant's tree, run from the host; a jid pre-claimed through the
+  registry's grace list), 1.1.127 one firewall book for root's jails and
+  crated, 1.1.128 crated's own isolation of every per-user epair, 1.1.129
+  a root-only view of the tenant's tree (the jail's /dev and in-jail
+  mounts out of its reach), 1.1.130 the bridge races (configure_iface
+  joins before the jail runs anything; no squatting of the pool's or
+  root's bridge). What is open is the MED list below and the LOW items.
 * (MED, the privops audit of 1.1.126)
     - an `admin` token with `pools` reaches /api/v1/privops as uid 0
       (the per-user gate never runs); ws-console needs admin, so a
@@ -318,6 +314,15 @@ The bhyve/VM track is in TODO2.
   a jail destroys the pair (it cannot be isolated, and would be routed);
   the rootless `crate run` that stops a bridge jail there then warns that
   its teardown_iface found no such interface (403).
+* (LOW, found by 1.1.130) crated's HTTP `POST /containers/:name/stop`
+  sends the signals through `jexec <jid> /bin/kill` — the jail's own
+  binary, which its root may have replaced and which holds the request as
+  long as it likes (admin token only). `pkill -j` or signal_jail's path
+  would not run a binary of the jail.
+* (LOW, left open by 1.1.130) a tenant can still create a bridge under a
+  name root's spec will later auto-create (bridge7, say); root's run now
+  refuses to join it instead of sitting on the tenant's bridge, so it is
+  a denial of that run, not a shared segment.
 * (LOW, left open by 1.1.129) a tmpfs or share of a per-user jail is
   mounted in the tenant's tree and mirrored into crated's view; the
   tenant reaches its contents from the host as before (nosuid, and no

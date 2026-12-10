@@ -550,6 +550,19 @@ The caller no longer reaches its jails' /dev from the host
 .Pa /dev/bpf
 readable to all and the caller read the host's network through it \(em
 nor what its jails mount themselves, such as a ZFS dataset with setuid on.
+Since 1.1.130
+.Ar configure_iface
+joins such a caller's epair half to its bridge, or isolates it, right
+after moving the other half into the jail and only while that pair is
+still the caller's, and sets the jail's address with the host's
+.Ic ifconfig -j
+rather than the jail's own binary;
+.Ar create_bridge
+refuses it the network_pool bridge's name and the names in
+.Ar rootless.bridges ,
+and root's
+.Ic crate run
+does not put its jail on a bridge made for a tenant.
 The privops audit of 1.1.126 lists what is still open in TODO \(sc1.
 .El
 .Sh SEE ALSO
