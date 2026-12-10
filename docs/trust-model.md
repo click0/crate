@@ -291,8 +291,13 @@ remain uid-blind; the gate runs ahead of them.
 > jail's /dev and what the jail mounts itself are there only, so the
 > jail's root can no longer make `/dev/bpf` readable and the tenant read
 > the host's network through `<tree>/dev/bpf`, nor leave a setuid binary
-> on an in-jail ZFS mount for it. Its other findings are open in TODO §1:
-> among them races on interface names.
+> on an in-jail ZFS mount for it. 1.1.130 closed the bridge races:
+> `configure_iface` joins the bridge (or isolates the epair) right after
+> the move, checks the pair is still the caller's, and sets the jail's
+> address with the host's `ifconfig -j` instead of the jail's own
+> binary; a tenant can no longer create a bridge under the pool's name,
+> and root's jails do not join a tenant's bridge. The audit's HIGH
+> findings are all closed; its MED findings are open in TODO §1.
 > 1.1.125 put the data plane between tenants in place: a NAT-mode jail
 > sends only from its own address and is not forwarded into another
 > jail's epair, and its epair is a `private` member of the shared
