@@ -107,4 +107,13 @@ std::vector<std::string> tokenPoolsForRequest(const httplib::Request &req,
   return {};
 }
 
+
+// 1.1.131
+std::string hostWideRefusal(const httplib::Request &req, const Config &config) {
+  if (isUnixSocketPeer(req)) return "";   // the socket's file mode is the gate
+  auto rawToken = AuthPure::parseBearerToken(req.get_header_value("Authorization"));
+  if (rawToken.empty()) return "no bearer token";
+  return AuthPure::hostWideRefusal(sha256hex(rawToken), config.tokens);
+}
+
 }

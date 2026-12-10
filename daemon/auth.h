@@ -43,4 +43,9 @@ bool isAuthorizedForContainer(const httplib::Request &req,
 std::vector<std::string> tokenPoolsForRequest(const httplib::Request &req,
                                                const Config &config);
 
+// 1.1.131: "" when the request may use a host-wide route (POST
+// /api/v1/privops): a unix-socket peer, or a token without `pools:`
+// (AuthPure::hostWideRefusal). Fails closed. Call after isAuthorized().
+std::string hostWideRefusal(const httplib::Request &req, const Config &config);
+
 }

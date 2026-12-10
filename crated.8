@@ -240,6 +240,16 @@ body
 .Pq Ic Content-Type: application/octet-stream
 and atomic-rename into
 .Pa /var/run/crate/0/<name>.crate .
+Since 1.1.131 only with a token not scoped to pools
+.Pq no Ar pools , No or Li *
+or from the unix socket:
+.Cm start
+runs such a file as root.
+.It POST Pa /api/v1/privops/:verb
+A privileged operation, as on the privops socket but with no peer uid.
+Since 1.1.131 only with an
+.Cm admin
+token not scoped to pools, or from the unix socket.
 .It GET Pa /api/v1/containers/:name/console
 .Pq WebSocket
 Interactive

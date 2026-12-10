@@ -6,6 +6,40 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.131] — 2026-12-10
+
+**An `admin` token scoped to pools no longer reaches privops or imports
+(TODO §1 MED, from the privops audit of 1.1.126).** On 1.1.130 in the
+FreeBSD 14.5 VM a tenant's admin token with `pools: ["alice"]`:
+- ran a privops verb over HTTP as uid 0. `POST /api/v1/privops/create_epair`
+  answered 200; this path has no peer uid, so the per-user gate never
+  runs.
+- uploaded a `.crate` of its own with `POST /api/v1/imports/alice-evil`.
+  `POST /api/v1/containers/alice-evil/start` then ran it as root: crated
+  starts `/var/run/crate/0/<name>.crate`. Its hook wrote
+  `uid=0(root) gid=0(wheel)` into the host directory it shared. With `/`
+  or `/etc` shared that is root on the host. The same upload replaced
+  root's saved `.crate` of any container in the tenant's pool.
+
+This is worse than the audit's note had it, which named privops only: a
+pool-scoped admin token is the one an operator gives a tenant for its
+own console.
+
+- **Host-wide routes.** `POST /api/v1/privops/:verb` and `POST
+  /api/v1/imports/:name` take a token not scoped to pools (none listed,
+  or `*`) or a unix-socket peer (`AuthPure::hostWideRefusal`); other
+  tokens get 403 with the reason.
+- **What a pool-scoped admin token keeps.** It still starts, stops,
+  snapshots, exports and opens a console in its pools' jails. Those jails
+  run root's saved specs.
+- **Verified in the VM on 1.1.131.**
+  - **Alice's token.** Both requests get 403, `start` finds nothing (404)
+    and nothing is written on the host.
+  - **A token without pools.** It still does both, as an operator's
+    should.
+- **Docs.** trust-model.md / .uk.md (Plane 1's HTTP transport, Plane 2's
+  token caveat), crated.8 (the two routes).
+
 ## [1.1.130] — 2026-12-10
 
 **Bridge races closed (TODO §1 HIGH, the last two findings of the privops

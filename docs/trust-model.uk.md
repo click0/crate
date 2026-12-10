@@ -83,6 +83,10 @@ privileged operations to crated(8)»*).
   (`handlePrivOp()`, `daemon/routes.cpp`). На цьому шляху uid оператора лишається
   `0` (cpp-httplib не віддає fd зʼєднання для `getpeereid`), тож
   per-user audit — no-op (`handlePrivOp()`, `daemon/routes.cpp`).
+  *1.1.131:* лише з токеном без обмеження пулами (без `pools` або з `*`)
+  чи з unix-сокета (`hostWideRefusal()`, `daemon/auth.cpp`): `admin`-токен
+  з `pools` — токен тенанта — виконував тут кожен верб як uid 0, повз
+  per-user гейт.
 - **libnv `AF_UNIX` сокет (0.9.14).** Gated по групі: лістенер робить
   `chmod` сокета до його mode і `chown` на `root:<group>`
   (`openListener()`, `daemon/privops_listener.cpp`; типовий mode `0660`,
@@ -311,8 +315,9 @@ epair-половинка належить тому, чий `create_epair` її �
 > Видати оператору privops вважається тим самим, що видати старий setuid
 > `crate(1)`. Взаємно недовірливі оператори
 > отримують лише pool-scoped control-сокет або `viewer`-токен (Площина 2;
-> `admin`-токен з `pools` досі дістається privops — TODO §1). Відкриті
-> знахідки аудиту — у TODO §1.
+> з 1.1.131 `admin`-токен з `pools` не дістається ні privops, ні
+> `POST /api/v1/imports` — імпортований `.crate` crated запускав від
+> root). Відкриті знахідки аудиту — у TODO §1.
 
 ### Per-user namespacing — це зручність, а не межа
 
@@ -396,10 +401,14 @@ HTTP-клієнти автентифікуються bearer-токеном, що
 `isAuthorizedForContainer` → `PoolPure::tokenAllowsContainer`
 (`daemon/auth.cpp`).
 
-> Застереження: **`admin`**-bearer-токен також відмикає privops HTTP-
-> площину (2a вище gated по ролі, privops gated по `admin`). Тож
-> admin-токен — host-wide, **не** обмежений пулом. Лише
-> `viewer`/pool-scoped токени несуть ізоляцію.
+> Застереження: **`admin`**-bearer-токен без `pools` (або з `*`) також
+> відмикає privops HTTP-площину і `POST /api/v1/imports`; такий токен —
+> host-wide, **не** обмежений пулом. З 1.1.131 `admin`-токен *з* `pools`
+> не отримує ні того, ні іншого (`hostWideRefusal()`, `daemon/auth.cpp`)
+> — він виконував кожен privops-верб як uid 0 і завантажував `.crate`,
+> який `POST .../start` потім запускав від root. Він і далі запускає,
+> зупиняє jail-и своїх пулів і відкриває в них root-консоль; ці jail-и
+> працюють за збереженими специфікаціями root-а.
 
 ### 2c. ws-консоль, інтерактивний шелл — ізольовано (bearer + pool)
 

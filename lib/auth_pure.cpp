@@ -136,4 +136,20 @@ TlsClientCertCheck checkTlsClientCert(bool requireClientCert,
   return r;
 }
 
+
+// 1.1.131
+std::string hostWideRefusal(const std::string &tokenHash,
+                            const std::vector<Crated::AuthToken> &tokens) {
+  for (const auto &t : tokens) {
+    if (t.tokenHash != tokenHash) continue;
+    for (const auto &p : t.pools)
+      if (p == "*") return "";   // the explicit all-pools grant (PoolPure) is no scope
+    if (!t.pools.empty())
+      return "token '" + t.name + "' is scoped to pools: host-wide routes (privops, imports) need a "
+             "token without pools";
+    return "";
+  }
+  return "no such token";
+}
+
 }
