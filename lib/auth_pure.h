@@ -64,6 +64,15 @@ bool checkBearerAuthFull(const std::string &authHeader,
                          long now,
                          const std::function<std::string(const std::string&)> &sha256Fn);
 
+// 1.1.131 (the privops audit): the token whose hash is `tokenHash` may use a
+// host-wide route — POST /api/v1/privops, POST /api/v1/imports — only when
+// it is not scoped to pools (none listed, or "*"). An `admin` token with `pools:` is a tenant's (a console of its
+// own jails, 0.7.4) and reached privops as uid 0, where the per-user gate
+// never runs: every verb on every jail of the host. "" when allowed, else
+// why not (no such token included: fail closed).
+std::string hostWideRefusal(const std::string &tokenHash,
+                            const std::vector<Crated::AuthToken> &tokens);
+
 // 1.1.96: the TLS listener's client-certificate settings. cpp-httplib's
 // SSLServer, given a CA (tls.ca), sets SSL_VERIFY_PEER |
 // SSL_VERIFY_FAIL_IF_NO_PEER_CERT itself: with tls.ca every TCP client

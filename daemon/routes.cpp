@@ -1197,6 +1197,15 @@ static void handleContainerImport(const httplib::Request &req, httplib::Response
     jsonError(res, 403, "unauthorized");
     return;
   }
+  // 1.1.131 (the privops audit): an upload lands in /var/run/crate/0, where
+  // POST .../start finds it and crated runs it as root (runArgsForContainer)
+  // — a tenant's admin token scoped to pools uploaded a spec of its own
+  // (a read-write share of the host's /) and started it: root on the host.
+  // It also replaced root's saved .crate of a container in its pool.
+  if (auto why = hostWideRefusal(req, config); !why.empty()) {
+    jsonError(res, 403, "unauthorized: " + why + " (an imported .crate runs as root)");
+    return;
+  }
   auto reason = TransferPure::validateArtifactName(name + ".crate");
   if (!reason.empty()) {
     jsonError(res, 400, reason);
@@ -1256,6 +1265,13 @@ static void handlePrivOp(const httplib::Request &req, httplib::Response &res,
   }
   if (!isAuthorized(req, config, "admin")) {
     jsonError(res, 403, "unauthorized");
+    return;
+  }
+  // 1.1.131 (the privops audit): not with a token scoped to pools — a
+  // tenant's admin token (its console, 0.7.4) ran every verb here as
+  // uid 0, past the per-user gate
+  if (auto why = hostWideRefusal(req, config); !why.empty()) {
+    jsonError(res, 403, "unauthorized: " + why);
     return;
   }
   auto verbName = req.path_params.at("verb");

@@ -341,8 +341,25 @@ ATF_TEST_CASE_BODY(tls_client_cert_config) {
   ATF_REQUIRE(checkTlsClientCert(false, "", "", "").note.empty());
 }
 
+// 1.1.131: host-wide routes (privops, imports) take a token without pools
+ATF_TEST_CASE_WITHOUT_HEAD(host_wide_needs_a_token_without_pools);
+ATF_TEST_CASE_BODY(host_wide_needs_a_token_without_pools) {
+	Crated::AuthToken global{"ops", "sha256:a", "admin", 0, {}};
+	Crated::AuthToken tenant{"alice", "sha256:b", "admin", 0, {}};
+	tenant.pools = {"alice"};
+	Crated::AuthToken all{"all", "sha256:d", "admin", 0, {}};
+	all.pools = {"*"};
+	std::vector<Crated::AuthToken> toks = {global, tenant, all};
+	ATF_REQUIRE_EQ(AuthPure::hostWideRefusal("sha256:a", toks), std::string());
+	ATF_REQUIRE_EQ(AuthPure::hostWideRefusal("sha256:d", toks), std::string());   // "*": every pool
+	ATF_REQUIRE(AuthPure::hostWideRefusal("sha256:b", toks).find("scoped to pools") != std::string::npos);
+	ATF_REQUIRE(!AuthPure::hostWideRefusal("sha256:c", toks).empty());   // no such token: fail closed
+	ATF_REQUIRE(!AuthPure::hostWideRefusal("", toks).empty());
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+	ATF_ADD_TEST_CASE(tcs, host_wide_needs_a_token_without_pools);   // 1.1.131
 	ATF_ADD_TEST_CASE(tcs, tls_client_cert_config);
 	ATF_ADD_TEST_CASE(tcs, checkBearerFull_ws_console_requires_admin);
 	ATF_ADD_TEST_CASE(tcs, parseBearer_basic);
