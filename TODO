@@ -54,15 +54,9 @@ The bhyve/VM track is in TODO2.
   1.1.126 closed (a setuid-root file the jail's root left in the tenant's
   tree, run from the host; a jid a tenant pre-claimed through the
   registry's grace list) and more; 1.1.127 put root's jails and crated
-  on one firewall book, 1.1.128 made the epair isolation crated's own.
-  Open, worst first:
-    - the jail's /dev is reachable from the host through the tenant's
-      tree: the jail's root chowns /dev/bpf, the tenant opens it from
-      the host — bpf in the host's vnet (sniff / inject on its NICs).
-      The jail should run from a root-only view of the tree.
-    - an in-jail ZFS mount (allow.mount.zfs + attach_zfs) carries the
-      dataset's own setuid property under the tenant's tree, past the
-      nosuid of 1.1.126. Check on 14.5; pin setuid=off or refuse.
+  on one firewall book, 1.1.128 made the epair isolation crated's own,
+  1.1.129 runs a tenant's jails from a root-only view of its tree (the
+  jail's /dev and in-jail mounts out of its reach). Open, worst first:
     - configure_iface joins the DERIVED host half to the bridge after
       running the jail's own ifconfig (no timeout): a tenant holds the
       request, tears its epair down, and the next epair of that unit
@@ -324,6 +318,12 @@ The bhyve/VM track is in TODO2.
   a jail destroys the pair (it cannot be isolated, and would be routed);
   the rootless `crate run` that stops a bridge jail there then warns that
   its teardown_iface found no such interface (403).
+* (LOW, left open by 1.1.129) a tmpfs or share of a per-user jail is
+  mounted in the tenant's tree and mirrored into crated's view; the
+  tenant reaches its contents from the host as before (nosuid, and no
+  device node can be made in a jail). Only devfs and what the jail mounts
+  itself live in the view alone. `crate clean` leaves what a killed run
+  mounted in the view and says so.
 * (LOW, left open by 1.1.128) an isolation anchor or own-bridges table
   entry of an interface root destroyed by hand stays until crated's next
   start (EpairIsolation::reconcile) or the next create_epair of that unit.

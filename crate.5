@@ -2685,6 +2685,14 @@ Archives and merged specifications built from profiles.
 The runtime root, mode 0711: crated's sockets, the per-user roots
 .Pa <uid>/
 and root's context files.
+.It Pa /var/run/crate/.view/<uid>/
+Since 1.1.129, where a per-user
+.Xr crated 8
+runs that user's jails: a nosuid nullfs mount of
+.Pa /var/run/crate/<uid>
+behind a directory only root may enter.
+The jails' /dev is mounted there only; a tmpfs or share stays in the
+user's tree and shows in the view through a nullfs of it.
 .It Pa /var/run/crate/0/
 Root's jail directories and
 .Cm create
