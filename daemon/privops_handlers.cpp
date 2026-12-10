@@ -209,6 +209,25 @@ std::string inView(const std::string &path, uint32_t uid, bool perUser) {
   return v.empty() ? path : v;
 }
 
+#ifdef __FreeBSD__
+// 1.1.129: a tmpfs or a share stays where the caller mounts it — in its
+// tree, where crate(1) goes on writing through it (/tmp/.X11-unix in a
+// `tmpfs: [/tmp]`) — and shows in the view (where the jail runs) through
+// a nosuid nullfs of it at the same place. "" or why not.
+std::string mirrorIntoView(const std::string &treeTarget, uint32_t uid, bool readOnly) {
+  const std::string view = RuntimePathsPure::viewPathOf(uid, treeTarget);
+  if (view.empty()) return "";   // not in the caller's tree: nothing runs from a view there
+  try {
+    MountAt::Point at(view, MountAt::Walk::NoSymlinks);
+    MountAt::Point source(treeTarget, MountAt::Walk::NoSymlinks);
+    MountAt::nmount(at, "nullfs", {}, MNT_NOSUID | (readOnly ? MNT_RDONLY : 0), &source);
+  } catch (const std::exception &e) {
+    return std::string("into the view: ") + e.what();
+  }
+  return "";
+}
+#endif
+
 // --- handleMountNullfs / handleUnmountNullfs ---
 
 DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r, uint32_t uid, bool perUser) {
@@ -256,6 +275,12 @@ DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r, uint32_t 
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", e.what())};
   }
+  if (perUser)   // 1.1.129
+    if (auto e = mirrorIntoView(r.target, uid, r.readOnly); !e.empty()) {
+      std::string why;
+      (void)MountAt::unmount(r.target, MountAt::Walk::NoSymlinks, MNT_FORCE, why);
+      return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", e)};
+    }
   return {200, PrivOpsWirePure::formatMountNullfsSuccess(r.source, r.target, r.readOnly)};
 #endif
 }
@@ -277,16 +302,24 @@ DispatchResult handleUnmountNullfs(const PrivOpsPure::UnmountNullfsReq &r, uint3
   // 1.1.119: by the fsid of what is mounted on the target, opened without
   // following a symlink — by path, a swapped component unmounted another
   // mount (the host's)
-  // 1.1.129: in the caller's view first; a jail of an earlier crated has
-  // its mounts in the tree itself (MountAt::unmount refuses a path that is
-  // no mount point, so the view's own mount is never taken for one)
+  // 1.1.129: the view first — the mirror of a tmpfs or share, or the
+  // jail's devfs, which is there only — then the tree. A jail of an
+  // earlier crated has its mounts in the tree alone. MountAt::unmount
+  // refuses a path that is no mount point (EINVAL), so the view's own
+  // mount is never taken for one.
   std::string why;
-  const std::string target = inView(r.target, uid, perUser);
-  int rc = MountAt::unmount(target, MountAt::Walk::NoSymlinks, flags, why);
-  if (rc == EINVAL && target != r.target)
-    rc = MountAt::unmount(r.target, MountAt::Walk::NoSymlinks, flags, why);
-  if (rc != 0)
-    return {500, PrivOpsWirePure::formatHandlerError("unmount_failed", why)};
+  const std::string view = inView(r.target, uid, perUser);
+  bool any = false;
+  if (view != r.target) {
+    int rc = MountAt::unmount(view, MountAt::Walk::NoSymlinks, flags, why);
+    if (rc == 0) any = true;
+    else if (rc != EINVAL && rc != ENOENT)   // no mount there, or no view at all
+      return {500, PrivOpsWirePure::formatHandlerError("unmount_failed", why)};
+  }
+  std::string treeWhy;
+  int rc = MountAt::unmount(r.target, MountAt::Walk::NoSymlinks, flags, treeWhy);
+  if (rc != 0 && !(any && rc == EINVAL))
+    return {500, PrivOpsWirePure::formatHandlerError("unmount_failed", treeWhy)};
   return {200, PrivOpsWirePure::formatUnmountNullfsSuccess(r.target)};
 #endif
 }
@@ -895,7 +928,7 @@ DispatchResult handleAddDevfsUnhideRule(const PrivOpsPure::AddDevfsUnhideRuleReq
 
 // --- handleMountTmpfs (1.1.63) ---
 
-DispatchResult handleMountTmpfs(const PrivOpsPure::MountTmpfsReq &r) {
+DispatchResult handleMountTmpfs(const PrivOpsPure::MountTmpfsReq &r, uint32_t uid, bool perUser) {
   if (auto e = nonCanonicalReason(r.target, "target"); !e.empty()) return rejectNonCanonical(e);
 #ifndef __FreeBSD__
   return {500, PrivOpsWirePure::formatHandlerError(
@@ -916,6 +949,12 @@ DispatchResult handleMountTmpfs(const PrivOpsPure::MountTmpfsReq &r) {
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", e.what())};
   }
+  if (perUser)   // 1.1.129
+    if (auto e = mirrorIntoView(r.target, uid, false); !e.empty()) {
+      std::string why;
+      (void)MountAt::unmount(r.target, MountAt::Walk::NoSymlinks, MNT_FORCE, why);
+      return {500, PrivOpsWirePure::formatHandlerError("nmount_failed", e)};
+    }
   return {200, PrivOpsWirePure::formatMountTmpfsSuccess(r.target)};
 #endif
 }
@@ -2492,8 +2531,10 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateMountNullfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      r.target = inView(r.target, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.129
-      return handleMountNullfs(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.126
+      if (rootlessPerUser && operatorUid > 0)   // 1.1.129: where its mounts show
+        if (auto e = ensurePerUserView(operatorUid); !e.empty())
+          return {409, PrivOpsWirePure::formatHandlerError("no_view", e)};
+      return handleMountNullfs(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.126, 1.1.129: mirrors
     }
     case Verb::UnmountNullfs: {
       PrivOpsPure::UnmountNullfsReq r;
@@ -2727,8 +2768,10 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateMountTmpfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      r.target = inView(r.target, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.129
-      return handleMountTmpfs(r);
+      if (rootlessPerUser && operatorUid > 0)   // 1.1.129: where its mounts show
+        if (auto e = ensurePerUserView(operatorUid); !e.empty())
+          return {409, PrivOpsWirePure::formatHandlerError("no_view", e)};
+      return handleMountTmpfs(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.129: mirrors
     }
     case Verb::MountDevfs: {   // 1.1.76
       PrivOpsPure::MountDevfsReq r;
@@ -2736,7 +2779,11 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateMountDevfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      r.target = inView(r.target, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.129
+      if (rootlessPerUser && operatorUid > 0) {   // 1.1.129: the jail's /dev is in its view only
+        if (auto e = ensurePerUserView(operatorUid); !e.empty())
+          return {409, PrivOpsWirePure::formatHandlerError("no_view", e)};
+        r.target = inView(r.target, operatorUid, true);
+      }
       return handleMountDevfs(r);
     }
     case Verb::SignalJail: {

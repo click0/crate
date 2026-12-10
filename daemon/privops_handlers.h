@@ -248,7 +248,8 @@ PrivOpsWirePure::DispatchResult handleAddDevfsUnhideRule(const PrivOpsPure::AddD
 PrivOpsWirePure::DispatchResult handleApplyDevfsRules(const PrivOpsPure::ApplyDevfsRulesReq &r);
 
 // 1.1.63: nmount(2) a tmpfs at the target with the given options.
-PrivOpsWirePure::DispatchResult handleMountTmpfs(const PrivOpsPure::MountTmpfsReq &r);
+PrivOpsWirePure::DispatchResult handleMountTmpfs(const PrivOpsPure::MountTmpfsReq &r,
+                                                 uint32_t uid = 0, bool perUser = false);   // 1.1.129
 
 // 1.1.76: nmount(2) a devfs at the target (a jail's /dev), MNT_IGNORE.
 PrivOpsWirePure::DispatchResult handleMountDevfs(const PrivOpsPure::MountDevfsReq &r);
