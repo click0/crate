@@ -200,6 +200,19 @@ bool cleanCrates(const Args &args) {
             continue;
           }
         }
+        // 1.1.129: a per-user jail ran from crated's view of this tree; what
+        // a killed run left mounted there (its /dev, shares) is not under
+        // fullPath, and stays the operator's to unmount, as for rmdirHier
+        if (int64_t owner = RuntimePathsPure::crateJailOwnerUid(fullPath); owner > 0) {
+          const auto view = RuntimePathsPure::viewPathOf((uint32_t)owner, fullPath);
+          const auto inner = view.empty() ? std::vector<std::string>() : Util::Fs::mountsUnder(view);
+          if (!inner.empty()) {
+            std::cerr << rang::fg::yellow << "  warning: " << fullPath << " still has file systems mounted in"
+                      << " its view (" << inner[0] << (inner.size() > 1 ? ", …" : "")
+                      << ") — not removed; unmount them and run again" << rang::style::reset << std::endl;
+            continue;
+          }
+        }
         // Orphaned directory
         if (dryRun) {
           std::cout << "  [dry-run] would remove: " << fullPath << std::endl;

@@ -6,6 +6,62 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.129] — 2026-12-10
+
+**A per-user caller's jails run from a root-only view of its tree (TODO §1
+HIGH, from the privops audit of 1.1.126).** The tenant owns its tree at
+/var/run/crate/<uid> and reaches it from the host. Its jails' devfs was
+mounted in that tree. On 1.1.128 in the FreeBSD 14.5 VM, the jail's root
+made /dev/bpf readable to everyone (`chmod 666` in its own devfs). The
+tenant, uid 1002, then opened `<tree>/dev/bpf` from the host, bound it to
+`vtnet0` and read the host's frames: bpf in the host's vnet, which can
+also inject frames on its NICs. A ZFS dataset the jail mounted itself
+(`allow.mount.zfs`) sat in the same tree with its own setuid property,
+past the nosuid of 1.1.126.
+
+**The privops group is still not a boundary against a hostile tenant**
+(TODO §1 lists what remains).
+
+- **The view.** crated mounts `/var/run/crate/<uid>` again, nosuid and
+  through nullfs, at `/var/run/crate/.view/<uid>`. Only root may enter
+  `/var/run/crate/.view` (0700). A per-user `create_jail` makes the
+  jail there; the caller still names the path in its tree.
+- **devfs only in the view.** `mount_devfs` and the devfs rule verbs
+  (`apply_devfs_rules`, `apply_devfs_ruleset`, `add_devfs_unhide_rule`)
+  act on the view, and the devfs ruleset claim records the view's mount.
+  The tree's `dev` stays an empty directory.
+- **tmpfs and shares in both.** `mount_tmpfs` and `mount_nullfs` still
+  mount in the tree, where crate(1) goes on writing through them (the
+  X11 socket directory in a `tmpfs: [/tmp]`). crated shows each in the
+  view through a nosuid nullfs of it at the same place.
+  `unmount_nullfs` takes the view's mount first, then the tree's. A jail
+  started by an earlier crated has its mounts in the tree only, and
+  unmounts as before.
+- **The jail's own mounts.** What a jail mounts itself (an attached ZFS
+  dataset, a tmpfs) is in the view only.
+- **Paths.**
+  - JailQuery's `path` is the owner's tree (RuntimePathsPure::treePathOf);
+    the kernel's is `kernelPath`, which `crate audit` and `inspect` use
+    for the mounts.
+  - The crate-jail helpers (container names, owner uid, `crate clean`'s
+    running set) know both forms.
+  - `crate clean` leaves a dead tree whose view still holds mounts, and
+    says so.
+  - A tenant's 5xx text keeps its view's paths.
+  - The FreeBSD smoke test finds a rootless jail by its tree.
+- **Verified in the VM on 1.1.129.**
+  - The tree's /dev is an empty directory. The kernel's path to the view
+    gives the tenant EACCES. Inside the jail, /dev/bpf is there for its
+    dhclient.
+  - A jail with `tmpfs: [/tmp]` and a share: the jail sees both, and a
+    file crate(1) writes through the tree shows in the jail's /tmp. DNS
+    works.
+  - `crate list` shows the jail to its owner. `crate clean -n` leaves the
+    live tree alone. The stop leaves nothing mounted.
+  - A jail started by 1.1.128 unmounts cleanly under 1.1.129.
+  - Not exercised: an attached ZFS dataset, and the GUI sockets through
+    two nullfs layers.
+
 ## [1.1.128] — 2026-12-09
 
 **crated isolates every per-user epair itself (TODO §1 HIGH, the data

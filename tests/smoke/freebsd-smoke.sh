@@ -41,9 +41,12 @@ waitfor() {
   return 1
 }
 
-# findjail <path prefix>: J, P of the running jail whose path starts so
+# findjail <path prefix>: J, P of the running jail whose path starts so.
+# 1.1.129: a per-user jail runs from crated's view of its owner's root,
+# /var/run/crate/.view/<uid>/...; P is its tree, /var/run/crate/<uid>/...
 findjail() {
-  _l=$(jls -q jid path | awk -v p="$1" 'index($2, p) == 1 { print $1, $2; exit }')
+  _l=$(jls -q jid path | sed 's|^\([0-9]*\) /var/run/crate/\.view/|\1 /var/run/crate/|' |
+       awk -v p="$1" 'index($2, p) == 1 { print $1, $2; exit }')
   [ -n "$_l" ] || return 1
   J=${_l%% *}
   P=${_l#* }

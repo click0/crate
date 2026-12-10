@@ -108,6 +108,9 @@ std::string perUserImportsDir(uint32_t uid);
 // 1.1.39: jail directories. A crate jail root is
 //   /var/run/crate/jail-<name>-<hex>           (legacy / root)
 //   /var/run/crate/<uid>/jail-<name>-<hex>     (rootless per-user)
+//   /var/run/crate/.view/<uid>/jail-<name>-<hex>  (1.1.129: the same, as
+//                                               the kernel has it — see
+//                                               perUserView)
 // isCrateJailPath() recognises both; crateJailDirName() returns the
 // "jail-<name>-<hex>" component (empty when not a crate jail path).
 // Every "is this one of ours" check (jail_query crateOnly, console,
@@ -123,6 +126,27 @@ int64_t crateJailOwnerUid(const std::string &path);
 // path is not inside a crate jail. Purely textual (no "." / ".."
 // handling: Mount normalises first and compares against realpath).
 std::string crateJailRootOf(const std::string &path);
+
+// 1.1.129 (TODO §1 HIGH, the privops audit): the root-only view a
+// per-user caller's jails run from. "/var/run/crate/.view" is root's,
+// 0700; "/var/run/crate/.view/<uid>" is a nosuid nullfs mount of
+// perUserRoot(uid). The tenant keeps writing its trees at
+// perUserRoot(uid); crated creates its jails at, and mounts their /dev,
+// tmpfs and shares under, the view — where the tenant cannot reach them
+// from the host. Before, the jail's root chmodded /dev/bpf in its devfs
+// and the tenant opened <tree>/dev/bpf from the host: bpf in the host's
+// vnet, every frame on its NICs. A mount on a directory of the view
+// shows in the view only, not in the tree below it.
+std::string viewsRoot();
+std::string perUserView(uint32_t uid);
+// The view path of `path` when it lies in perUserRoot(uid) (the root
+// itself included); "" otherwise.
+std::string viewPathOf(uint32_t uid, const std::string &path);
+// The tree path of a view path (any uid): perUserRoot(uid) + the rest;
+// any other path as it is.
+std::string treePathOf(const std::string &path);
+// The uid of a view path, -1 when `path` is not in a view.
+int64_t viewOwnerUid(const std::string &path);
 
 // "/var/run/crate/<uid>/audit.log" — per-user audit log tail.
 // The system audit (cap_syslog dual-write) keeps logging the

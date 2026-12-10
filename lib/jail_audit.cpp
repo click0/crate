@@ -59,7 +59,8 @@ bool jailAuditCommand(const Args &args) {
   // 1.1.81: the mounts under the jail's root, from the host's table
   try {
     ctx.hostMounts = JailAuditPure::hostMountsForJail(
-        Util::execCommandGetOutput({CRATE_PATH_MOUNT, "-p"}, "list the host's mounts"), jail->path);
+        Util::execCommandGetOutput({CRATE_PATH_MOUNT, "-p"}, "list the host's mounts"),
+        jail->kernelPath);   // 1.1.129: a per-user jail's mounts are in crated's view
     ctx.haveHostMounts = true;
   } catch (...) {}
 

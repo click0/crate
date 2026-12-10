@@ -285,8 +285,14 @@ remain uid-blind; the gate runs ahead of them.
 > A bridge such a caller makes for itself reaches nothing of the host's
 > IP stack, and `set_iface_inet_addr` takes only the epair half's own
 > address (any /31 made the host's gateway or resolver a route into the
-> tenant's epair). Its other findings are open in TODO §1: among them
-> the jail's /dev reachable from the host and races on interface names.
+> tenant's epair). 1.1.129 runs a tenant's jails from a root-only view
+> of its tree (`/var/run/crate/.view/<uid>`, a nosuid nullfs of
+> `/var/run/crate/<uid>` behind a directory only root may enter): the
+> jail's /dev and what the jail mounts itself are there only, so the
+> jail's root can no longer make `/dev/bpf` readable and the tenant read
+> the host's network through `<tree>/dev/bpf`, nor leave a setuid binary
+> on an in-jail ZFS mount for it. Its other findings are open in TODO §1:
+> among them races on interface names.
 > 1.1.125 put the data plane between tenants in place: a NAT-mode jail
 > sends only from its own address and is not forwarded into another
 > jail's epair, and its epair is a `private` member of the shared

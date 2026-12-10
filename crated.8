@@ -540,6 +540,16 @@ nor more than 16
 the devfs rulesets it may use are
 .Ar rootless.devfs_rulesets
 .Pq 4 by default .
+Since 1.1.129 such a caller's jails run from
+.Pa /var/run/crate/.view/<uid> ,
+a nosuid nullfs mount of its root behind a directory only root may
+enter: the jail's devfs is mounted there only, and a tmpfs or share the
+caller mounts in its tree is shown there through a nullfs of it.
+The caller no longer reaches its jails' /dev from the host
+\(em its jail's root could make
+.Pa /dev/bpf
+readable to all and the caller read the host's network through it \(em
+nor what its jails mount themselves, such as a ZFS dataset with setuid on.
 The privops audit of 1.1.126 lists what is still open in TODO \(sc1.
 .El
 .Sh SEE ALSO

@@ -81,6 +81,48 @@ std::string ensurePerUserRootNosuid(uint32_t uid) {
   return "";
 }
 
+// 1.1.129: a directory root keeps to itself — made 0700 if missing, and
+// refused unless it is a plain directory of root's (fixed to 0700)
+std::string rootOnlyDir(const std::string &dir) {
+  if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST)
+    return "mkdir(" + dir + "): " + std::strerror(errno);
+  struct stat st{};
+  if (::lstat(dir.c_str(), &st) != 0)
+    return "lstat(" + dir + "): " + std::strerror(errno);
+  if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode) || st.st_uid != 0)
+    return dir + " is not a directory of root's";
+  if ((st.st_mode & 07777) != 0700 && ::chmod(dir.c_str(), 0700) != 0)
+    return "chmod(" + dir + "): " + std::strerror(errno);
+  return "";
+}
+
+std::string ensurePerUserView(uint32_t uid) {
+  if (uid == 0) return "";
+  if (auto e = ensurePerUserRootNosuid(uid); !e.empty()) return e;
+  const std::string root = RuntimePathsPure::perUserRoot(uid);
+  const std::string view = RuntimePathsPure::perUserView(uid);
+  if (auto e = rootOnlyDir(RuntimePathsPure::viewsRoot()); !e.empty()) return e;
+  // mounted already? (its root then shows the user's directory)
+  struct statfs sf{};
+  if (::statfs(view.c_str(), &sf) == 0 && view == sf.f_mntonname) {
+    if (std::strcmp(sf.f_fstypename, "nullfs") == 0 && root == sf.f_mntfromname && (sf.f_flags & MNT_NOSUID))
+      return "";   // in place
+    return view + " is a mount of something else (" + std::string(sf.f_fstypename) + " " +
+           sf.f_mntfromname + ")";
+  }
+  if (auto e = rootOnlyDir(view); !e.empty()) return e;
+  char fstype[] = "fstype", nullfs[] = "nullfs", fspath[] = "fspath", target[] = "target";
+  std::string to = view, from = root;
+  struct iovec iov[] = {
+    {fstype, sizeof fstype}, {nullfs, sizeof nullfs},
+    {fspath, sizeof fspath}, {to.data(), to.size() + 1},
+    {target, sizeof target}, {from.data(), from.size() + 1},
+  };
+  if (::nmount(iov, sizeof iov / sizeof iov[0], MNT_NOSUID) != 0)
+    return "nmount(nullfs " + root + " on " + view + ", nosuid): " + std::strerror(errno);
+  return "";
+}
+
 bool appendPerUserAuditLine(uint32_t uid, const std::string &jsonLine) {
   // Skip the no-uid case silently — caller's choice not to wire
   // uid context yet (e.g. main bearer-token API in 0.9.13).

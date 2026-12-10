@@ -118,7 +118,7 @@ bool inspectCrate(const Args &args) {
   try {
     auto mountOut = Util::execCommandGetOutput(
       {"/sbin/mount"}, "list mounts");
-    InspectPure::applyMountOutput(mountOut, jail->path, data);
+    InspectPure::applyMountOutput(mountOut, jail->kernelPath, data);   // 1.1.129: where its mounts are
   } catch (...) {}
 
   // ZFS dataset (best-effort — empty if path isn't on ZFS).

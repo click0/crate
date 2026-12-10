@@ -195,7 +195,43 @@ ATF_TEST_CASE_BODY(gui_registry_file) {
   ATF_REQUIRE(guiRegistryFile(1002) != guiRegistryFile(1003));
 }
 
+// 1.1.129: a per-user caller's jails run from crated's root-only view of
+// its root; the tree and the view name the same files
+ATF_TEST_CASE_WITHOUT_HEAD(per_user_view);
+ATF_TEST_CASE_BODY(per_user_view) {
+  using namespace RuntimePathsPure;
+  ATF_REQUIRE_EQ(viewsRoot(), std::string("/var/run/crate/.view"));
+  ATF_REQUIRE_EQ(perUserView(1002), std::string("/var/run/crate/.view/1002"));
+  ATF_REQUIRE_EQ(viewPathOf(1002, "/var/run/crate/1002"), std::string("/var/run/crate/.view/1002"));
+  ATF_REQUIRE_EQ(viewPathOf(1002, "/var/run/crate/1002/jail-web-1a2b/dev"),
+                 std::string("/var/run/crate/.view/1002/jail-web-1a2b/dev"));
+  // another uid's tree, a lookalike, anything else: not in this view
+  for (auto other : {"/var/run/crate/10020/jail-x-0", "/var/run/crate/1002x", "/var/run/crate/1003/jail-x-0",
+                     "/var/run/crate/0/jail-x-0", "/home/alice", ""})
+    ATF_REQUIRE_EQ(viewPathOf(1002, other), std::string());
+  ATF_REQUIRE_EQ(treePathOf("/var/run/crate/.view/1002/jail-web-1a2b/dev"),
+                 std::string("/var/run/crate/1002/jail-web-1a2b/dev"));
+  ATF_REQUIRE_EQ(treePathOf("/var/run/crate/.view/1002"), std::string("/var/run/crate/1002"));
+  for (auto same : {"/var/run/crate/1002/jail-x-0", "/var/run/crate/.view", "/var/run/crate/.view/",
+                    "/var/run/crate/.view/x/jail-y-0", "/var/run/crate/.view/01002/jail-y-0", "/jail"})
+    ATF_REQUIRE_EQ(treePathOf(same), std::string(same));
+  ATF_REQUIRE_EQ(viewOwnerUid("/var/run/crate/.view/1002/jail-x-0"), 1002);
+  ATF_REQUIRE_EQ(viewOwnerUid("/var/run/crate/1002/jail-x-0"), -1);
+
+  // the kernel's path of such a jail is still a crate jail of that user
+  const std::string k = "/var/run/crate/.view/1002/jail-web-1a2b";
+  ATF_REQUIRE(isCrateJailPath(k));
+  ATF_REQUIRE_EQ(crateJailDirName(k), std::string("jail-web-1a2b"));
+  ATF_REQUIRE_EQ(crateJailOwnerUid(k), 1002);
+  ATF_REQUIRE_EQ(crateJailRootOf(k + "/tmp/x"), k);
+  ATF_REQUIRE_EQ(crateJailRootOf("/var/run/crate/1002/jail-web-1a2b/tmp/x"),
+                 std::string("/var/run/crate/1002/jail-web-1a2b"));
+  ATF_REQUIRE(!isCrateJailPath("/var/run/crate/.view/1002"));
+  ATF_REQUIRE(!isCrateJailPath("/var/run/crate/.view/1002/jail-web-1a2b/dev"));
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, per_user_view);   // 1.1.129
   ATF_ADD_TEST_CASE(tcs, root_jails_root_and_runtime_mode);
   ATF_ADD_TEST_CASE(tcs, crate_jail_path_both_layouts);
   ATF_ADD_TEST_CASE(tcs, crate_jail_path_rejects_others);
