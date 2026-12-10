@@ -48,6 +48,7 @@ past the nosuid of 1.1.126.
   - `crate clean` leaves a dead tree whose view still holds mounts, and
     says so.
   - A tenant's 5xx text keeps its view's paths.
+  - The FreeBSD smoke test finds a rootless jail by its tree.
 - **Verified in the VM on 1.1.129.**
   - The tree's /dev is an empty directory. The kernel's path to the view
     gives the tenant EACCES. Inside the jail, /dev/bpf is there for its
