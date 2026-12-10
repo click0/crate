@@ -102,16 +102,15 @@ std::string ensurePerUserView(uint32_t uid) {
   const std::string root = RuntimePathsPure::perUserRoot(uid);
   const std::string view = RuntimePathsPure::perUserView(uid);
   if (auto e = rootOnlyDir(RuntimePathsPure::viewsRoot()); !e.empty()) return e;
-  if (auto e = rootOnlyDir(view); !e.empty()) return e;
+  // mounted already? (its root then shows the user's directory)
   struct statfs sf{};
-  if (::statfs(view.c_str(), &sf) != 0)
-    return "statfs(" + view + "): " + std::strerror(errno);
-  if (view == sf.f_mntonname) {
+  if (::statfs(view.c_str(), &sf) == 0 && view == sf.f_mntonname) {
     if (std::strcmp(sf.f_fstypename, "nullfs") == 0 && root == sf.f_mntfromname && (sf.f_flags & MNT_NOSUID))
       return "";   // in place
     return view + " is a mount of something else (" + std::string(sf.f_fstypename) + " " +
            sf.f_mntfromname + ")";
   }
+  if (auto e = rootOnlyDir(view); !e.empty()) return e;
   char fstype[] = "fstype", nullfs[] = "nullfs", fspath[] = "fspath", target[] = "target";
   std::string to = view, from = root;
   struct iovec iov[] = {

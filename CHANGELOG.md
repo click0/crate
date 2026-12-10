@@ -48,6 +48,18 @@ past the nosuid of 1.1.126.
   - `crate clean` leaves a dead tree whose view still holds mounts, and
     says so.
   - A tenant's 5xx text keeps its view's paths.
+- **Verified in the VM on 1.1.129.**
+  - The tree's /dev is an empty directory. The kernel's path to the view
+    gives the tenant EACCES. Inside the jail, /dev/bpf is there for its
+    dhclient.
+  - A jail with `tmpfs: [/tmp]` and a share: the jail sees both, and a
+    file crate(1) writes through the tree shows in the jail's /tmp. DNS
+    works.
+  - `crate list` shows the jail to its owner. `crate clean -n` leaves the
+    live tree alone. The stop leaves nothing mounted.
+  - A jail started by 1.1.128 unmounts cleanly under 1.1.129.
+  - Not exercised: an attached ZFS dataset, and the GUI sockets through
+    two nullfs layers.
 
 ## [1.1.128] — 2026-12-09
 
