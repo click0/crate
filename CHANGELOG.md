@@ -41,6 +41,15 @@ audit of 1.1.126).** On 1.1.129 in the FreeBSD 14.5 VM:
 - **Root's run.** Root's `crate run` refuses to put its jail on an
   existing bridge that crated made for a tenant (its uid mark), whatever
   its name.
+- **Verified in the VM on 1.1.130.**
+  - **The race.** The same `configure_iface` returns at once: the
+    jail's sleeping `/sbin/ifconfig` is not run. Alice's own half joins
+    the bridge before her teardown, and root's new epair of that unit
+    stays off it.
+  - **The address.** `ifconfig -j` sets the jail's address and up.
+  - **The squat.** Alice's `create_bridge crate0` gets 403, so root's
+    mode-auto jail makes and joins its own, shared `crate0`. A `crate0`
+    marked for uid 1002 makes root's run stop with the reason.
 - **TODO.** §1 has no HIGH item left. Two LOW items are new: crated's
   HTTP stop runs the jail's own `/bin/kill`, and a tenant can still take
   a bridge name root will auto-create later (root now refuses to join
