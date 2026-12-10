@@ -83,7 +83,11 @@ verbs** (`create_jail`, `destroy_jail`, `attach_zfs`, `set_rctl`,
   doesn't apply"* (`handlePrivOp()`, `daemon/routes.cpp`). On this path the
   operator uid stays `0` (cpp-httplib doesn't expose the connection fd
   for `getpeereid`), so per-user audit is a no-op
-  (`handlePrivOp()`, `daemon/routes.cpp`).
+  (`handlePrivOp()`, `daemon/routes.cpp`). *1.1.131:* only with a token
+  not scoped to pools (none listed, or `*`) or from the unix socket
+  (`hostWideRefusal()`, `daemon/auth.cpp`): an `admin` token with
+  `pools` — a tenant's — ran every verb here as uid 0, past the
+  per-user gate.
 - **libnv `AF_UNIX` socket (0.9.14).** Group-gated: the listener
   `chmod`s the socket to its mode and `chown`s it `root:<group>`
   (`openListener()`, `daemon/privops_listener.cpp`; default mode `0660`,
@@ -321,8 +325,9 @@ remain uid-blind; the gate runs ahead of them.
 > Handing an operator privops access is treated as handing them the old
 > setuid `crate(1)`. Mutually distrusting operators
 > get a pool-scoped control socket or a `viewer` token only (Plane 2;
-> an `admin` token with `pools` still reaches privops — TODO §1). The
-> audit's open findings are tracked in TODO §1.
+> since 1.1.131 an `admin` token with `pools` reaches neither privops
+> nor `POST /api/v1/imports` — an imported `.crate` was started by
+> crated as root). The audit's open findings are tracked in TODO §1.
 
 ### Per-user namespacing is convenience, not a boundary
 
@@ -407,10 +412,14 @@ HTTP API clients authenticate with a bearer token carrying expiry
 `isAuthorizedForContainer` → `PoolPure::tokenAllowsContainer`
 (`daemon/auth.cpp`).
 
-> Caveat: an **`admin`** bearer token also unlocks the privops HTTP
-> plane (2a above is role-gated, privops is `admin`-gated). An admin
-> token is therefore host-wide, **not** pool-confined. Only
-> `viewer`/pool-scoped tokens are isolation-bearing.
+> Caveat: an **`admin`** bearer token without `pools` (or with `*`)
+> also unlocks the privops HTTP plane and `POST /api/v1/imports`; such a
+> token is host-wide, **not** pool-confined. Since 1.1.131 an `admin`
+> token *with* `pools` gets neither (`hostWideRefusal()`,
+> `daemon/auth.cpp`) — it ran every privops verb as uid 0, and uploaded
+> a `.crate` that `POST .../start` then ran as root. It still starts,
+> stops and opens a root console in its pools' jails, which run root's
+> saved specs.
 
 ### 2c. ws-console interactive shell — isolated (bearer + pool)
 
