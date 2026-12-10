@@ -196,6 +196,19 @@ DispatchResult handleDetachZfs(const PrivOpsPure::DetachZfsReq &r) {
   return {200, PrivOpsWirePure::formatDetachZfsSuccess(r.jid, r.dataset)};
 }
 
+// 1.1.129 (the privops audit): where crated puts a per-user caller's jail
+// and its mount points — the root-only view of its tree
+// (RuntimePathsPure::perUserView, Crated::ensurePerUserView). The caller
+// names them in its tree; a mount made there was a mount the caller
+// reached from the host (the jail's /dev: its root chmodded /dev/bpf and
+// the caller sniffed the host's NICs through <tree>/dev/bpf). Other
+// paths stay as given.
+std::string inView(const std::string &path, uint32_t uid, bool perUser) {
+  if (!perUser || uid == 0) return path;
+  auto v = RuntimePathsPure::viewPathOf(uid, path);
+  return v.empty() ? path : v;
+}
+
 // --- handleMountNullfs / handleUnmountNullfs ---
 
 DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r, uint32_t uid, bool perUser) {
@@ -250,7 +263,9 @@ DispatchResult handleMountNullfs(const PrivOpsPure::MountNullfsReq &r, uint32_t 
 DispatchResult handleUnmountNullfs(const PrivOpsPure::UnmountNullfsReq &r, uint32_t uid, bool perUser) {
   if (auto e = nonCanonicalReason(r.target, "target"); !e.empty()) return rejectNonCanonical(e);
   // 1.1.126: not the nosuid mount of the caller's own root
-  if (perUser && r.target == RuntimePathsPure::perUserRoot(uid))
+  // 1.1.129: nor its view
+  if (perUser && (r.target == RuntimePathsPure::perUserRoot(uid) ||
+                  r.target == RuntimePathsPure::perUserView(uid)))
     return {403, PrivOpsWirePure::formatHandlerError(
                   "forbidden", r.target + " is the nosuid mount crated keeps under this user's jails")};
 #ifndef __FreeBSD__
@@ -262,8 +277,15 @@ DispatchResult handleUnmountNullfs(const PrivOpsPure::UnmountNullfsReq &r, uint3
   // 1.1.119: by the fsid of what is mounted on the target, opened without
   // following a symlink — by path, a swapped component unmounted another
   // mount (the host's)
+  // 1.1.129: in the caller's view first; a jail of an earlier crated has
+  // its mounts in the tree itself (MountAt::unmount refuses a path that is
+  // no mount point, so the view's own mount is never taken for one)
   std::string why;
-  if (MountAt::unmount(r.target, MountAt::Walk::NoSymlinks, flags, why) != 0)
+  const std::string target = inView(r.target, uid, perUser);
+  int rc = MountAt::unmount(target, MountAt::Walk::NoSymlinks, flags, why);
+  if (rc == EINVAL && target != r.target)
+    rc = MountAt::unmount(r.target, MountAt::Walk::NoSymlinks, flags, why);
+  if (rc != 0)
     return {500, PrivOpsWirePure::formatHandlerError("unmount_failed", why)};
   return {200, PrivOpsWirePure::formatUnmountNullfsSuccess(r.target)};
 #endif
@@ -2269,7 +2291,8 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       try { devfsRuleset = static_cast<unsigned>(std::stoul(rs->second)); }
       catch (...) { devfsRuleset = 0; }   // -> outside the private range, denied
     }
-    if (mp != m.end()) devfsMount = mp->second;
+    // 1.1.129: where the jail's devfs is — the caller's view
+    if (mp != m.end()) devfsMount = inView(mp->second, operatorUid, rootlessPerUser && operatorUid > 0);
   }
 
   // 1.1.12 + 1.1.13: authorize-before-dispatch. The libnv transport
@@ -2303,7 +2326,8 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       if (pw->pw_dir && pw->pw_dir[0] == '/') env.homePrefix = pw->pw_dir;
     }
     redactErrors = true;   // 1.1.96
-    redactKeep = {env.pathPrefix, env.homePrefix};
+    redactKeep = {env.pathPrefix, env.homePrefix,
+                  RuntimePathsPure::perUserView(operatorUid)};   // 1.1.129: its own view
     for (const auto &p : env.shareSourcePrefixes) redactKeep.push_back(p);
     auto field = [&m](const char *key) -> std::string {
       auto it = m.find(key);
@@ -2468,6 +2492,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateMountNullfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      r.target = inView(r.target, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.129
       return handleMountNullfs(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.126
     }
     case Verb::UnmountNullfs: {
@@ -2476,7 +2501,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateUnmountNullfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleUnmountNullfs(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.126
+      return handleUnmountNullfs(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.126, 1.1.129: maps
     }
     case Verb::ConfigureIface: {
       PrivOpsPure::ConfigureIfaceReq r;
@@ -2540,6 +2565,12 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       if (rootlessPerUser && operatorUid > 0)
         if (auto e = ensurePerUserRootNosuid(operatorUid); !e.empty())
           return {409, PrivOpsWirePure::formatHandlerError("not_nosuid", e)};
+      // 1.1.129: and it runs from the root-only view of that root
+      if (rootlessPerUser && operatorUid > 0) {
+        if (auto e = ensurePerUserView(operatorUid); !e.empty())
+          return {409, PrivOpsWirePure::formatHandlerError("no_view", e)};
+        r.path = inView(r.path, operatorUid, true);
+      }
       return handleCreateJail(r);
     }
     case Verb::DestroyJail: {
@@ -2666,6 +2697,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       if (rootlessPerUser && operatorUid > 0)   // 1.1.126
         if (auto e = PrivOpsPure::devfsRulesetRefusal(r.ruleset, g_devfsRulesetAllowList); !e.empty())
           return {403, PrivOpsWirePure::formatHandlerError("forbidden", e)};
+      r.mountPath = inView(r.mountPath, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.129
       return handleApplyDevfsRuleset(r);
     }
     case Verb::AddDevfsUnhideRule: {
@@ -2674,6 +2706,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateAddDevfsUnhideRule(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      r.mountPath = inView(r.mountPath, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.129
       return handleAddDevfsUnhideRule(r);
     }
     case Verb::ApplyDevfsRules: {   // 1.1.62
@@ -2685,6 +2718,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       if (rootlessPerUser && operatorUid > 0)   // 1.1.126
         if (auto e = PrivOpsPure::devfsIncludesRefusal(r.rules, g_devfsRulesetAllowList); !e.empty())
           return {403, PrivOpsWirePure::formatHandlerError("forbidden", e)};
+      r.mountPath = inView(r.mountPath, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.129
       return handleApplyDevfsRules(r);
     }
     case Verb::MountTmpfs: {   // 1.1.63
@@ -2693,6 +2727,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateMountTmpfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      r.target = inView(r.target, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.129
       return handleMountTmpfs(r);
     }
     case Verb::MountDevfs: {   // 1.1.76
@@ -2701,6 +2736,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateMountDevfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      r.target = inView(r.target, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.129
       return handleMountDevfs(r);
     }
     case Verb::SignalJail: {

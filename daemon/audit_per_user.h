@@ -38,6 +38,13 @@ namespace Crated {
 // by path, which the new mount would hide). "" or the reason.
 std::string ensurePerUserRootNosuid(uint32_t uid);
 
+// 1.1.129 (the privops audit): the root-only view of that root, where the
+// user's jails run and their /dev, tmpfs and shares are mounted
+// (RuntimePathsPure::perUserView): /var/run/crate/.view (0700, root's)
+// and a nosuid nullfs mount of /var/run/crate/<uid> at .view/<uid>.
+// Mounted if it is not there yet. "" or the reason.
+std::string ensurePerUserView(uint32_t uid);
+
 // Append a per-user audit line for a privops verb invocation.
 // Best-effort — never throws, returns true on successful write.
 //

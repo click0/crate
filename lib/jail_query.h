@@ -15,7 +15,13 @@ namespace JailQuery {
 struct JailInfo {
   int jid = 0;
   std::string name;
+  // 1.1.129: the jail's tree as its owner reaches it on the host — a
+  // per-user caller's jail runs from crated's root-only view of
+  // /var/run/crate/<uid> (RuntimePathsPure::perUserView), and `path` is
+  // its tree under /var/run/crate/<uid> (RuntimePathsPure::treePathOf).
+  // kernelPath is the path the kernel has (where the jail's mounts are).
   std::string path;
+  std::string kernelPath;
   std::string hostname;
   std::string ip4;
   bool dying = false;

@@ -143,7 +143,8 @@ static std::optional<JailInfo> queryOneJail(
   JailInfo info;
   info.jid      = ps.getInt(at("jid"));
   info.name     = ps.getString(at("name"));
-  info.path     = ps.getString(at("path"));
+  info.kernelPath = ps.getString(at("path"));
+  info.path     = RuntimePathsPure::treePathOf(info.kernelPath);   // 1.1.129
   info.hostname = ps.getString(at("host.hostname"));
   info.ip4      = ps.getString(at("ip4.addr"));
   info.dying    = (ps.getString(at("dying")) == "true" || ps.getString(at("dying")) == "1");
@@ -176,7 +177,8 @@ static std::vector<JailInfo> fallbackGetAllJails() {
       continue;
     }
     info.name = RunPure::jlsField(line, "name");
-    info.path = RunPure::jlsField(line, "path");
+    info.kernelPath = RunPure::jlsField(line, "path");
+    info.path = RuntimePathsPure::treePathOf(info.kernelPath);   // 1.1.129
     info.hostname = RunPure::jlsField(line, "host.hostname");
     info.ip4 = RunPure::jlsField(line, "ip4.addr");
     result.push_back(info);
@@ -226,7 +228,8 @@ std::vector<JailInfo> getAllJails(bool crateOnly) {
     JailInfo info;
     info.jid      = ps.getInt(1);
     info.name     = ps.getString(2);
-    info.path     = ps.getString(3);
+    info.kernelPath = ps.getString(3);
+    info.path     = RuntimePathsPure::treePathOf(info.kernelPath);   // 1.1.129
     info.hostname = ps.getString(4);
     info.ip4      = ps.getString(5);
     info.dying    = (ps.getString(6) == "true" || ps.getString(6) == "1");

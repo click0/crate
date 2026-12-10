@@ -85,7 +85,8 @@ bool allDigits(const std::string &s) {
 }
 } // anon
 
-std::string crateJailDirName(const std::string &path) {
+std::string crateJailDirName(const std::string &path0) {
+  const std::string path = treePathOf(path0);   // 1.1.129
   const std::string root = std::string(kLegacyRoot) + "/";
   if (path.compare(0, root.size(), root) != 0) return "";
   std::string rest = path.substr(root.size());
@@ -100,7 +101,8 @@ std::string crateJailDirName(const std::string &path) {
   return rest;
 }
 
-int64_t crateJailOwnerUid(const std::string &path) {
+int64_t crateJailOwnerUid(const std::string &path0) {
+  const std::string path = treePathOf(path0);   // 1.1.129
   if (crateJailDirName(path).empty()) return -1;
   const std::string rest = path.substr(std::string(kLegacyRoot).size() + 1);
   auto slash = rest.find('/');
@@ -112,6 +114,11 @@ int64_t crateJailOwnerUid(const std::string &path) {
 }
 
 std::string crateJailRootOf(const std::string &path) {
+  // 1.1.129: a path in a view lies in the view's jail root
+  if (int64_t uid = viewOwnerUid(path); uid >= 0) {
+    const std::string treeRoot = crateJailRootOf(treePathOf(path));
+    return treeRoot.empty() ? "" : viewPathOf((uint32_t)uid, treeRoot);
+  }
   const std::string root = std::string(kLegacyRoot) + "/";
   if (path.compare(0, root.size(), root) != 0) return "";
   // the jail directory is the first or, after "<uid>/", the second component
@@ -129,6 +136,41 @@ std::string crateJailRootOf(const std::string &path) {
 
 bool isCrateJailPath(const std::string &path) {
   return !crateJailDirName(path).empty();
+}
+
+// --- 1.1.129: the per-user view ---
+
+std::string viewsRoot() {
+  return std::string(kLegacyRoot) + "/.view";
+}
+
+std::string perUserView(uint32_t uid) {
+  return viewsRoot() + "/" + uidStr(uid);
+}
+
+std::string viewPathOf(uint32_t uid, const std::string &path) {
+  const std::string root = perUserRoot(uid);
+  if (path == root) return perUserView(uid);
+  if (path.size() > root.size() && path.compare(0, root.size(), root) == 0 && path[root.size()] == '/')
+    return perUserView(uid) + path.substr(root.size());
+  return "";
+}
+
+int64_t viewOwnerUid(const std::string &path) {
+  const std::string prefix = viewsRoot() + "/";
+  if (path.size() <= prefix.size() || path.compare(0, prefix.size(), prefix) != 0) return -1;
+  const std::string rest = path.substr(prefix.size());
+  const std::string uid = rest.substr(0, rest.find('/'));
+  if (!allDigits(uid) || uid.size() > 10 || (uid.size() > 1 && uid[0] == '0')) return -1;
+  const long long v = std::stoll(uid);
+  return v > INT32_MAX ? -1 : v;
+}
+
+std::string treePathOf(const std::string &path) {
+  const int64_t uid = viewOwnerUid(path);
+  if (uid < 0) return path;
+  const std::string view = perUserView((uint32_t)uid);
+  return perUserRoot((uint32_t)uid) + path.substr(view.size());
 }
 
 std::string validateUid(int64_t uid) {
