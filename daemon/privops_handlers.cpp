@@ -387,6 +387,8 @@ std::string computeEpairPair(const std::string &ifname) {
 
 } // anon
 
+bool ifaceOwnedBy(const std::string &ifname, uint32_t uid);   // 1.1.130: defined with the registry
+
 DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r, uint32_t uid, bool perUser) {
   auto jail = JailQuery::getJailByJid((int)r.jid);
   if (!jail) {
@@ -424,46 +426,27 @@ DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r, uin
                     "caller's jail on its epair with one of them")};
   }
 
+  // 1.1.130 (the privops audit): what joins the bridge, or is isolated, is
+  // done right after the move and before anything else — it ran after the
+  // jail's own ifconfig (jexec, no timeout): a tenant held the request
+  // there, tore its epair down, and the next epair of that unit (root's,
+  // another tenant's) joined the tenant's bridge, non-private. The pair is
+  // checked again at that point: the moved half is off the host, the
+  // other on it, and that one is still the caller's.
+  auto pairStillTheCallers = [&](const std::string &peer) {
+    return !perUser || (ifaceOwnedBy(peer, uid) && !EpairIsolation::onHost(r.ifname) &&
+                        EpairIsolation::onHost(peer));
+  };
   try {
     // 1. Move iface into the jail's vnet.
     IfconfigOps::moveToVnet(r.ifname, (int)r.jid);
 
-    // 2. Inside the jail, set ipv4/ipv6/MAC and (only when at least
-    // one of those was configured) bring the iface up. The
-    // "move-only" mode (all three empty) intentionally leaves the
-    // iface down so callers can DHCP/dhclient/static-config it
-    // themselves later — added 0.9.20 so run_net.cpp can use this
-    // verb for plain moveToVnet without disturbing downstream
-    // configureDhcp / configureStaticIp.
-    auto jidStr = std::to_string(r.jid);
-    bool anyConfig = false;
-    if (!r.ipv4Cidr.empty()) {
-      Util::execCommand({CRATE_PATH_JEXEC, jidStr, CRATE_PATH_IFCONFIG,
-                         r.ifname, "inet", r.ipv4Cidr},
-                        "set ipv4 in jail");
-      anyConfig = true;
-    }
-    if (!r.ipv6Cidr.empty()) {
-      Util::execCommand({CRATE_PATH_JEXEC, jidStr, CRATE_PATH_IFCONFIG,
-                         r.ifname, "inet6", r.ipv6Cidr},
-                        "set ipv6 in jail");
-      anyConfig = true;
-    }
-    if (!r.macAddr.empty()) {
-      Util::execCommand({CRATE_PATH_JEXEC, jidStr, CRATE_PATH_IFCONFIG,
-                         r.ifname, "ether", r.macAddr},
-                        "set MAC in jail");
-      anyConfig = true;
-    }
-    if (anyConfig) {
-      Util::execCommand({CRATE_PATH_JEXEC, jidStr, CRATE_PATH_IFCONFIG,
-                         r.ifname, "up"},
-                        "bring iface up in jail");
-    }
-
-    // 3. Host-side: attach the pair-A half to the bridge (shape
+    // 2. Host-side: attach the pair-A half to the bridge (shape
     //    already checked above).
     if (!r.bridge.empty()) {
+      if (!pairStillTheCallers(hostHalf))
+        return {409, PrivOpsWirePure::formatHandlerError(
+                      "epair_changed", r.ifname + " / " + hostHalf + " is no longer the caller's pair")};
       IfconfigOps::bridgeAddMember(r.bridge, hostHalf);
       joinPrivatelyIfShared(r.bridge, hostHalf, uid, perUser);   // 1.1.125
       if (perUser) EpairIsolation::releaseEpair(hostHalf);        // 1.1.128: a bridge member now
@@ -475,11 +458,51 @@ DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r, uin
   // with both halves in jails (or on a bridge) the host routes neither
   if (!isolate.empty()) {
     if (EpairIsolation::onHost(isolate) && !EpairIsolation::isBridgeMember(isolate)) {
+      if (!pairStillTheCallers(isolate))   // 1.1.130
+        return {409, PrivOpsWirePure::formatHandlerError(
+                      "epair_changed", r.ifname + " / " + isolate + " is no longer the caller's pair")};
       if (auto e = EpairIsolation::isolateEpair(isolate); !e.empty())
         return {500, PrivOpsWirePure::formatHandlerError("isolation_failed", isolate + ": " + e)};
     } else {
       EpairIsolation::releaseEpair(isolate);
     }
+  }
+
+  try {
+    // 3. Inside the jail, set ipv4/ipv6/MAC and (only when at least
+    // one of those was configured) bring the iface up. The
+    // "move-only" mode (all three empty) intentionally leaves the
+    // iface down so callers can DHCP/dhclient/static-config it
+    // themselves later — added 0.9.20 so run_net.cpp can use this
+    // verb for plain moveToVnet without disturbing downstream
+    // configureDhcp / configureStaticIp.
+    // 1.1.130: by the host's ifconfig in the jail's vnet (`-j`), not
+    // the jail's own /sbin/ifconfig through jexec — a binary its root
+    // wrote, run by crated, which could hold the request as long as it
+    // liked.
+    auto jidStr = std::to_string(r.jid);
+    auto inJail = [&](std::vector<std::string> args, const char *what) {
+      std::vector<std::string> argv = {CRATE_PATH_IFCONFIG, "-j", jidStr, r.ifname};
+      argv.insert(argv.end(), args.begin(), args.end());
+      Util::execCommand(argv, what);
+    };
+    bool anyConfig = false;
+    if (!r.ipv4Cidr.empty()) {
+      inJail({"inet", r.ipv4Cidr}, "set ipv4 in jail");
+      anyConfig = true;
+    }
+    if (!r.ipv6Cidr.empty()) {
+      inJail({"inet6", r.ipv6Cidr}, "set ipv6 in jail");
+      anyConfig = true;
+    }
+    if (!r.macAddr.empty()) {
+      inJail({"ether", r.macAddr}, "set MAC in jail");
+      anyConfig = true;
+    }
+    if (anyConfig)
+      inJail({"up"}, "bring iface up in jail");
+  } catch (const std::exception &e) {
+    return {500, PrivOpsWirePure::formatHandlerError("exec_failed", e.what())};
   }
 
   return {200, PrivOpsWirePure::formatConfigureIfaceSuccess(
@@ -731,6 +754,7 @@ void setDevfsRulesetAllowList(const std::vector<unsigned> &rulesets) {
 // namespace; these two are defined next to their setters
 size_t epairPairsOwnedBy(uint32_t uid);
 bool jidOwnedBy(unsigned jid, uint32_t uid);
+bool ifaceOwnedBy(const std::string &ifname, uint32_t uid);   // 1.1.130
 
 namespace { unsigned g_quotaEpairs = 64, g_quotaBridges = 8, g_quotaFwSlots = 64; }
 
@@ -1102,6 +1126,13 @@ DispatchResult handleCreateBridge(const PrivOpsPure::CreateBridgeReq &r, uint32_
       return {403, PrivOpsWirePure::formatHandlerError(
                     "forbidden", "pool_gateway goes on " + poolBridge + " only (default_bridge of crated's crate.yml), not "
                     + r.name)};
+  }
+  // 1.1.130: not under a name root's runs or the pool rely on
+  if (perUser && !r.poolGateway) {
+    const auto &cfg = ::Config::get();
+    const std::string poolBridge = cfg.defaultBridge.empty() ? std::string("crate0") : cfg.defaultBridge;
+    if (auto e = BridgePure::ownCreateRefusal(r.name, poolBridge, g_bridgeAllowList); !e.empty())
+      return {403, PrivOpsWirePure::formatHandlerError("forbidden", e)};
   }
   // 1.1.124: the bridges a per-user caller made for itself (its mark)
   if (perUser && !r.poolGateway) {
@@ -2906,6 +2937,12 @@ void setPerUserAuthzConfig(const PerUserEnvPure::Config &cfg) {
 // 1.1.124: for the quotas (declared ahead of handleCreateEpair)
 size_t epairPairsOwnedBy(uint32_t uid) {
   return g_ifaceOwnerRegistry ? g_ifaceOwnerRegistry->pairsOwnedBy(uid) : 0;
+}
+
+bool ifaceOwnedBy(const std::string &ifname, uint32_t uid) {
+  if (!g_ifaceOwnerRegistry) return false;
+  auto o = g_ifaceOwnerRegistry->lookup(ifname);
+  return o.known && o.uid == uid;
 }
 
 bool jidOwnedBy(unsigned jid, uint32_t uid) {

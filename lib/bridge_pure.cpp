@@ -103,6 +103,27 @@ std::string joinRefusal(const std::string &bridge, const std::vector<std::string
          "rootless.bridges";
 }
 
+// 1.1.130
+std::string ownCreateRefusal(const std::string &name, const std::string &poolBridge,
+                             const std::vector<std::string> &allowList) {
+  if (name == poolBridge)
+    return name + " is the network_pool bridge: it is created with pool_gateway, shared by every "
+           "tenant, never as one tenant's own";
+  for (const auto &b : allowList)
+    if (b == name)
+      return name + " is listed in crated.conf rootless.bridges: the host's, not a tenant's own";
+  return "";
+}
+
+std::string rootJoinRefusal(const std::string &bridge, const std::string &ifconfigOutput) {
+  uint32_t owner = 0;
+  if (autoMark(ifconfigOutput, owner) == AutoMark::Owned && owner != 0)
+    return "bridge " + bridge + " was made by crated for uid " + std::to_string(owner) +
+           "'s jails: root's jail does not join a tenant's bridge (destroy it, or give the "
+           "spec another bridge)";
+  return "";
+}
+
 bool isUnusedAutoBridge(const std::string &ifconfigOut, const std::string &ownMember) {
   if (!isAutoCreated(ifconfigOut)) return false;   // the operator's
   for (const auto &m : members(ifconfigOut))

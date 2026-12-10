@@ -1794,6 +1794,15 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       if (!reason.empty())
         ERR("bridge mode: " << reason << " (got '" << optionNet->bridgeIface << "')")
       bool exists = Util::interfaceExists(optionNet->bridgeIface);
+      // 1.1.130: root's jail never joins a bridge crated made for a tenant
+      // (a tenant could create "crate0" or the spec's bridge first)
+      if (exists && PrivOpsClient::detectSocketPath().empty()) {
+        std::string out;
+        try { out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, optionNet->bridgeIface}, "query the bridge"); }
+        catch (...) {}
+        if (auto e = BridgePure::rootJoinRefusal(optionNet->bridgeIface, out); !e.empty())
+          ERR("bridge mode: " << e)
+      }
       auto act = BridgePure::chooseAction({exists, optionNet->autoCreateBridge});
       if (act == BridgePure::Action::Error) {
         ERR("bridge mode: bridge '" << optionNet->bridgeIface

@@ -247,7 +247,29 @@ ATF_TEST_CASE_BODY(private_members_on_shared_bridges) {
   ATF_REQUIRE(joinsPrivately("", 1002));
 }
 
+// 1.1.130: a tenant cannot take a bridge name root's runs or the pool rely
+// on, and root's jail does not join a tenant's bridge
+ATF_TEST_CASE_WITHOUT_HEAD(bridge_names_not_squatted);
+ATF_TEST_CASE_BODY(bridge_names_not_squatted) {
+  using namespace BridgePure;
+  const std::vector<std::string> listed = {"bridge0", "lan0"};
+  ATF_REQUIRE(!ownCreateRefusal("crate0", "crate0", listed).empty());
+  ATF_REQUIRE(!ownCreateRefusal("crate5", "crate5", {}).empty());   // crated.conf default_bridge
+  ATF_REQUIRE(!ownCreateRefusal("bridge0", "crate0", listed).empty());
+  ATF_REQUIRE_EQ(ownCreateRefusal("bridge7", "crate0", listed), std::string());
+  ATF_REQUIRE_EQ(ownCreateRefusal("crate1", "crate0", listed), std::string());
+
+  const std::string tenants = "bridge7: flags=8843<UP>\n\tdescription: " + autoBridgeDescription(1002) + "\n";
+  const std::string shared = "crate0: flags=8843<UP>\n\tdescription: " + autoBridgeDescription(0) + "\n";
+  const std::string hosts = "bridge0: flags=8843<UP>\n\tmember: em0 flags=143<LEARNING>\n";
+  ATF_REQUIRE(rootJoinRefusal("bridge7", tenants).find("uid 1002") != std::string::npos);
+  ATF_REQUIRE_EQ(rootJoinRefusal("crate0", shared), std::string());
+  ATF_REQUIRE_EQ(rootJoinRefusal("bridge0", hosts), std::string());
+  ATF_REQUIRE_EQ(rootJoinRefusal("bridge9", ""), std::string());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, bridge_names_not_squatted);   // 1.1.130
   ATF_ADD_TEST_CASE(tcs, private_members_on_shared_bridges);   // 1.1.125
   ATF_ADD_TEST_CASE(tcs, bridges_marked_for_owner);   // 1.1.124
   ATF_ADD_TEST_CASE(tcs, per_user_bridge_join);   // 1.1.123
