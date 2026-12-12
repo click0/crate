@@ -56,40 +56,47 @@ nojail()  { ! jls -j "$1" > /dev/null 2>&1; }
 gone()    { ! kill -0 "$1" 2> /dev/null; }
 logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 
-# parked <jid>: _ppid, a child of crated's waiting in the jail
+# parked <jid>: _ppid, a child of crated's waiting in that jail
 parked() {
-  _ppid=$(sudo -n ps -ax -J "$1" -o pid= -o comm= | awk '$2 == "crated" { print $1; exit }')
+  _ppid=$(sudo -n ps -ax -o pid= -o jid= -o comm= |
+          awk -v j="$1" '$2 == j && $3 == "crated" { print $1; exit }')
   [ -n "$_ppid" ]
 }
 
 # untraced <jid> <tree>: 1.1.132 — crated's exec_in_jail child cannot be
-# traced in the jail before it runs the command. It reads the jail's
-# /etc/login.conf after jail_attach; made a FIFO (the jail's root can do
-# as much) the file holds it there, and the host asks the kernel whether
-# that process may be traced. Up to 1.1.131 it could be, by the jail's
-# root, and PT_IO read crated's memory.
+# traced in the jail before it runs the command. After jail_attach it
+# reads the jail's login class: getcap(3) opens /etc/login.conf.db before
+# /etc/login.conf (libutil skips a login.conf that is not a regular file
+# of root's, not the .db). A FIFO there — the jail's root can make one —
+# holds the child, and the host asks the kernel whether that process may
+# be traced. Up to 1.1.131 it could be, by the jail's root, and PT_IO
+# read crated's memory.
 untraced() {
-  _j=$1 _t=$2
+  _j=$1 _t=$2 _c=$2/etc/login.conf
   sudo -n true 2> /dev/null || fail "the exec_in_jail check needs sudo -n for the host side"
   say "exec_in_jail's child in jail $_j cannot be traced before execve"
-  _mketc=0
-  [ -d "$_t/etc" ] || _mketc=1
+  _mketc=0 _mkconf=0
+  sudo -n test -d "$_t/etc" || _mketc=1
+  sudo -n test -e "$_c" || _mkconf=1
+  ! sudo -n test -e "$_c.db" || sudo -n mv "$_c.db" "$_c.db.smoke"
   sudo -n mkdir -p "$_t/etc"
-  sudo -n rm -f "$_t/etc/login.conf" "$_t/etc/login.conf.db"
-  sudo -n ps -ax -J "$_j" -o pid,ppid,stat,wchan,command
-  sudo -n mkfifo -m 0644 "$_t/etc/login.conf"
+  [ "$_mkconf" = 0 ] || { sudo -n touch "$_c"; sudo -n chmod 0644 "$_c"; }
+  sudo -n mkfifo -m 0644 "$_c.db"
   crate console -u root "$_j" -- /bin/sh -c 'echo console-ok' < /dev/null > "$D/user/console.log" 2>&1 &
   _cpid=$!
   _st=none
   if waitfor 60 parked "$_j"; then
-    sudo -n ps -ax -J "$_j" -o pid,ppid,stat,wchan,command
+    sudo -n ps -ax -o pid,ppid,jid,stat,wchan,command | awk -v j="$_j" 'NR == 1 || $3 == j'
     _st=$(sudo -n proccontrol -m trace -q -p "$_ppid" 2>&1) || true
     echo "pid $_ppid in jail $_j, trace: $_st"
   fi
-  # let it go on: a writer opens the FIFO, the child reads an empty login.conf
-  sudo -n timeout 30 sh -c ": > '$_t/etc/login.conf'" || true
+  # let it go on: a writer opens the FIFO, the child reads no .db and
+  # falls back to the (empty) login.conf
+  sudo -n timeout 30 sh -c ": > '$_c.db'" || true
   set +e; wait "$_cpid"; _crc=$?; set -e
-  sudo -n rm -f "$_t/etc/login.conf"
+  sudo -n rm -f "$_c.db"
+  ! sudo -n test -e "$_c.db.smoke" || sudo -n mv "$_c.db.smoke" "$_c.db"
+  [ "$_mkconf" = 0 ] || sudo -n rm -f "$_c"
   [ "$_mketc" = 0 ] || sudo -n rmdir "$_t/etc"
   cat "$D/user/console.log"
   [ "$_st" != none ] || fail "no exec_in_jail child waited in jail $_j"
