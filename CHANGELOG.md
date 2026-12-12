@@ -6,6 +6,48 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.132] — 2026-12-12
+
+**crated's `exec_in_jail` child can no longer be traced by the jail's
+root before it runs the command (TODO §1 MED, from the privops audit of
+1.1.126).** crated forks a child, which enters the tenant's jail with
+`jail_attach(2)`, reads the jail's `/etc/login.conf` and then `execve`s
+the command. Until the `execve` the child is a copy of crated: other
+tenants' requests, the TLS key, the registries. `jail_attach` marks it
+set-id-changed, and a jail's root holds `PRIV_DEBUG_SUGID`, so the
+jail's root could `ptrace(2)` the child. A FIFO at
+`/etc/login.conf.db` held the child there for as long as it liked, and
+`PT_IO` read crated's memory. getcap(3) opens the `.db` before
+`login.conf` and does not check what kind of file it is; libutil's
+regular-file check covers `login.conf` only.
+
+- **Untraceable before the jail.** `JailExec::attachUntraceable` turns
+  tracing off for the child before `jail_attach`, while it is still
+  outside the jail (`procctl(PROC_TRACE_CTL_DISABLE)`). A jail's root
+  lacks `PRIV_DEBUG_DENIED`, which a traced-off process needs. Core
+  dumps are off with it. The kernel turns tracing back on at `execve`,
+  so the command itself is the jail's to debug as before.
+- **Fail closed.** `procctl` answers `EBUSY` while crated itself is
+  traced or ktraced. `exec_in_jail` then refuses with `crate: cannot
+  enter jail N: tracing could not be turned off …` on the caller's
+  stderr. Root's in-process path takes its jexec(8) fallback instead:
+  jexec enters the jail as a program of its own.
+- **Every child that enters a jail without exec'ing first** uses it.
+  Besides `exec_in_jail` these are crated's `signal_jail`
+  (`JailExec::signalAll`), crated's address read for `GET
+  /api/v1/containers` (`JailQuery::jailAddresses`), crate-snmpd's byte
+  counters (`jailNetBytes`) and root's in-process `JailExec` paths.
+  - Before, the first three carried every descriptor their parent had
+    open into the jail. Now `signal_jail`'s child takes none, and the
+    two readers take only their pipe.
+- **`login.conf` is still read inside the jail.** Parsed outside it,
+  the jail's file would meet a process that is root on the host.
+- **Smoke test.** `tests/smoke/freebsd-smoke.sh` makes the user jail's
+  `/etc/login.conf.db` a FIFO. It then asks the kernel about the
+  `exec_in_jail` child waiting on it
+  (`proccontrol -m trace -q`), which must answer `disabled`.
+- **Docs.** trust-model.md / .uk.md; TODO (the item is gone).
+
 ## [1.1.131] — 2026-12-10
 
 **An `admin` token scoped to pools no longer reaches privops or imports

@@ -737,6 +737,12 @@ std::string validateExecInJail(const ExecInJailReq &r);
 const char *execFailureText(int err);
 // "crate: <argv0>: " — built by the parent before the fork.
 std::string execFailurePrefix(const std::string &argv0);
+// 1.1.132: the line the child writes when it cannot enter the jail —
+// "crate: cannot enter jail <jid>\n", or with `traceCtl` the reason that
+// tracing could not be turned off for it first (procctl answers EBUSY
+// while the process is being traced or ktraced: crated itself is).
+// Built by the parent before the fork.
+std::string enterJailFailure(unsigned jid, bool traceCtl);
 std::string validateSetIfaceMac(const SetIfaceMacReq &r);
 std::string validateDeleteIpfwNat(const DeleteIpfwNatReq &r);
 std::string validateCreateBridge(const CreateBridgeReq &r);
