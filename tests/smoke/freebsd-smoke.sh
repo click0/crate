@@ -76,11 +76,13 @@ untraced() {
   [ -d "$_t/etc" ] || _mketc=1
   sudo -n mkdir -p "$_t/etc"
   sudo -n rm -f "$_t/etc/login.conf" "$_t/etc/login.conf.db"
+  sudo -n ps -ax -J "$_j" -o pid,ppid,stat,wchan,command
   sudo -n mkfifo -m 0644 "$_t/etc/login.conf"
-  crate console -u root "$_j" /bin/sh -c 'echo console-ok' < /dev/null > "$D/user/console.log" 2>&1 &
+  crate console -u root "$_j" -- /bin/sh -c 'echo console-ok' < /dev/null > "$D/user/console.log" 2>&1 &
   _cpid=$!
   _st=none
   if waitfor 60 parked "$_j"; then
+    sudo -n ps -ax -J "$_j" -o pid,ppid,stat,wchan,command
     _st=$(sudo -n proccontrol -m trace -q -p "$_ppid" 2>&1) || true
     echo "pid $_ppid in jail $_j, trace: $_st"
   fi
