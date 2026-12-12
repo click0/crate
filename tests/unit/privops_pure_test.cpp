@@ -1357,6 +1357,18 @@ ATF_TEST_CASE_BODY(exec_failure_text) {
   ATF_REQUIRE_EQ(PrivOpsPure::execFailurePrefix("/bin/nosuch"), "crate: /bin/nosuch: ");
 }
 
+// 1.1.132: the child's line when it cannot enter the jail — plain, or
+// saying that tracing could not be turned off for it first
+ATF_TEST_CASE_WITHOUT_HEAD(enter_jail_failure);
+ATF_TEST_CASE_BODY(enter_jail_failure) {
+  ATF_REQUIRE_EQ(PrivOpsPure::enterJailFailure(7, false), "crate: cannot enter jail 7\n");
+  const auto t = PrivOpsPure::enterJailFailure(7, true);
+  ATF_REQUIRE(t.rfind("crate: cannot enter jail 7: ", 0) == 0);
+  ATF_REQUIRE(t.find("tracing") != std::string::npos);
+  ATF_REQUIRE_EQ(t.back(), '\n');
+  ATF_REQUIRE_EQ(t.find('\n'), t.size() - 1);   // one line
+}
+
 // 1.1.121: set_jail_fw — the request's shape; crated composes the rules
 ATF_TEST_CASE_WITHOUT_HEAD(set_jail_fw_validation);
 ATF_TEST_CASE_BODY(set_jail_fw_validation) {
@@ -1483,6 +1495,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, set_jail_fw_validation);   // 1.1.121
   ATF_ADD_TEST_CASE(tcs, set_jail_pf_validation);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, exec_failure_text);
+  ATF_ADD_TEST_CASE(tcs, enter_jail_failure);
   ATF_ADD_TEST_CASE(tcs, apply_devfs_rules_validation);
   ATF_ADD_TEST_CASE(tcs, mount_tmpfs_validation);
   ATF_ADD_TEST_CASE(tcs, mount_devfs_validation);

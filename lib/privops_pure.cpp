@@ -904,6 +904,13 @@ std::string execFailurePrefix(const std::string &argv0) {
   return "crate: " + argv0 + ": ";
 }
 
+std::string enterJailFailure(unsigned jid, bool traceCtl) {
+  std::string m = "crate: cannot enter jail " + std::to_string(jid);
+  if (traceCtl)
+    m += ": tracing could not be turned off for the entering process (is crated being traced?)";
+  return m + "\n";
+}
+
 std::string validateJid(unsigned jid) {
   if (jid == 0 || jid > kMaxJid)
     return "jid: out of range (1.." + std::to_string(kMaxJid) + ")";

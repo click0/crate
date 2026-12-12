@@ -36,6 +36,7 @@ extern "C" {
 #include <unistd.h>
 #include <sys/ioctl.h>   // 1.1.111: TIOCSCTTY
 #include <sys/socket.h>  // 1.1.114: jailAddresses
+#include <sys/procctl.h> // 1.1.132: PROC_TRACE_CTL (attachUntraceable)
 #include <net/if.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -297,8 +298,15 @@ bool jailAddresses(int jid, std::vector<std::string> &ipv4, std::vector<std::str
   pid_t pid = ::fork();
   if (pid < 0) { ::close(p[0]); ::close(p[1]); return false; }
   if (pid == 0) {
-    ::close(p[0]);
-    if (::jail_attach(jid) != 0) ::_exit(1);
+    // 1.1.132: crated runs this for GET /containers — only the pipe (as
+    // stdout) crosses into the jail, and the child is untraceable there
+    // (JailExec::attachUntraceable); it carried every descriptor crated
+    // had open, within reach of the jail's root through ptrace(2).
+    if (::dup2(p[1], STDOUT_FILENO) == -1) ::_exit(3);
+    ::close(STDIN_FILENO);
+    ::close(STDERR_FILENO);
+    ::closefrom(STDERR_FILENO + 1);
+    if (JailExec::attachUntraceable(jid) != JailExec::Attach::Ok) ::_exit(1);
     struct ifaddrs *ifa = nullptr;
     if (::getifaddrs(&ifa) != 0) ::_exit(2);
     std::string out;
@@ -314,7 +322,7 @@ bool jailAddresses(int jid, std::vector<std::string> &ipv4, std::vector<std::str
         if (::inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf))) out += std::string("6 ") + buf + "\n";
       }
     }
-    (void)!::write(p[1], out.data(), out.size());
+    (void)!::write(STDOUT_FILENO, out.data(), out.size());
     ::_exit(0);
   }
   ::close(p[1]);
@@ -533,12 +541,25 @@ void unregisterActivePd(int slot) {
 }
 } // anon
 
+Attach attachUntraceable(int jid) {
+  int ctl = PROC_TRACE_CTL_DISABLE;
+  if (::procctl(P_PID, ::getpid(), PROC_TRACE_CTL, &ctl) == -1)
+    return Attach::TraceCtlFailed;
+  if (::jail_attach(jid) == -1)
+    return Attach::AttachFailed;
+  return Attach::Ok;
+}
+
 bool signalAll(int jid, int sig) {
   pid_t pid = ::fork();
   if (pid == -1)
     return false;
   if (pid == 0) {
-    if (::jail_attach(jid) == -1)
+    // 1.1.132: crated runs this for signal_jail. It needs no descriptor
+    // at all — none crosses into the jail (it took every one its parent
+    // had open) — and it is untraceable there (attachUntraceable).
+    ::closefrom(0);
+    if (attachUntraceable(jid) != Attach::Ok)
       ::_exit(126);
     // every process this one may signal, itself excluded: the jail's
     if (::kill(-1, sig) == -1 && errno != ESRCH)
@@ -659,7 +680,10 @@ int execInJailStdio(int jid, const std::vector<std::string> &argv,
     if (errFd != STDERR_FILENO) ::dup2(errFd, STDERR_FILENO);
     // 1.1.70: only stdio crosses into the jail (see Util::execCommand).
     ::closefrom(STDERR_FILENO + 1);
-    if (::jail_attach(jid) == -1)
+    // 1.1.132: untraceable in the jail until the command runs
+    // (attachUntraceable); a failure takes the jexec(8) fallback, which
+    // enters the jail as a program of its own
+    if (attachUntraceable(jid) != Attach::Ok)
       ::_exit(126); // signal fallback needed
 
     // Switch user if needed
@@ -763,7 +787,7 @@ std::string execInJailGetOutput(int jid, const std::vector<std::string> &argv,
     ::close(pipefd[1]);
     ::closefrom(STDERR_FILENO + 1);   // 1.1.70: only stdio crosses into the jail
 
-    if (::jail_attach(jid) == -1)
+    if (attachUntraceable(jid) != Attach::Ok)   // 1.1.132
       ::_exit(126);
 
     if (!user.empty() && user != "root") {
@@ -846,7 +870,7 @@ Spawned spawnInJail(int jid, const std::vector<std::string> &argv,
   if (pid == 0) {
     ::dup2(devnull, STDIN_FILENO);     // stdout/stderr stay with the caller (logs)
     ::closefrom(STDERR_FILENO + 1);    // 1.1.70: only stdio crosses into the jail
-    if (::jail_attach(jid) == -1) ::_exit(126);
+    if (attachUntraceable(jid) != Attach::Ok) ::_exit(126);   // 1.1.132
     if (!user.empty() && user != "root") {
       const struct passwd *pw = switchJailUser(user);   // 1.1.103: says why on failure
       execJailCommand(argv, pw, display);   // 1.1.71 user env, 1.1.77 env of its own

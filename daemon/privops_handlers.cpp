@@ -1627,7 +1627,8 @@ DispatchResult handleExecInJail(const PrivOpsPure::ExecInJailReq &r,
   // 1.1.101: what the child says on the caller's stderr when it cannot
   // go on — built here, the child only write(2)s (it is forked from a
   // multi-threaded process: no allocation, no locale after the fork).
-  const std::string attachFailMsg = "crate: cannot enter jail " + std::to_string(r.jid) + "\n";
+  const std::string attachFailMsg = PrivOpsPure::enterJailFailure(r.jid, false);
+  const std::string traceFailMsg = PrivOpsPure::enterJailFailure(r.jid, true);   // 1.1.132
   const std::string userFailMsg = "crate: cannot switch to user " + user.name + " in the jail\n";
   const std::string execFailPrefix = PrivOpsPure::execFailurePrefix(r.argv[0]);
   auto say = [](const char *s, size_t n) { (void)!::write(STDERR_FILENO, s, n); };
@@ -1645,7 +1646,26 @@ DispatchResult handleExecInJail(const PrivOpsPure::ExecInJailReq &r,
         ::dup2(io.stderrFd, STDERR_FILENO) == -1)
       ::_exit(kExecExitDup2);
     ::closefrom(3);
-    if (::jail_attach((int)r.jid) == -1) {
+    // 1.1.132: untraceable before it enters the jail (the privops audit
+    // of 1.1.126). From jail_attach to execve this process is a copy of
+    // crated — other tenants' requests, the TLS key, the registries — and
+    // the jail's root could ptrace(2) it: jail_attach sets P_SUGID and a
+    // jail's root holds PRIV_DEBUG_SUGID. The jail's login class below
+    // is looked up in /etc/login.conf.db first (getcap(3) opens it
+    // unchecked; libutil checks only login.conf), and a FIFO there held
+    // the child for as long as that root wanted while PT_IO read
+    // crated's memory. With tracing off (a jail's
+    // root lacks PRIV_DEBUG_DENIED) it cannot; the kernel turns tracing
+    // back on at execve, for the command alone. login.conf stays read in
+    // the jail: parsed outside it, the jail's file would meet a process
+    // that is root on the host.
+    switch (JailExec::attachUntraceable((int)r.jid)) {
+    case JailExec::Attach::Ok:
+      break;
+    case JailExec::Attach::TraceCtlFailed:
+      say(traceFailMsg.data(), traceFailMsg.size());
+      ::_exit(kExecExitAttach);
+    case JailExec::Attach::AttachFailed:
       say(attachFailMsg.data(), attachFailMsg.size());
       ::_exit(kExecExitAttach);
     }
