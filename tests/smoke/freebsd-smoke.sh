@@ -16,7 +16,8 @@
 #   sudo sh tests/smoke/freebsd-smoke.sh create          crate create (downloads base.txz)
 #   sudo sh tests/smoke/freebsd-smoke.sh root            crate run / logs / stop as root
 #   sudo sh tests/smoke/freebsd-smoke.sh crated <user>   crated with the privops socket; <user> in its group
-#   sh tests/smoke/freebsd-smoke.sh user                 the same as <user>, in a NEW login (the group)
+#   sh tests/smoke/freebsd-smoke.sh user                 the same as <user>, in a NEW login (the group);
+#                                                        sudo -n for the host side of its exec_in_jail check
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
 #   sudo sh tests/smoke/freebsd-smoke.sh report          the logs (after a failure)
 
@@ -55,6 +56,45 @@ nojail()  { ! jls -j "$1" > /dev/null 2>&1; }
 gone()    { ! kill -0 "$1" 2> /dev/null; }
 logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 
+# parked <jid>: _ppid, a child of crated's waiting in the jail
+parked() {
+  _ppid=$(sudo -n ps -ax -J "$1" -o pid= -o comm= | awk '$2 == "crated" { print $1; exit }')
+  [ -n "$_ppid" ]
+}
+
+# untraced <jid> <tree>: 1.1.132 — crated's exec_in_jail child cannot be
+# traced in the jail before it runs the command. It reads the jail's
+# /etc/login.conf after jail_attach; made a FIFO (the jail's root can do
+# as much) the file holds it there, and the host asks the kernel whether
+# that process may be traced. Up to 1.1.131 it could be, by the jail's
+# root, and PT_IO read crated's memory.
+untraced() {
+  _j=$1 _t=$2
+  sudo -n true 2> /dev/null || fail "the exec_in_jail check needs sudo -n for the host side"
+  say "exec_in_jail's child in jail $_j cannot be traced before execve"
+  _mketc=0
+  [ -d "$_t/etc" ] || _mketc=1
+  sudo -n mkdir -p "$_t/etc"
+  sudo -n rm -f "$_t/etc/login.conf" "$_t/etc/login.conf.db"
+  sudo -n mkfifo -m 0644 "$_t/etc/login.conf"
+  crate console -u root "$_j" /bin/sh -c 'echo console-ok' < /dev/null > "$D/user/console.log" 2>&1 &
+  _cpid=$!
+  _st=none
+  if waitfor 60 parked "$_j"; then
+    _st=$(sudo -n proccontrol -m trace -q -p "$_ppid" 2>&1) || true
+    echo "pid $_ppid in jail $_j, trace: $_st"
+  fi
+  # let it go on: a writer opens the FIFO, the child reads an empty login.conf
+  sudo -n timeout 30 sh -c ": > '$_t/etc/login.conf'" || true
+  set +e; wait "$_cpid"; _crc=$?; set -e
+  sudo -n rm -f "$_t/etc/login.conf"
+  [ "$_mketc" = 0 ] || sudo -n rmdir "$_t/etc"
+  cat "$D/user/console.log"
+  [ "$_st" != none ] || fail "no exec_in_jail child waited in jail $_j"
+  [ "$_st" = disabled ] || fail "exec_in_jail's child is traceable in the jail before execve (trace: $_st)"
+  [ "$_crc" = 0 ] && grep -q console-ok "$D/user/console.log" || fail "crate console $_j exited with $_crc"
+}
+
 # run_and_stop <jails dir> <console log> <run log>: one detached
 # `crate run`, its jail, its console log, `crate logs`, `crate stop`, and
 # nothing left behind
@@ -71,6 +111,7 @@ run_and_stop() {
   fi
   crate logs "$NAME" -n 20 | grep -q smoke-ok || fail "crate logs $NAME has no smoke-ok"
   echo "crate logs $NAME: ok"
+  [ "$(id -u)" = 0 ] || untraced "$J" "$P"
 
   say "crate stop $J"
   crate stop "$J"
