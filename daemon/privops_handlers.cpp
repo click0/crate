@@ -1655,11 +1655,11 @@ DispatchResult handleExecInJail(const PrivOpsPure::ExecInJailReq &r,
     // unchecked; libutil checks only that login.conf is a regular file
     // of root's, which that root can arrange), and a FIFO there held
     // the child for as long as that root wanted while PT_IO read
-    // crated's memory. With tracing off (a jail's
-    // root lacks PRIV_DEBUG_DENIED) it cannot; the kernel turns tracing
-    // back on at execve, for the command alone. login.conf stays read in
-    // the jail: parsed outside it, the jail's file would meet a process
-    // that is root on the host.
+    // crated's memory. With tracing off (a jail's root lacks
+    // PRIV_DEBUG_DENIED) it cannot; the kernel turns tracing back on at
+    // execve, for the command alone. login.conf stays read in the jail:
+    // parsed outside it, the jail's file would meet a process that is
+    // root on the host.
     switch (JailExec::attachUntraceable((int)r.jid)) {
     case JailExec::Attach::Ok:
       break;

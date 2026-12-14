@@ -86,8 +86,7 @@ namespace JailExec {
 // /etc/login.conf.db and /etc/pwd.db whatever kind of file they are, so
 // a FIFO there parks the child for as long as the jail's root likes —
 // it could PT_ATTACH and read (PT_IO) or drive the child. Tracing is
-// turned off first
-// (procctl PROC_TRACE_CTL_DISABLE: a jail's root lacks
+// turned off first (procctl PROC_TRACE_CTL_DISABLE: a jail's root lacks
 // PRIV_DEBUG_DENIED; core dumps are off with it), while the child is
 // still outside the jail; the kernel turns it back on when execve
 // succeeds — the program then running is the jail's to debug like any

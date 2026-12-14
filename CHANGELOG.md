@@ -47,6 +47,12 @@ root's).
   a root-owned `/etc/login.conf` and makes `/etc/login.conf.db` a FIFO.
   It then asks the kernel about the `exec_in_jail` child waiting on it
   (`proccontrol -m trace -q`), which must answer `disabled`.
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - **On 1.1.131's code.** crated's child waited in jail 2 on the
+    FIFO (`fifoor`), and the kernel answered `enabled, no debugger`: the
+    jail's root could attach to it.
+  - **With the fix.** The same child, in the same wait, answered
+    `disabled`. Once let go, the console command ran (`console-ok`).
 - **Docs.** trust-model.md / .uk.md; TODO (the item is gone).
 
 ## [1.1.131] — 2026-12-10
