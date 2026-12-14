@@ -82,8 +82,14 @@ untraced() {
   sudo -n mkdir -p "$_t/etc"
   [ "$_mkconf" = 0 ] || { sudo -n touch "$_c"; sudo -n chmod 0644 "$_c"; }
   sudo -n mkfifo -m 0644 "$_c.db"
+  echo "--- diag $(date +%T)"; sudo -n ls -la "$_t/etc"                                   # diag
+  _v=$(jls -j "$_j" path); echo "view $_v"                                                # diag
+  sudo -n jexec "$_j" /bin/sh -c 'test -p /etc/login.conf.db && echo jail-sees-fifo; test -f /etc/login.conf && echo jail-sees-conf' || true  # diag
+  sudo -n timeout 3 sh -c "read x < '$_v/etc/login.conf.db'"; echo "read via view: rc=$?"  # diag
   crate console -u root "$_j" -- /bin/sh -c 'echo console-ok' < /dev/null > "$D/user/console.log" 2>&1 &
   _cpid=$!
+  sleep 3; echo "--- diag $(date +%T) +3 s"                                              # diag
+  sudo -n ps -ax -o pid,ppid,jid,stat,wchan,comm | awk -v j="$_j" -v c="$_cpid" 'NR == 1 || $3 == j || $1 == c || $2 == c || $6 == "crated"'  # diag
   _st=none
   if waitfor 60 parked "$_j"; then
     sudo -n ps -ax -o pid,ppid,jid,stat,wchan,command | awk -v j="$_j" 'NR == 1 || $3 == j'
@@ -93,7 +99,9 @@ untraced() {
   # let it go on: a writer opens the FIFO, the child reads no .db and
   # falls back to the (empty) login.conf
   sudo -n timeout 30 sh -c ": > '$_c.db'" || true
+  echo "--- diag $(date +%T) released"                                                   # diag
   set +e; wait "$_cpid"; _crc=$?; set -e
+  echo "--- diag $(date +%T) console done ($_crc)"                                      # diag
   sudo -n rm -f "$_c.db"
   ! sudo -n test -e "$_c.db.smoke" || sudo -n mv "$_c.db.smoke" "$_c.db"
   [ "$_mkconf" = 0 ] || sudo -n rm -f "$_c"
