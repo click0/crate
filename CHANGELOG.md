@@ -15,11 +15,12 @@ root before it runs the command (TODO §1 MED, from the privops audit of
 the command. Until the `execve` the child is a copy of crated: other
 tenants' requests, the TLS key, the registries. `jail_attach` marks it
 set-id-changed, and a jail's root holds `PRIV_DEBUG_SUGID`, so the
-jail's root could `ptrace(2)` the child. A FIFO at
-`/etc/login.conf.db` held the child there for as long as it liked, and
-`PT_IO` read crated's memory. getcap(3) opens the `.db` before
-`login.conf` and does not check what kind of file it is; libutil's
-regular-file check covers `login.conf` only.
+jail's root could `ptrace(2)` the child. With `/etc/login.conf` made
+root's (`chown`) and a FIFO at `/etc/login.conf.db`, it held the child
+there for as long as it liked, and `PT_IO` read crated's memory.
+getcap(3) opens the `.db` before `login.conf` and does not check what
+kind of file it is; libutil checks only `login.conf` (a regular file of
+root's).
 
 - **Untraceable before the jail.** `JailExec::attachUntraceable` turns
   tracing off for the child before `jail_attach`, while it is still
@@ -42,9 +43,9 @@ regular-file check covers `login.conf` only.
     two readers take only their pipe.
 - **`login.conf` is still read inside the jail.** Parsed outside it,
   the jail's file would meet a process that is root on the host.
-- **Smoke test.** `tests/smoke/freebsd-smoke.sh` makes the user jail's
-  `/etc/login.conf.db` a FIFO. It then asks the kernel about the
-  `exec_in_jail` child waiting on it
+- **Smoke test.** `tests/smoke/freebsd-smoke.sh` gives the user jail
+  a root-owned `/etc/login.conf` and makes `/etc/login.conf.db` a FIFO.
+  It then asks the kernel about the `exec_in_jail` child waiting on it
   (`proccontrol -m trace -q`), which must answer `disabled`.
 - **Docs.** trust-model.md / .uk.md; TODO (the item is gone).
 

@@ -76,6 +76,25 @@ bool jailAddresses(int jid, std::vector<std::string> &ipv4, std::vector<std::str
 
 namespace JailExec {
 
+// 1.1.132: jail_attach(2) for a forked child that has not exec'd yet and
+// so still holds a copy of its parent's memory (crated's: other tenants'
+// requests, the TLS key, the registries) and whatever descriptors it
+// kept. jail_attach marks the process set-id-changed, and a jail's root
+// may debug such processes of its jail (PRIV_DEBUG_SUGID is granted in a
+// jail): between the attach and execve(2) — the jail's login class and
+// passwd are read there, and getcap(3) / getpwnam(3) open
+// /etc/login.conf.db and /etc/pwd.db whatever kind of file they are, so
+// a FIFO there parks the child for as long as the jail's root likes —
+// it could PT_ATTACH and read (PT_IO) or drive the child. Tracing is
+// turned off first
+// (procctl PROC_TRACE_CTL_DISABLE: a jail's root lacks
+// PRIV_DEBUG_DENIED; core dumps are off with it), while the child is
+// still outside the jail; the kernel turns it back on when execve
+// succeeds — the program then running is the jail's to debug like any
+// other of its processes. Async-signal-safe (two system calls).
+enum class Attach { Ok, TraceCtlFailed, AttachFailed };
+Attach attachUntraceable(int jid);
+
 // Execute a command inside a jail.
 // Primary: fork + jail_attach(jid) + execv.
 // Fallback: fork + execv(jexec ...) if jail_attach fails.

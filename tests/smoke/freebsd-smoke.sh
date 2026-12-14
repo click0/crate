@@ -92,9 +92,11 @@ untraced() {
     _st=$(sudo -n proccontrol -m trace -q -p "$_ppid" 2>&1) || true
     echo "pid $_ppid in jail $_j, trace: $_st"
   fi
-  # let it go on: a writer opens the FIFO, the child reads no .db and
+  # let it go on: a writer opens the FIFO and holds it while the FIFO
+  # goes (libutil looks the class up twice — `root', then `default' — and
+  # would open it again), then closes it; the child reads no .db and
   # falls back to the (empty) login.conf
-  sudo -n timeout 30 sh -c ": > '$_c.db'" || true
+  sudo -n timeout 30 sh -c "exec 3> '$_c.db'; rm -f '$_c.db'; exec 3>&-" || true
   set +e; wait "$_cpid"; _crc=$?; set -e
   sudo -n rm -f "$_c" "$_c.db"
   for _f in "$_c" "$_c.db"; do

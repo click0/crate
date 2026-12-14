@@ -39,8 +39,15 @@ bool jailNetBytes(int jid, uint64_t &rx, uint64_t &tx) {
   pid_t pid = ::fork();
   if (pid < 0) { ::close(p[0]); ::close(p[1]); return false; }
   if (pid == 0) {
-    ::close(p[0]);
-    if (::jail_attach(jid) != 0) ::_exit(1);
+    // 1.1.132: only the pipe (as stdout) crosses into the jail, and the
+    // child is untraceable there (JailExec::attachUntraceable): a copy of
+    // crate-snmpd with its descriptors (the AgentX socket) used to be
+    // within reach of the jail's root through ptrace(2).
+    if (::dup2(p[1], STDOUT_FILENO) == -1) ::_exit(3);
+    ::close(STDIN_FILENO);
+    ::close(STDERR_FILENO);
+    ::closefrom(STDERR_FILENO + 1);
+    if (JailExec::attachUntraceable(jid) != JailExec::Attach::Ok) ::_exit(1);
     struct ifaddrs *ifa = nullptr;
     if (::getifaddrs(&ifa) != 0) ::_exit(2);
     uint64_t out[2] = {0, 0};
@@ -51,7 +58,7 @@ bool jailNetBytes(int jid, uint64_t &rx, uint64_t &tx) {
         out[0] += d->ifi_ibytes;
         out[1] += d->ifi_obytes;
       }
-    (void)!::write(p[1], out, sizeof(out));
+    (void)!::write(STDOUT_FILENO, out, sizeof(out));
     ::_exit(0);
   }
   ::close(p[1]);
