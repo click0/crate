@@ -302,6 +302,10 @@ remain uid-blind; the gate runs ahead of them.
 > binary; a tenant can no longer create a bridge under the pool's name,
 > and root's jails do not join a tenant's bridge. The audit's HIGH
 > findings are all closed; its MED findings are open in TODO §1.
+> Since 1.1.132 a child crated forks into a tenant's jail
+> (`exec_in_jail`, `signal_jail`, the address read for the container
+> list) cannot be traced there: from `jail_attach` to `execve` the
+> jail's root could ptrace(2) it and read crated's memory.
 > 1.1.125 put the data plane between tenants in place: a NAT-mode jail
 > sends only from its own address and is not forwarded into another
 > jail's epair, and its epair is a `private` member of the shared

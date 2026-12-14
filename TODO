@@ -69,10 +69,6 @@ The bhyve/VM track is in TODO2.
       `description crate-auto-bridge-u<uid>` on any interface counts
       against that uid's bridge quota; parallel requests pass a quota
       together.
-    - exec_in_jail's child is traceable by the jail's root before
-      execve (login.conf is read after jail_attach; a FIFO parks it):
-      PT_IO reads crated's memory. procctl(PROC_TRACE_CTL) and the
-      login caps before attach; closefrom in JailExec::signalAll.
     - reclaim_iface_from_vnet and destroy_jail return interfaces under
       names the jail's root chose (an epair<next>a squats the cloner;
       lo0 / tun / gif made in the vnet come back to the host).
