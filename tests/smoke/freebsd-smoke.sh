@@ -67,29 +67,25 @@ parked() {
 # traced in the jail before it runs the command. After jail_attach it
 # reads the jail's login class: getcap(3) opens /etc/login.conf.db before
 # /etc/login.conf (libutil skips a login.conf that is not a regular file
-# of root's, not the .db). A FIFO there — the jail's root can make one —
-# holds the child, and the host asks the kernel whether that process may
-# be traced. Up to 1.1.131 it could be, by the jail's root, and PT_IO
-# read crated's memory.
+# of root's — in a tenant's tree the base is the tenant's — but not the
+# .db). A root-owned login.conf and a FIFO for the .db — the jail's root
+# can make both — hold the child, and the host asks the kernel whether
+# that process may be traced. Up to 1.1.131 it could be, by the jail's
+# root, and PT_IO read crated's memory.
 untraced() {
   _j=$1 _t=$2 _c=$2/etc/login.conf
   sudo -n true 2> /dev/null || fail "the exec_in_jail check needs sudo -n for the host side"
   say "exec_in_jail's child in jail $_j cannot be traced before execve"
-  _mketc=0 _mkconf=0
+  _mketc=0
   sudo -n test -d "$_t/etc" || _mketc=1
-  sudo -n test -e "$_c" || _mkconf=1
-  ! sudo -n test -e "$_c.db" || sudo -n mv "$_c.db" "$_c.db.smoke"
   sudo -n mkdir -p "$_t/etc"
-  [ "$_mkconf" = 0 ] || { sudo -n touch "$_c"; sudo -n chmod 0644 "$_c"; }
+  for _f in "$_c" "$_c.db"; do
+    ! sudo -n test -e "$_f" || sudo -n mv "$_f" "$_f.smoke"
+  done
+  sudo -n touch "$_c"; sudo -n chmod 0644 "$_c"
   sudo -n mkfifo -m 0644 "$_c.db"
-  echo "--- diag $(date +%T)"; sudo -n ls -la "$_t/etc"                                   # diag
-  _v=$(jls -j "$_j" path); echo "view $_v"                                                # diag
-  sudo -n jexec "$_j" /bin/sh -c 'test -p /etc/login.conf.db && echo jail-sees-fifo; test -f /etc/login.conf && echo jail-sees-conf' || true  # diag
-  sudo -n timeout 3 sh -c "read x < '$_v/etc/login.conf.db'"; echo "read via view: rc=$?"  # diag
   crate console -u root "$_j" -- /bin/sh -c 'echo console-ok' < /dev/null > "$D/user/console.log" 2>&1 &
   _cpid=$!
-  sleep 3; echo "--- diag $(date +%T) +3 s"                                              # diag
-  sudo -n ps -ax -o pid,ppid,jid,stat,wchan,comm | awk -v j="$_j" -v c="$_cpid" 'NR == 1 || $3 == j || $1 == c || $2 == c || $6 == "crated"'  # diag
   _st=none
   if waitfor 60 parked "$_j"; then
     sudo -n ps -ax -o pid,ppid,jid,stat,wchan,command | awk -v j="$_j" 'NR == 1 || $3 == j'
@@ -99,12 +95,11 @@ untraced() {
   # let it go on: a writer opens the FIFO, the child reads no .db and
   # falls back to the (empty) login.conf
   sudo -n timeout 30 sh -c ": > '$_c.db'" || true
-  echo "--- diag $(date +%T) released"                                                   # diag
   set +e; wait "$_cpid"; _crc=$?; set -e
-  echo "--- diag $(date +%T) console done ($_crc)"                                      # diag
-  sudo -n rm -f "$_c.db"
-  ! sudo -n test -e "$_c.db.smoke" || sudo -n mv "$_c.db.smoke" "$_c.db"
-  [ "$_mkconf" = 0 ] || sudo -n rm -f "$_c"
+  sudo -n rm -f "$_c" "$_c.db"
+  for _f in "$_c" "$_c.db"; do
+    ! sudo -n test -e "$_f.smoke" || sudo -n mv "$_f.smoke" "$_f"
+  done
   [ "$_mketc" = 0 ] || sudo -n rmdir "$_t/etc"
   cat "$D/user/console.log"
   [ "$_st" != none ] || fail "no exec_in_jail child waited in jail $_j"
