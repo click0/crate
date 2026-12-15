@@ -6,6 +6,60 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.133] — 2026-12-15
+
+**`set_iface_mac` from a per-user caller takes only crate's static-mac
+shape, only on the caller's epair host half, and never a MAC that
+another interface of the host has or that a bridge has learned on
+another port (TODO §1 MED, from the privops audit of 1.1.126).**
+if_bridge delivers a frame addressed to any member's own MAC to that
+member instead of forwarding it. It drops a frame sent from such a MAC
+("we sent it"). Up to 1.1.132 a tenant could put any unicast MAC on its
+host-side epair half. On a shared bridge, the router's MAC cut the
+router off for every jail there, and another jail's MAC cut that jail
+off.
+
+- **Shape.** `validateSetIfaceMac(r, perUser)`: a per-user caller sets
+  the MAC of `epair<N>a` only, and only a `58:9c:fc:xx:xx:xa` MAC. That
+  is what `static-mac` gives the host half
+  (`RunNet::generateStaticMac`), and the only MAC `crate run` ever asks
+  for. Otherwise 400.
+  - The jail-side half is not crated's to guard. A vnet jail's root
+    may set its MAC (`PRIV_NET_SETLLADDR`).
+- **No one else's MAC.** `handleSetIfaceMac` then refuses (409
+  `mac_in_use`):
+  - a MAC another interface of the host has (getifaddrs(3));
+  - a station any bridge has learned on another member (`ifconfig -g
+    bridge`, then `ifconfig <bridge> addr`).
+
+  Its own current MAC and a station on its own port pass. Per-user
+  changes are serialized, so two requests cannot both find the same MAC
+  free.
+- **Admin paths unchanged.** The HTTP `/api/v1/privops` path and root
+  take any unicast MAC on any interface as before.
+- **What stays open (TODO §1 LOW).**
+  - The check sees the host at the time of the call. A station that
+    has not sent anything yet, or whose bridge entry aged out, can
+    still be claimed.
+  - The static-mac shape is predictable. A tenant that takes another
+    tenant's MAC first makes that `crate run` fail with 409.
+- **Smoke test.** The tenant asks crated for each case through a small
+  libnv client, `tests/smoke/privops-req.c`:
+  - the uplink's MAC;
+  - a MAC the bridge has learned on another port;
+  - the b half;
+  - another of its epairs' MAC.
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - **On 1.1.132's code.** crated answered 200 to all four. `epair0a`
+    took the uplink's MAC (`vtnet0`) and a MAC `bridge0` had learned on
+    `epair2a`. `epair0b` took a MAC, and `epair1a` took `epair0a`'s.
+  - **With the fix.** 400 for the uplink's MAC and for `epair0b`. 409
+    for the learned MAC ("a station bridge0 has learned on epair2a") and
+    for `epair0a`'s ("the MAC of epair0a on this host"). 200 for a free
+    static-mac MAC, and again for `epair0a`'s own.
+- **Docs.** crated.8, trust-model.md / .uk.md; TODO (the item is gone,
+  the LOW one is new).
+
 ## [1.1.132] — 2026-12-12
 
 **crated's `exec_in_jail` child can no longer be traced by the jail's

@@ -72,8 +72,6 @@ The bhyve/VM track is in TODO2.
     - reclaim_iface_from_vnet and destroy_jail return interfaces under
       names the jail's root chose (an epair<next>a squats the cloner;
       lo0 / tun / gif made in the vnet come back to the host).
-    - set_iface_mac takes any unicast MAC (the router's, on a shared
-      bridge).
     - mount_nullfs passes the source to nmount by its path: a component
       swapped between the check and the mount mounts another directory
       until the post-check unmounts it.
@@ -85,6 +83,15 @@ The bhyve/VM track is in TODO2.
   without force runs `jail -r NAME`, which reads /etc/jail.conf (a
   tenant jail named like a stopped jail.conf entry runs its exec.*
   hooks); validateIfaceName lets a name start with '-'.
+* (LOW, left open by 1.1.133) set_iface_mac refuses a MAC another
+  interface of the host has or a bridge has learned on another port, at
+  the time of the call: a station that has not sent anything yet (or
+  whose entry aged out of the bridge, 1200 s), or one in another vnet
+  behind a bridge that has not learned it, can still be claimed. The
+  static-mac shape is predictable (sha256 of the jail's name and the
+  interface), so a tenant that takes another tenant's MAC first makes
+  that tenant's `crate run` fail with 409. A MAC crated picks itself,
+  keyed by a host secret, would close both.
 * (LOW, left open by 1.1.125) the data plane between tenants is closed
   on the direct paths only: a jail on the shared network_pool bridge can
   still reach another there through the host (a route via its gateway:
