@@ -273,7 +273,11 @@ PrivOpsWirePure::DispatchResult handleExecInJail(const PrivOpsPure::ExecInJailRe
 // IpfwOps::deleteNat (`ipfw nat N delete`, run directly so a failure
 // is a 500 instead of a swallowed warning) and
 // IfconfigOps::createNamedInterface + setUp.
-PrivOpsWirePure::DispatchResult handleSetIfaceMac(const PrivOpsPure::SetIfaceMacReq &r);
+// 1.1.133: `perUser` — the MAC must not be one another interface of the
+// host carries or a bridge has learned on another member (409); the
+// shape is PrivOpsPure::validateSetIfaceMac's.
+PrivOpsWirePure::DispatchResult handleSetIfaceMac(const PrivOpsPure::SetIfaceMacReq &r,
+                                                  bool perUser = false);
 PrivOpsWirePure::DispatchResult handleDeleteIpfwNat(const PrivOpsPure::DeleteIpfwNatReq &r);
 PrivOpsWirePure::DispatchResult handleCreateBridge(const PrivOpsPure::CreateBridgeReq &r,
                                                    uint32_t uid = 0, bool perUser = false);

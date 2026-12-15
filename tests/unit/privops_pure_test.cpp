@@ -1369,6 +1369,92 @@ ATF_TEST_CASE_BODY(enter_jail_failure) {
   ATF_REQUIRE_EQ(t.find('\n'), t.size() - 1);   // one line
 }
 
+// 1.1.133: a per-user caller sets a static-mac-shaped MAC on an epair
+// a half only; the admin (HTTP) path is unchanged
+ATF_TEST_CASE_WITHOUT_HEAD(set_iface_mac_per_user);
+ATF_TEST_CASE_BODY(set_iface_mac_per_user) {
+  SetIfaceMacReq m;
+  m.ifname = "epair12a"; m.mac = "58:9c:fc:3e:07:5a";
+  ATF_REQUIRE_EQ(validateSetIfaceMac(m, true), std::string());
+  m.mac = "58-9C-FC-3E-07-5A";             ATF_REQUIRE_EQ(validateSetIfaceMac(m, true), std::string());
+  // the router's (or any other) MAC: fine for the admin, not per-user
+  m.mac = "02:00:11:22:33:44";
+  ATF_REQUIRE_EQ(validateSetIfaceMac(m), std::string());
+  ATF_REQUIRE(!validateSetIfaceMac(m, true).empty());
+  m.mac = "58:9c:fc:3e:07:5b";             ATF_REQUIRE(!validateSetIfaceMac(m, true).empty());   // the b shape
+  m.mac = "58:9c:fd:3e:07:5a";             ATF_REQUIRE(!validateSetIfaceMac(m, true).empty());
+  m.mac = "58:9c:fc:3e:07:5a";
+  m.ifname = "epair12b";                   ATF_REQUIRE(!validateSetIfaceMac(m, true).empty());
+  m.ifname = "bridge0";                    ATF_REQUIRE(!validateSetIfaceMac(m, true).empty());
+  m.ifname = "vtnet0";                     ATF_REQUIRE(!validateSetIfaceMac(m, true).empty());
+  ATF_REQUIRE_EQ(validateSetIfaceMac(m), std::string());
+  m.ifname = "epaira";                     ATF_REQUIRE(!validateSetIfaceMac(m, true).empty());
+  // the generic checks still come first
+  m.ifname = "epair1a"; m.mac = "";        ATF_REQUIRE(!validateSetIfaceMac(m, true).empty());
+  m.mac = "59:9c:fc:3e:07:5a";             ATF_REQUIRE(!validateSetIfaceMac(m, true).empty());   // multicast
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(normalize_mac);
+ATF_TEST_CASE_BODY(normalize_mac) {
+  ATF_REQUIRE_EQ(normalizeMac("58:9C:fc:0a:Bb:01"), "58:9c:fc:0a:bb:01");
+  ATF_REQUIRE_EQ(normalizeMac("58-9c-fc-0a-bb-01"), "58:9c:fc:0a:bb:01");
+  ATF_REQUIRE_EQ(normalizeMac("58:9c:fc:a:bb:1"), std::string());
+  ATF_REQUIRE_EQ(normalizeMac("58:9c:fc:0a:bb:0g"), std::string());
+  ATF_REQUIRE_EQ(normalizeMac("58.9c.fc.0a.bb.01"), std::string());
+  ATF_REQUIRE_EQ(normalizeMac("58:9c:fc:0a:bb:01:"), std::string());
+  ATF_REQUIRE_EQ(normalizeMac(""), std::string());
+}
+
+// 1.1.133: `ifconfig <bridge> addr`
+ATF_TEST_CASE_WITHOUT_HEAD(parse_bridge_addrs);
+ATF_TEST_CASE_BODY(parse_bridge_addrs) {
+  const std::string out =
+    "58:9c:fc:3e:07:5b Vlan1 epair3a 1187 flags=0<>\n"
+    "00:a0:98:12:34:56 Vlan1 vtnet0 0 flags=1<STATIC>\n"
+    "\n"
+    "garbage\n"
+    "zz:9c:fc:3e:07:5b Vlan1 epair4a 10 flags=0<>\n"
+    "02:00:00:00:00:01 Vlan1 bad;name 10 flags=0<>\n"
+    "02:00:00:00:00:02 epair5a 10 flags=0<>\n";   // before Vlan<N>
+  const auto l = parseBridgeAddrs("bridge0", out);
+  ATF_REQUIRE_EQ(l.size(), 3u);
+  ATF_REQUIRE_EQ(l[0].bridge, "bridge0");
+  ATF_REQUIRE_EQ(l[0].mac, "58:9c:fc:3e:07:5b");
+  ATF_REQUIRE_EQ(l[0].member, "epair3a");
+  ATF_REQUIRE_EQ(l[1].mac, "00:a0:98:12:34:56");
+  ATF_REQUIRE_EQ(l[1].member, "vtnet0");
+  ATF_REQUIRE_EQ(l[2].mac, "02:00:00:00:00:02");
+  ATF_REQUIRE_EQ(l[2].member, "epair5a");
+  ATF_REQUIRE(parseBridgeAddrs("bridge0", "").empty());
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(mac_in_use_refusal);
+ATF_TEST_CASE_BODY(mac_in_use_refusal) {
+  const std::vector<std::pair<std::string, std::string>> host = {
+    {"vtnet0", "00:A0:98:12:34:56"}, {"bridge0", "58:9c:fc:00:00:01"}, {"epair3a", "58:9c:fc:3e:07:5a"}};
+  const std::vector<LearnedMac> learned = {
+    {"bridge0", "02:00:00:00:00:fe", "vtnet0"},       // the router
+    {"bridge0", "58:9c:fc:3e:07:5b", "epair3a"},      // a jail behind epair3a
+    {"bridge0", "58:9c:fc:77:77:7b", "epair9a"}};
+  // free
+  ATF_REQUIRE_EQ(macInUseRefusal("epair9a", "58:9c:fc:11:22:3a", host, learned), std::string());
+  // its own current MAC, and a station on its own port, are not "another's"
+  ATF_REQUIRE_EQ(macInUseRefusal("epair3a", "58:9c:fc:3e:07:5a", host, learned), std::string());
+  ATF_REQUIRE_EQ(macInUseRefusal("epair3a", "58:9c:fc:3e:07:5b", host, learned), std::string());
+  // another interface of the host, in any case or separator
+  auto w = macInUseRefusal("epair9a", "00-a0-98-12-34-56", host, learned);
+  ATF_REQUIRE(w.find("vtnet0") != std::string::npos);
+  w = macInUseRefusal("epair9a", "58:9c:fc:3e:07:5a", host, learned);
+  ATF_REQUIRE(w.find("epair3a") != std::string::npos);
+  // a station learned on another port: the router, another jail
+  w = macInUseRefusal("epair9a", "02:00:00:00:00:FE", host, learned);
+  ATF_REQUIRE(w.find("bridge0") != std::string::npos);
+  ATF_REQUIRE(w.find("vtnet0") != std::string::npos);
+  ATF_REQUIRE(!macInUseRefusal("epair9a", "58:9c:fc:3e:07:5b", host, learned).empty());
+  ATF_REQUIRE(!macInUseRefusal("epair3a", "58:9c:fc:77:77:7b", host, learned).empty());
+  ATF_REQUIRE(!macInUseRefusal("epair9a", "nonsense", host, learned).empty());
+}
+
 // 1.1.121: set_jail_fw — the request's shape; crated composes the rules
 ATF_TEST_CASE_WITHOUT_HEAD(set_jail_fw_validation);
 ATF_TEST_CASE_BODY(set_jail_fw_validation) {
@@ -1496,6 +1582,10 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, set_jail_pf_validation);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, exec_failure_text);
   ATF_ADD_TEST_CASE(tcs, enter_jail_failure);
+  ATF_ADD_TEST_CASE(tcs, set_iface_mac_per_user);   // 1.1.133
+  ATF_ADD_TEST_CASE(tcs, normalize_mac);
+  ATF_ADD_TEST_CASE(tcs, parse_bridge_addrs);
+  ATF_ADD_TEST_CASE(tcs, mac_in_use_refusal);
   ATF_ADD_TEST_CASE(tcs, apply_devfs_rules_validation);
   ATF_ADD_TEST_CASE(tcs, mount_tmpfs_validation);
   ATF_ADD_TEST_CASE(tcs, mount_devfs_validation);

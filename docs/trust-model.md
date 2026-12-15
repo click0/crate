@@ -306,6 +306,11 @@ remain uid-blind; the gate runs ahead of them.
 > (`exec_in_jail`, `signal_jail`, the address read for the container
 > list) cannot be traced there: from `jail_attach` to `execve` the
 > jail's root could ptrace(2) it and read crated's memory.
+> Since 1.1.133 a tenant's `set_iface_mac` takes only crate's static-mac
+> shape on its own epair's host half, and no MAC another interface of
+> the host has or a bridge has learned on another port: a tenant's epair
+> with the router's MAC cut the router off the shared bridge for every
+> jail there (if_bridge keeps a frame for a member's own MAC).
 > 1.1.125 put the data plane between tenants in place: a NAT-mode jail
 > sends only from its own address and is not forwarded into another
 > jail's epair, and its epair is a `private` member of the shared

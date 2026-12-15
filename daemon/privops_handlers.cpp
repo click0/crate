@@ -60,6 +60,11 @@ extern "C" {
 #include <fcntl.h>       // 1.1.56: O_RESOLVE_BENEATH
 #include <sys/stat.h>
 #include <unistd.h>
+// 1.1.133: set_iface_mac in-use check — the host's link-level addresses.
+#include <sys/socket.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <ifaddrs.h>
 #endif
 #include <cstdio>
 #include <fstream>    // 1.1.98: devfs claims file
@@ -1092,7 +1097,74 @@ DispatchResult handleSignalJail(const PrivOpsPure::SignalJailReq &r) {
 
 // --- 1.1.41: host-side primitives ---
 
-DispatchResult handleSetIfaceMac(const PrivOpsPure::SetIfaceMacReq &r) {
+namespace {
+
+// 1.1.133: the MAC of every interface of the host (its own vnet)
+bool hostLinkMacs(std::vector<std::pair<std::string, std::string>> &out) {
+  out.clear();
+  struct ifaddrs *ifa = nullptr;
+  if (::getifaddrs(&ifa) != 0) return false;
+  for (auto *i = ifa; i; i = i->ifa_next) {
+    if (!i->ifa_addr || i->ifa_addr->sa_family != AF_LINK) continue;
+    const auto *sdl = (const struct sockaddr_dl *)i->ifa_addr;
+    if (sdl->sdl_alen != 6) continue;
+    const auto *p = (const unsigned char *)LLADDR(sdl);
+    char buf[18];
+    std::snprintf(buf, sizeof buf, "%02x:%02x:%02x:%02x:%02x:%02x", p[0], p[1], p[2], p[3], p[4], p[5]);
+    out.emplace_back(i->ifa_name, buf);
+  }
+  ::freeifaddrs(ifa);
+  return true;
+}
+
+// 1.1.133: every station the host's bridges (the `bridge` interface
+// group, renamed ones included) have learned. A bridge that went away
+// meanwhile has none.
+std::vector<PrivOpsPure::LearnedMac> bridgeLearnedMacs() {
+  std::vector<PrivOpsPure::LearnedMac> out;
+  const auto names = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, "-g", "bridge"}, "list the bridges");
+  std::istringstream is(names);
+  for (std::string b; is >> b;) {
+    if (!PrivOpsPure::validateIfaceName(b).empty()) continue;
+    std::string addrs;
+    try {
+      addrs = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, b, "addr"}, "list the stations of a bridge");
+    } catch (const std::exception &) {
+      continue;
+    }
+    auto l = PrivOpsPure::parseBridgeAddrs(b, addrs);
+    out.insert(out.end(), l.begin(), l.end());
+  }
+  return out;
+}
+
+// 1.1.133: per-user MAC changes one at a time, so two cannot both find
+// the same MAC free
+std::mutex g_macMutex;
+
+} // anon
+
+DispatchResult handleSetIfaceMac(const PrivOpsPure::SetIfaceMacReq &r, bool perUser) {
+  std::unique_lock<std::mutex> lock(g_macMutex, std::defer_lock);
+  if (perUser) {
+    // 1.1.133 (the privops audit of 1.1.126): if_bridge takes a frame
+    // addressed to a member's own MAC for that member, and drops one
+    // sent from such a MAC, so a tenant's epair half with the router's
+    // MAC (or another jail's) cut that station off the bridge. The shape
+    // is checked by validateSetIfaceMac; here, that no one has it.
+    lock.lock();
+    std::vector<std::pair<std::string, std::string>> hostMacs;
+    std::vector<PrivOpsPure::LearnedMac> learned;
+    try {
+      if (!hostLinkMacs(hostMacs))
+        return {500, PrivOpsWirePure::formatHandlerError("getifaddrs_failed", std::strerror(errno))};
+      learned = bridgeLearnedMacs();
+    } catch (const std::exception &e) {
+      return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed", e.what())};
+    }
+    if (auto why = PrivOpsPure::macInUseRefusal(r.ifname, r.mac, hostMacs, learned); !why.empty())
+      return {409, PrivOpsWirePure::formatHandlerError("mac_in_use", why)};
+  }
   try {
     IfconfigOps::setMacAddr(r.ifname, r.mac);
   } catch (const std::exception &e) {
@@ -2295,9 +2367,10 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
       PrivOpsPure::SetIfaceMacReq r;
       if (auto e = PrivOpsWirePure::parseSetIfaceMac(body, r); !e.empty())
         return {400, PrivOpsWirePure::formatParseError(e)};
-      if (auto e = PrivOpsPure::validateSetIfaceMac(r); !e.empty())
+      const bool perUser = rootlessPerUser && operatorUid > 0;   // 1.1.133
+      if (auto e = PrivOpsPure::validateSetIfaceMac(r, perUser); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleSetIfaceMac(r);
+      return handleSetIfaceMac(r, perUser);
     }
     case Verb::DeleteIpfwNat: {
       PrivOpsPure::DeleteIpfwNatReq r;
@@ -2867,9 +2940,10 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       PrivOpsPure::SetIfaceMacReq r;
       if (auto e = PrivOpsNvPure::parseSetIfaceMac(m, r); !e.empty())
         return {400, PrivOpsWirePure::formatParseError(e)};
-      if (auto e = PrivOpsPure::validateSetIfaceMac(r); !e.empty())
+      const bool perUser = rootlessPerUser && operatorUid > 0;   // 1.1.133
+      if (auto e = PrivOpsPure::validateSetIfaceMac(r, perUser); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
-      return handleSetIfaceMac(r);
+      return handleSetIfaceMac(r, perUser);
     }
     case Verb::DeleteIpfwNat: {
       PrivOpsPure::DeleteIpfwNatReq r;

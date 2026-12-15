@@ -1205,7 +1205,10 @@ DispatchResult parseValidateAndDispatch(PrivOpsPure::Verb v,
       // refuses the verb with 400 before it gets here.
       return runVerb<ExecInJailReq>(body, v, parseExecInJail, validateExecInJail);
     case Verb::SetIfaceMac:
-      return runVerb<SetIfaceMacReq>(body, v, parseSetIfaceMac, validateSetIfaceMac);
+      // 1.1.133: validateSetIfaceMac took a second (perUser) param; the
+      // HTTP/admin wire transport is never per-user.
+      return runVerb<SetIfaceMacReq>(body, v, parseSetIfaceMac,
+                                     [](const SetIfaceMacReq &r) { return validateSetIfaceMac(r); });
     case Verb::DeleteIpfwNat:
       return runVerb<DeleteIpfwNatReq>(body, v, parseDeleteIpfwNat, validateDeleteIpfwNat);
     case Verb::CreateBridge:

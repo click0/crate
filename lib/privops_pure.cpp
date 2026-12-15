@@ -1121,10 +1121,66 @@ std::string validateExecInJail(const ExecInJailReq &r) {
 
 // --- 1.1.41: host-side primitives ---
 
-std::string validateSetIfaceMac(const SetIfaceMacReq &r) {
+std::string validateSetIfaceMac(const SetIfaceMacReq &r, bool perUser) {
   if (auto e = validateIfaceName(r.ifname); !e.empty()) return "ifname: " + e;
   if (r.mac.empty()) return "mac: is empty";
   if (auto e = validateMacAddress(r.mac); !e.empty()) return "mac: " + e;
+  if (!perUser) return "";
+  // 1.1.133: an epair a half (the host side) and crate's static-mac shape
+  unsigned unit = 0;
+  if (!RunPure::epairUnit(r.ifname, unit) || r.ifname.back() != 'a')
+    return "a per-user caller sets the MAC of its epair a halves only, not of '" + r.ifname + "'";
+  const std::string m = normalizeMac(r.mac);
+  if (m.compare(0, 9, "58:9c:fc:") != 0 || m.back() != 'a')
+    return "a per-user caller's MAC for " + r.ifname
+         + " is one crate's static-mac makes (58:9c:fc:xx:xx:xa), not " + r.mac;
+  return "";
+}
+
+std::string normalizeMac(const std::string &mac) {
+  if (mac.size() != 17) return "";
+  std::string out;
+  out.reserve(17);
+  for (size_t i = 0; i < 17; i++) {
+    const char c = mac[i];
+    if (i % 3 == 2) {
+      if (c != ':' && c != '-') return "";
+      out += ':';
+    } else {
+      if (!isHexDigit(c)) return "";
+      out += (char)std::tolower((unsigned char)c);
+    }
+  }
+  return out;
+}
+
+std::vector<LearnedMac> parseBridgeAddrs(const std::string &bridge, const std::string &ifconfigAddrOutput) {
+  std::vector<LearnedMac> out;
+  std::istringstream lines(ifconfigAddrOutput);
+  for (std::string line; std::getline(lines, line);) {
+    std::istringstream words(line);
+    std::string mac, vlan, member;
+    if (!(words >> mac >> vlan >> member)) continue;
+    // "Vlan<N>" since FreeBSD 13; without it the member is the 2nd word
+    if (vlan.compare(0, 4, "Vlan") != 0) member = vlan;
+    const std::string m = normalizeMac(mac);
+    if (m.empty() || !validateIfaceName(member).empty()) continue;
+    out.push_back({bridge, m, member});
+  }
+  return out;
+}
+
+std::string macInUseRefusal(const std::string &ifname, const std::string &mac,
+                            const std::vector<std::pair<std::string, std::string>> &hostMacs,
+                            const std::vector<LearnedMac> &learned) {
+  const std::string m = normalizeMac(mac);
+  if (m.empty()) return "mac: not six hex octets";
+  for (const auto &h : hostMacs)
+    if (h.first != ifname && normalizeMac(h.second) == m)
+      return mac + " is the MAC of " + h.first + " on this host";
+  for (const auto &l : learned)
+    if (l.member != ifname && l.mac == m)
+      return mac + " is a station " + l.bridge + " has learned on " + l.member;
   return "";
 }
 

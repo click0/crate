@@ -573,6 +573,19 @@ refuses it the network_pool bridge's name and the names in
 and root's
 .Ic crate run
 does not put its jail on a bridge made for a tenant.
+Since 1.1.133
+.Ar set_iface_mac
+from such a caller takes only the host half of an epair
+.Pq Pa epair<N>a
+and only a MAC of the shape
+.Sy static-mac
+of
+.Xr crate 5
+gives it
+.Pq Li 58:9c:fc:xx:xx:xa ,
+and answers 409 for a MAC another interface of the host has or a bridge
+has learned on another member: a member with the router's MAC took the
+router's frames off a shared bridge.
 The privops audit of 1.1.126 lists what is still open in TODO \(sc1.
 .El
 .Sh SEE ALSO

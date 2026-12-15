@@ -743,7 +743,36 @@ std::string execFailurePrefix(const std::string &argv0);
 // while the process is being traced or ktraced: crated itself is).
 // Built by the parent before the fork.
 std::string enterJailFailure(unsigned jid, bool traceCtl);
-std::string validateSetIfaceMac(const SetIfaceMacReq &r);
+// 1.1.133: `perUser` — the privops audit of 1.1.126. if_bridge hands a
+// frame addressed to any member's own MAC to that member's host input
+// instead of forwarding it, and drops one that comes FROM such a MAC
+// ("we sent it"): a tenant's host-side epair half with the router's MAC
+// cut the router off for everyone on a shared bridge (another jail's
+// MAC, that jail). A per-user caller sets a MAC on its epair a halves
+// only, and only one of the shape crate's static-mac gives them
+// (RunNet::generateStaticMac: 58:9c:fc:xx:xx:xa). The jail-side half is
+// the jail's root's anyway (PRIV_NET_SETLLADDR in a vnet jail).
+std::string validateSetIfaceMac(const SetIfaceMacReq &r, bool perUser = false);
+
+// 1.1.133: "aa:bb:cc:dd:ee:ff" in lower case from either separator and
+// any case; "" when `mac` is not six hex octets.
+std::string normalizeMac(const std::string &mac);
+
+// 1.1.133: a station a bridge has learned: `ifconfig <bridge> addr` gives
+// one line per entry, "<mac> Vlan<N> <member> <expire> flags=...".
+struct LearnedMac {
+  std::string bridge;
+  std::string mac;      // normalized
+  std::string member;
+};
+std::vector<LearnedMac> parseBridgeAddrs(const std::string &bridge, const std::string &ifconfigAddrOutput);
+
+// 1.1.133: why `mac` may not go on `ifname` for a per-user caller: it is
+// the MAC of another interface of the host (`hostMacs`: name, MAC) or a
+// bridge has learned it on another member. "" when it is free.
+std::string macInUseRefusal(const std::string &ifname, const std::string &mac,
+                            const std::vector<std::pair<std::string, std::string>> &hostMacs,
+                            const std::vector<LearnedMac> &learned);
 std::string validateDeleteIpfwNat(const DeleteIpfwNatReq &r);
 std::string validateCreateBridge(const CreateBridgeReq &r);
 std::string validateAcquireFwLease(const AcquireFwLeaseReq &r);
