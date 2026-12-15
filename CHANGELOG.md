@@ -49,6 +49,14 @@ off.
   - a MAC the bridge has learned on another port;
   - the b half;
   - another of its epairs' MAC.
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - **On 1.1.132's code.** crated answered 200 to all four. `epair0a`
+    took the uplink's MAC (`vtnet0`) and a MAC `bridge0` had learned on
+    `epair2a`. `epair0b` took a MAC, and `epair1a` took `epair0a`'s.
+  - **With the fix.** 400 for the uplink's MAC and for `epair0b`. 409
+    for the learned MAC ("a station bridge0 has learned on epair2a") and
+    for `epair0a`'s ("the MAC of epair0a on this host"). 200 for a free
+    static-mac MAC, and again for `epair0a`'s own.
 - **Docs.** crated.8, trust-model.md / .uk.md; TODO (the item is gone,
   the LOW one is new).
 
