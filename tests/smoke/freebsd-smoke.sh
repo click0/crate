@@ -17,7 +17,8 @@
 #   sudo sh tests/smoke/freebsd-smoke.sh root            crate run / logs / stop as root
 #   sudo sh tests/smoke/freebsd-smoke.sh crated <user>   crated with the privops socket; <user> in its group
 #   sh tests/smoke/freebsd-smoke.sh user                 the same as <user>, in a NEW login (the group);
-#                                                        sudo -n for the host side of its exec_in_jail check
+#                                                        sudo -n for the host side of its exec_in_jail and
+#                                                        set_iface_mac checks; cc and libnv for privops-req
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
 #   sudo sh tests/smoke/freebsd-smoke.sh report          the logs (after a failure)
 
@@ -107,6 +108,60 @@ untraced() {
   [ "$_st" != none ] || fail "no exec_in_jail child waited in jail $_j"
   [ "$_st" = disabled ] || fail "exec_in_jail's child is traceable in the jail before execve (trace: $_st)"
   [ "$_crc" = 0 ] && grep -q console-ok "$D/user/console.log" || fail "crate console $_j exited with $_crc"
+}
+
+# macs: 1.1.133 — the MAC a tenant puts on its host-side epair half.
+# if_bridge takes a frame addressed to a member's own MAC for that member
+# and drops one sent from such a MAC; up to 1.1.132 set_iface_mac took any
+# unicast MAC from a tenant (the router's, another jail's), and its epair
+# half on a shared bridge cut that station off. As the tenant, through
+# privops-req: the uplink's MAC, a MAC a bridge has learned on another
+# port and the b half are refused; a static-mac-shaped MAC no one has is
+# taken, and then no other epair of the tenant's gets it.
+macs() {
+  sudo -n true 2> /dev/null || fail "the set_iface_mac check needs sudo -n for the host side"
+  say "set_iface_mac from $(id -un): crate's static-mac shape, an epair a half, no one else's MAC"
+  _q=$D/user/privops-req _s=/var/run/crate/crated-privops.sock
+  cc -Wall -Werror -o "$_q" tests/smoke/privops-req.c -lnv || fail "cannot build privops-req"
+  _pa=$("$_q" "$_s" verb=create_epair | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
+  _pb=$("$_q" "$_s" verb=create_epair | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
+  [ -n "$_pa" ] && [ -n "$_pb" ] || fail "create_epair from $(id -un) failed"
+  # the uplink, and a station a bridge has learned: an ARP from a host
+  # epair half, which then takes another MAC — only the bridge has it
+  _up=$(route -n get default | awk '/interface:/ { print $2 }')
+  _upmac=$(ifconfig "$_up" ether | awk '/ether/ { print $2; exit }')
+  [ -n "$_upmac" ] || fail "no MAC of the uplink ($_up)"
+  _ra=$(sudo -n ifconfig epair create)
+  _rb=${_ra%a}b
+  _br=$(sudo -n ifconfig bridge create)
+  _st=58:9c:fc:5e:0e:0a
+  sudo -n ifconfig "$_ra" up
+  sudo -n ifconfig "$_br" addm "$_ra" up
+  sudo -n ifconfig "$_rb" ether "$_st"
+  sudo -n ifconfig "$_rb" inet 192.0.2.1/24 up
+  sudo -n ping -c 2 -t 3 192.0.2.2 > /dev/null 2>&1 || true
+  sudo -n ifconfig "$_rb" ether 58:9c:fc:5e:0e:1a
+  echo "uplink $_up $_upmac; $_br has learned:"
+  sudo -n ifconfig "$_br" addr
+  _bad=
+  mac() {   # mac <status, or !200> <ifname> <mac>
+    _r=$("$_q" "$_s" verb=set_iface_mac ifname="$2" mac="$3")
+    echo "set_iface_mac $2 $3: $_r"
+    case "$1" in
+    '!200') [ "${_r%% *}" != 200 ] || _bad="$_bad $2=$3" ;;
+    *)      [ "${_r%% *}" = "$1" ] || _bad="$_bad $2=$3" ;;
+    esac
+  }
+  mac 400 "$_pa" "$_upmac"                   # the router's: not crate's shape
+  mac 409 "$_pa" "$_st"                      # learned by $_br on $_ra
+  mac '!200' "${_pa%a}b" 58:9c:fc:5e:0e:2b   # the jail-side half
+  mac 200 "$_pa" 58:9c:fc:5e:0e:2a
+  mac 409 "$_pb" 58:9c:fc:5e:0e:2a           # $_pa's now
+  mac 200 "$_pa" 58:9c:fc:5e:0e:2a           # its own
+  for _i in "$_pa" "$_pb"; do "$_q" "$_s" verb=teardown_iface ifname="$_i"; done
+  sudo -n ifconfig "$_br" destroy
+  sudo -n ifconfig "$_ra" destroy
+  [ -z "$_bad" ] || fail "set_iface_mac answered otherwise for:$_bad"
 }
 
 # run_and_stop <jails dir> <console log> <run log>: one detached
@@ -242,6 +297,7 @@ user)
   id -Gn | tr ' ' '\n' | grep -qx "$GROUP" || fail "$(id -un) is not in $GROUP in this login"
   say "crate run as $(id -un) (uid $(id -u)) through privops"
   run_and_stop "/var/run/crate/$(id -u)" "/var/run/crate/$(id -u)/logs/$NAME/console.log" "$D/user/run.log"
+  macs
   ;;
 
 clean)
