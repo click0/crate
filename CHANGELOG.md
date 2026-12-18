@@ -36,6 +36,17 @@ What changes:
   `tests/smoke/repro`.
 - **CLAUDE.md** says to reproduce this way, and to try a new check
   locally (its logic under `dash`) before CI.
+- **Verified.**
+  - Locally, the verdict logic ran under `dash` against canned answers:
+    15 cases, on fixed and on old code, with and without the file, and
+    with broken answers.
+  - In CI (FreeBSD 14.4 smoke), one commit named both checks and turned
+    both fixes off. The run was green with two notices:
+    - `untraced`: "reproduced … (trace: enabled, no debugger)";
+    - `macs`: "reproduced … set_iface_mac took … what it must refuse"
+      (four MACs).
+
+    The next commit took the file and the switches out.
 
 ## [1.1.133] — 2026-12-15
 
