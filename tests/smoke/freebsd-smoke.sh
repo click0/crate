@@ -21,6 +21,9 @@
 #                                                        set_iface_mac checks; cc and libnv for privops-req
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
 #   sudo sh tests/smoke/freebsd-smoke.sh report          the logs (after a failure)
+#
+# A commit with tests/smoke/repro reproduces bugs on the code before their
+# fix instead (1.1.134; see REPRO below).
 
 set -eu
 
@@ -56,6 +59,27 @@ findjail() {
 nojail()  { ! jls -j "$1" > /dev/null 2>&1; }
 gone()    { ! kill -0 "$1" 2> /dev/null; }
 logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
+
+# 1.1.134: reproducing a bug on the code before its fix. The check of a
+# fix is first run on the old code, to see that it catches the bug; up to
+# 1.1.133 that was a red run, and every red run mails the owner. Now a
+# commit with tests/smoke/repro (check names, one per line: untraced,
+# macs) runs those checks the other way round: a check that sees the
+# bug passes with "reproduced", one that sees the fix fails. A check
+# that cannot tell (it broke) fails either way. The file goes with the
+# fix; release.yml refuses a tree that has it.
+REPRO=tests/smoke/repro
+reproing() { [ -f "$REPRO" ] && sed 's/#.*//' "$REPRO" | awk '{ print $1 }' | grep -qx "$1"; }
+# vulnerable <check> <what>: the check saw the bug
+vulnerable() {
+  reproing "$1" || fail "$2"
+  echo "reproduced ($1): $2"
+  echo "::notice::smoke: reproduced ($1): $2"
+}
+# fixed <check>: the check saw the fix
+fixed() {
+  ! reproing "$1" || fail "$1 is in $REPRO but sees the fix: nothing reproduced (the file goes with the fix)"
+}
 
 # parked <jid>: _ppid, a child of crated's waiting in that jail
 parked() {
@@ -106,8 +130,12 @@ untraced() {
   [ "$_mketc" = 0 ] || sudo -n rmdir "$_t/etc"
   cat "$D/user/console.log"
   [ "$_st" != none ] || fail "no exec_in_jail child waited in jail $_j"
-  [ "$_st" = disabled ] || fail "exec_in_jail's child is traceable in the jail before execve (trace: $_st)"
   [ "$_crc" = 0 ] && grep -q console-ok "$D/user/console.log" || fail "crate console $_j exited with $_crc"
+  case "$_st" in
+  disabled) fixed untraced ;;
+  enabled*) vulnerable untraced "exec_in_jail's child is traceable in the jail before execve (trace: $_st)" ;;
+  *)        fail "proccontrol on pid $_ppid answered '$_st'" ;;
+  esac
 }
 
 # macs: 1.1.133 — the MAC a tenant puts on its host-side epair half.
@@ -143,14 +171,22 @@ macs() {
   sudo -n ifconfig "$_rb" ether 58:9c:fc:5e:0e:1a
   echo "uplink $_up $_upmac; $_br has learned:"
   sudo -n ifconfig "$_br" addr
-  _bad=
+  _bad= _took=
   mac() {   # mac <status, or !200> <ifname> <mac>
     _r=$("$_q" "$_s" verb=set_iface_mac ifname="$2" mac="$3")
     echo "set_iface_mac $2 $3: $_r"
+    _got=${_r%% *}
     case "$1" in
-    '!200') [ "${_r%% *}" != 200 ] || _bad="$_bad $2=$3" ;;
-    *)      [ "${_r%% *}" = "$1" ] || _bad="$_bad $2=$3" ;;
+    '!200') [ "$_got" != 200 ] && return ;;
+    *)      [ "$_got" = "$1" ] && return ;;
     esac
+    # a refusal answered with 200 is the bug (1.1.132 and before);
+    # any other answer, a broken check or crated
+    if [ "$1" != 200 ] && [ "$_got" = 200 ]; then
+      _took="$_took $2=$3"
+    else
+      _bad="$_bad $2=$3:$_got"
+    fi
   }
   mac 400 "$_pa" "$_upmac"                   # the router's: not crate's shape
   mac 409 "$_pa" "$_st"                      # learned by $_br on $_ra
@@ -162,6 +198,11 @@ macs() {
   sudo -n ifconfig "$_br" destroy
   sudo -n ifconfig "$_ra" destroy
   [ -z "$_bad" ] || fail "set_iface_mac answered otherwise for:$_bad"
+  if [ -n "$_took" ]; then
+    vulnerable macs "set_iface_mac took from $(id -un) what it must refuse:$_took"
+  else
+    fixed macs
+  fi
 }
 
 # run_and_stop <jails dir> <console log> <run log>: one detached
@@ -296,6 +337,7 @@ user)
   [ "$(id -u)" != 0 ] || fail "user runs as an unprivileged user"
   id -Gn | tr ' ' '\n' | grep -qx "$GROUP" || fail "$(id -un) is not in $GROUP in this login"
   say "crate run as $(id -un) (uid $(id -u)) through privops"
+  [ ! -f "$REPRO" ] || echo "::notice::smoke: $REPRO — reproducing on the code before the fix: $(sed 's/#.*//' "$REPRO" | awk '{ print $1 }' | tr '\n' ' ')"
   run_and_stop "/var/run/crate/$(id -u)" "/var/run/crate/$(id -u)/logs/$NAME/console.log" "$D/user/run.log"
   macs
   ;;

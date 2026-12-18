@@ -2940,7 +2940,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       PrivOpsPure::SetIfaceMacReq r;
       if (auto e = PrivOpsNvPure::parseSetIfaceMac(m, r); !e.empty())
         return {400, PrivOpsWirePure::formatParseError(e)};
-      const bool perUser = rootlessPerUser && operatorUid > 0;   // 1.1.133
+      const bool perUser = false;   // TEMPORARY (1.1.134 repro check)
       if (auto e = PrivOpsPure::validateSetIfaceMac(r, perUser); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
       return handleSetIfaceMac(r, perUser);

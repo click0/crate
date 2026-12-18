@@ -542,9 +542,7 @@ void unregisterActivePd(int slot) {
 } // anon
 
 Attach attachUntraceable(int jid) {
-  int ctl = PROC_TRACE_CTL_DISABLE;
-  if (::procctl(P_PID, ::getpid(), PROC_TRACE_CTL, &ctl) == -1)
-    return Attach::TraceCtlFailed;
+  // TEMPORARY (1.1.134 repro check): tracing left on
   if (::jail_attach(jid) == -1)
     return Attach::AttachFailed;
   return Attach::Ok;
