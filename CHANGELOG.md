@@ -6,6 +6,48 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.134] — 2026-12-18
+
+**The FreeBSD smoke test reproduces a bug on the code before its fix with
+a green run, not a red one.** Seven smoke runs failed in a week, and each
+failed run mails the owner. None was on `main` or in a release: all came
+from the work on 1.1.132 and 1.1.133, on their pull requests.
+- Two were deliberate. A fix's new check ran first on the code before
+  the fix, to show that it catches the bug, and so the run went red.
+- Five were the 1.1.132 check being debugged in CI. There is no other
+  FreeBSD to run it on:
+  - `ps -J` did not filter by jail;
+  - the FIFO did not hold the child, because libutil skips a
+    `login.conf` that is not root's;
+  - a temporary diagnostic's `timeout` exited 124.
+
+What changes:
+- **`tests/smoke/repro`.** A commit with this file runs the checks it
+  names (`untraced`, `macs`) the other way round:
+  - a check that sees the bug passes, with a "reproduced" notice;
+  - a check that sees the fix fails, so the file cannot stay behind by
+    mistake;
+  - a check that cannot tell, because it broke, fails either way.
+
+  Each check now tells these three outcomes apart. `untraced`: trace
+  `disabled`, `enabled…`, or anything else. `macs`: a refusal answered
+  with 200 is the bug; any other wrong answer is a broken check.
+- **`release.yml`** refuses to release a tree that has
+  `tests/smoke/repro`.
+- **CLAUDE.md** says to reproduce this way, and to try a new check
+  locally (its logic under `dash`) before CI.
+- **Verified.**
+  - Locally, the verdict logic ran under `dash` against canned answers:
+    15 cases, on fixed and on old code, with and without the file, and
+    with broken answers.
+  - In CI (FreeBSD 14.4 smoke), one commit named both checks and turned
+    both fixes off. The run was green with two notices:
+    - `untraced`: "reproduced … (trace: enabled, no debugger)";
+    - `macs`: "reproduced … set_iface_mac took … what it must refuse"
+      (four MACs).
+
+    The next commit took the file and the switches out.
+
 ## [1.1.133] — 2026-12-15
 
 **`set_iface_mac` from a per-user caller takes only crate's static-mac

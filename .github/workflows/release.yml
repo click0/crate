@@ -156,6 +156,12 @@ jobs:
           fi
           # port/Makefile PORTVERSION and the CHANGELOG section must agree too.
           make check-version
+          # 1.1.134: tests/smoke/repro turns smoke checks round — they pass
+          # on the bug (tests/smoke/freebsd-smoke.sh). It never ships.
+          if [ -e tests/smoke/repro ]; then
+            echo "::error::tests/smoke/repro is in the tree: its smoke checks pass on the bug they check for"
+            exit 1
+          fi
 
       - name: Build release notes from CHANGELOG.md
         id: notes
