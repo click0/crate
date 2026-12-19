@@ -621,6 +621,27 @@ ATF_TEST_CASE_BODY(configure_iface_requires_at_least_one_addr) {
   ATF_REQUIRE_EQ(validateConfigureIface(r), std::string());
 }
 
+// 1.1.135: a per-user caller moves the b half of its epair; the a half
+// stays on the host, where its epair quota counts the pair
+ATF_TEST_CASE_WITHOUT_HEAD(configure_iface_per_user_moves_the_b_half);
+ATF_TEST_CASE_BODY(configure_iface_per_user_moves_the_b_half) {
+  ConfigureIfaceReq r;
+  r.jid = 7;
+  r.ifname = "epair3b";
+  ATF_REQUIRE_EQ(validateConfigureIface(r, true), std::string());
+  r.bridge = "bridge7";
+  ATF_REQUIRE_EQ(validateConfigureIface(r, true), std::string());
+  r.ifname = "epair3a";
+  ATF_REQUIRE(validateConfigureIface(r, true).find("b half") != std::string::npos);
+  ATF_REQUIRE_EQ(validateConfigureIface(r), std::string());   // root / the HTTP path
+  r.bridge.clear();
+  ATF_REQUIRE(!validateConfigureIface(r, true).empty());
+  ATF_REQUIRE_EQ(validateConfigureIface(r), std::string());
+  // not an epair: authz decides (a per-user caller owns epairs only)
+  r.ifname = "vtnet1";
+  ATF_REQUIRE_EQ(validateConfigureIface(r, true), std::string());
+}
+
 ATF_TEST_CASE_WITHOUT_HEAD(configure_iface_validates_mac);
 ATF_TEST_CASE_BODY(configure_iface_validates_mac) {
   ConfigureIfaceReq r;
@@ -1649,6 +1670,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, attach_zfs_requires_jid_and_dataset);
   ATF_ADD_TEST_CASE(tcs, configure_iface_requires_at_least_one_addr);
   ATF_ADD_TEST_CASE(tcs, configure_iface_validates_mac);
+  ATF_ADD_TEST_CASE(tcs, configure_iface_per_user_moves_the_b_half);   // 1.1.135
   ATF_ADD_TEST_CASE(tcs, add_pf_rule_requires_anchor_and_text);
   ATF_ADD_TEST_CASE(tcs, pf_ruleset_multi_line);
   ATF_ADD_TEST_CASE(tcs, add_ipfw_rule_validates_set_number_action);

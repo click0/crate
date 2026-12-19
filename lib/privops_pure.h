@@ -697,7 +697,11 @@ std::string validateSetRctl(const SetRctlReq &r);
 std::string validateClearRctl(const ClearRctlReq &r);
 std::string validateAttachZfs(const AttachZfsReq &r);
 std::string validateDetachZfs(const DetachZfsReq &r);
-std::string validateConfigureIface(const ConfigureIfaceReq &r);
+// 1.1.135: `perUser` — an epair half a per-user caller moves into a jail
+// is the b half. The a half stays on the host, where the epair quota
+// (IfaceOwnerRegistry::pairsOwnedBy) finds the pair: with the a half in a
+// jail the registry took the pair for gone and stopped counting it.
+std::string validateConfigureIface(const ConfigureIfaceReq &r, bool perUser = false);
 std::string validateTeardownIface(const TeardownIfaceReq &r);
 std::string validateAddPfRule(const AddPfRuleReq &r);
 std::string validateRemovePfRule(const RemovePfRuleReq &r);

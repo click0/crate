@@ -311,6 +311,11 @@ remain uid-blind; the gate runs ahead of them.
 > the host has or a bridge has learned on another port: a tenant's epair
 > with the router's MAC cut the router off the shared bridge for every
 > jail there (if_bridge keeps a frame for a member's own MAC).
+> Since 1.1.135 the epair and bridge quotas hold. A tenant's epair
+> stays counted (only its b half goes into a jail). Only real bridges
+> of the host count as its bridges, not any interface with its mark in
+> the description. A name in use no longer leaves an uncounted bridge
+> behind. Requests side by side no longer pass a quota together.
 > 1.1.125 put the data plane between tenants in place: a NAT-mode jail
 > sends only from its own address and is not forwarded into another
 > jail's epair, and its epair is a `private` member of the shared

@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 #define ERR(msg...) ERR2("ifconfig", msg)
@@ -345,11 +346,29 @@ void createNamedInterface(const std::string &name) {
     // Fall through to ifconfig(8).
   }
 #endif
-  // 1.1.82: BridgePure::createArgv — "crate0" is `bridge create name crate0`
-  std::vector<std::string> argv{CRATE_PATH_IFCONFIG};
-  for (const auto &a : BridgePure::createArgv(name)) argv.push_back(a);
-  // (output read and dropped: `ifconfig bridge create name X` prints X)
-  Util::execCommandGetOutput(argv, "create named interface");
+  // 1.1.82: `ifconfig crate0 create` is EINVAL — only bridge<N> is a
+  // cloner name (BridgePure::createArgv)
+  if (BridgePure::isClonerName(name)) {
+    // (output read and dropped: `ifconfig bridge7 create` prints bridge7)
+    Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, name, "create"}, "create named interface");
+    return;
+  }
+  // 1.1.135: in two steps, so a failed rename takes the new bridge with
+  // it. `ifconfig bridge create name X` on a name in use made bridgeN,
+  // failed at `name`, exited before printing bridgeN, and left it on the
+  // host.
+  const std::string made = BridgePure::createdName(
+      Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, "bridge", "create"}, "create a bridge"));
+  if (made.empty())
+    throw std::runtime_error("ifconfig bridge create: no bridge<N> in its output");
+  try {
+    // (output read and dropped: `name` prints the new name)
+    Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, made, "name", name}, "rename the new bridge");
+  } catch (...) {
+    try { Util::execCommand({CRATE_PATH_IFCONFIG, made, "destroy"}, "destroy the new bridge"); }
+    catch (...) {}
+    throw;
+  }
 }
 
 }

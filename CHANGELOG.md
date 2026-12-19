@@ -6,6 +6,73 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.135] — 2026-12-19
+
+**The epair and bridge quotas of a per-user caller hold (TODO §1 MED,
+from the privops audit of 1.1.126).** Since 1.1.124 `rootless.quotas`
+caps the live epair pairs and the bridges a tenant holds. Four ways
+past them are closed:
+
+- **An epair whose a half went into a jail stopped counting.** The
+  owner registry counts a pair by its a half on the host. A tenant's
+  `configure_iface` could move the a half into its jail. The pair then
+  looked gone, and the tenant could make another.
+  - Now a per-user caller moves only the b half of its epair
+    (`validateConfigureIface(r, perUser)`, 400 otherwise). crate itself
+    never moved an a half.
+  - Root and the HTTP path are unchanged. A tenant can no longer put
+    both halves of one pair into jails.
+- **`create_bridge` on a name in use left a bridge behind.**
+  `ifconfig bridge create name X` made `bridgeN`, then failed at the
+  rename and exited before printing `bridgeN`. That unmarked bridge
+  stayed on the host, outside the quota.
+  - `create_bridge` now answers 409 `exists` for a name in use, for
+    every caller.
+  - `IfconfigOps::createNamedInterface` makes such a bridge in two
+    steps. A failed rename destroys the new bridge.
+- **A mark on any interface counted as a bridge.** The tenant's mark
+  in an interface description (`crate-auto-bridge-u<uid>`) counted
+  against its bridge quota, whatever the interface was. A jail's root
+  can write one on an epair half that comes back to the host, so one
+  tenant could use up another's quota.
+  - Only the host's bridges count now:
+    `BridgePure::bridgesMarkedFor(…, kernelBridges)`, one per
+    interface block.
+  - A bridge is known by the kernel's interface type: `ifi_type
+    IFT_BRIDGE` from getifaddrs(3). The link address says `IFT_ETHER`.
+- **Requests side by side passed a quota together.** Each counted the
+  same holdings before any of them was recorded. The count and what it
+  counts now run under one lock: for `create_epair` up to the pair's
+  entry in the owner registry, and for `create_bridge` up to its mark.
+- **What stays open.**
+  - The resource limits stay a MED item in TODO §1: the loginclass
+    umbrella for `exec_in_jail`'s children, `clear_rctl` /
+    `set_jail_cpuset`, and `mount_tmpfs` sizes.
+  - A bridge made in a jail's vnet comes back through
+    `reclaim_iface_from_vnet` / `destroy_jail` with any mark its root
+    wrote, and it is a real bridge. That is the reclaim item of the same
+    list.
+- **Smoke test: `quotas`.** The crated.conf of the smoke test sets
+  `quotas: {epairs: 2, bridges: 1}`. The tenant then asks, through
+  privops-req:
+  - for a bridge under root's name in use (`crate77`);
+  - for a bridge while `lo77` carries its mark;
+  - to move its epair's a half into its jail, then for two more pairs;
+  - for six pairs at once.
+  The privops-req build moved into a shared `req` helper. The verdict
+  logic ran locally under `dash` against stand-ins for the old and the
+  new crated, as CLAUDE.md now asks.
+- **Verified in CI (FreeBSD 14.4 smoke).** On the code of 1.1.134,
+  with `tests/smoke/repro` naming `quotas`, the run was green and
+  reproduced all five:
+  - `crate77`: 500, and `bridge1` stayed on the host;
+  - `lo77` with the mark: 429 at 0 bridges;
+  - the a half: 409, after it had moved into the jail;
+  - the third pair against a quota of 2: 200;
+  - six at once: 3 passed.
+- **Docs.** crated.8, trust-model.md / .uk.md; TODO (the quota half of
+  the item is gone, the limits stay).
+
 ## [1.1.134] — 2026-12-18
 
 **The FreeBSD smoke test reproduces a bug on the code before its fix with
