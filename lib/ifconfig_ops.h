@@ -71,6 +71,8 @@ std::string createVlan(const std::string &parentIface, int vlanId);
 // or a fully-specified name ("bridge17"). The latter is used by
 // `auto_create_bridge` so the resulting interface matches what the
 // spec asked for.
+// 1.1.135: another name (crate0) is `ifconfig bridge create` and then
+// `ifconfig bridgeN name <name>`; a failed rename destroys bridgeN.
 void createNamedInterface(const std::string &name);
 
 }

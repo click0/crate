@@ -21,6 +21,13 @@ std::vector<std::string> createArgv(const std::string &name) {
   return {"bridge", "create", "name", name};
 }
 
+std::string createdName(const std::string &out) {
+  std::istringstream is(out);
+  std::string w, extra;
+  if (!(is >> w) || (is >> extra) || !isClonerName(w)) return "";
+  return w;
+}
+
 std::string createCommandArgs(const std::string &name) {
   std::string s;
   for (const auto &a : createArgv(name)) s += (s.empty() ? "" : " ") + a;
@@ -136,12 +143,38 @@ bool joinsPrivately(const std::string &ifconfigOutput, uint32_t uid) {
   return !(autoMark(ifconfigOutput, owner) == AutoMark::Owned && owner == uid);
 }
 
-size_t bridgesMarkedFor(const std::string &ifconfigAll, uint32_t uid) {
-  if (uid == 0) return 0;
+std::vector<std::string> interfacesMarkedFor(const std::string &ifconfigAll, uint32_t uid) {
+  std::vector<std::string> out;
+  if (uid == 0) return out;
   const std::string mark = autoBridgeDescription(uid);
+  std::istringstream is(ifconfigAll);
+  std::string line, current;
+  bool counted = false;
+  while (std::getline(is, line)) {
+    if (line.empty()) continue;
+    if (line[0] != ' ' && line[0] != '\t') {   // "<name>: flags=..." opens a block
+      const auto colon = line.find(':');
+      current = colon == std::string::npos ? std::string() : line.substr(0, colon);
+      counted = false;
+      continue;
+    }
+    std::istringstream ls(line);
+    std::string key, value, extra;
+    if (current.empty() || counted || !(ls >> key >> value) || (ls >> extra)) continue;
+    if (key == "description:" && value == mark) {
+      out.push_back(current);
+      counted = true;
+    }
+  }
+  return out;
+}
+
+size_t bridgesMarkedFor(const std::string &ifconfigAll, uint32_t uid,
+                        const std::vector<std::string> &kernelBridges) {
   size_t n = 0;
-  for (const auto &w : wordsOfLines(ifconfigAll))
-    if (w.size() == 2 && w[0] == "description:" && w[1] == mark) n++;
+  for (const auto &name : interfacesMarkedFor(ifconfigAll, uid))
+    for (const auto &b : kernelBridges)
+      if (b == name) { n++; break; }
   return n;
 }
 

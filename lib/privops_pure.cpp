@@ -709,9 +709,15 @@ std::string validateDetachZfs(const DetachZfsReq &r) {
   return "";
 }
 
-std::string validateConfigureIface(const ConfigureIfaceReq &r) {
+std::string validateConfigureIface(const ConfigureIfaceReq &r, bool perUser) {
   if (r.jid < 1) return "jid must be >= 1";
   if (auto e = validateIfaceName(r.ifname); !e.empty()) return "ifname: " + e;
+  // 1.1.135: the jail side only (authz lets a per-user caller name its
+  // own epair halves and nothing else)
+  unsigned unit = 0;
+  if (perUser && RunPure::epairUnit(r.ifname, unit) && r.ifname.back() != 'b')
+    return "ifname: a per-user caller moves the b half of its epair into a jail, not " + r.ifname
+           + " (the a half stays on the host)";
   if (!r.bridge.empty()) {
     if (auto e = validateIfaceName(r.bridge); !e.empty()) return "bridge: " + e;
   }

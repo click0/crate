@@ -1147,7 +1147,10 @@ DispatchResult parseValidateAndDispatch(PrivOpsPure::Verb v,
     case Verb::DetachZfs:
       return runVerb<DetachZfsReq>(body, v, parseDetachZfs, validateDetachZfs);
     case Verb::ConfigureIface:
-      return runVerb<ConfigureIfaceReq>(body, v, parseConfigureIface, validateConfigureIface);
+      // 1.1.135: validateConfigureIface took a second (perUser) param;
+      // the HTTP/admin wire transport is never per-user.
+      return runVerb<ConfigureIfaceReq>(body, v, parseConfigureIface,
+                                        [](const ConfigureIfaceReq &r) { return validateConfigureIface(r); });
     case Verb::TeardownIface:
       return runVerb<TeardownIfaceReq>(body, v, parseTeardownIface, validateTeardownIface);
     case Verb::AddPfRule:

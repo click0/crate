@@ -26,9 +26,14 @@ extern const char *const kAutoBridgeDescription;
 // {"bridge7", "create"} for a cloner name, {"bridge", "create", "name",
 // "crate0"} for any other — `ifconfig crate0 create` is "SIOCIFCREATE2:
 // Invalid argument", which is what `mode: auto` ran on a host without
-// default_bridge.
+// default_bridge. 1.1.135: what an operator types (createCommandArgs);
+// IfconfigOps::createNamedInterface runs the second form in two steps.
 std::vector<std::string> createArgv(const std::string &name);
 bool isClonerName(const std::string &name);   // bridge<N>
+
+// 1.1.135: the bridge `ifconfig bridge create` printed ("bridge5\n"), or
+// "" when its output is not one cloner name
+std::string createdName(const std::string &ifconfigCreateOutput);
 // createArgv joined with spaces, for a message
 std::string createCommandArgs(const std::string &name);
 
@@ -118,6 +123,16 @@ std::string rootJoinRefusal(const std::string &bridge, const std::string &ifconf
 
 // 1.1.124: from `ifconfig -a`, how many interfaces carry the mark of
 // `uid`'s own bridges (autoBridgeDescription(uid), uid > 0).
-size_t bridgesMarkedFor(const std::string &ifconfigAll, uint32_t uid);
+// 1.1.135: only those named in `kernelBridges` — the host's interfaces of
+// the bridge type (IFT_BRIDGE, from the kernel, not from a name, a group
+// or a description). A description is anyone's to write who holds the
+// interface: an epair half back from a jail, with another tenant's mark
+// set by the jail's root, counted against that tenant's quota.
+size_t bridgesMarkedFor(const std::string &ifconfigAll, uint32_t uid,
+                        const std::vector<std::string> &kernelBridges);
+
+// 1.1.135: the interfaces of `ifconfig -a` whose own block carries `uid`'s
+// mark (uid > 0), in output order
+std::vector<std::string> interfacesMarkedFor(const std::string &ifconfigAll, uint32_t uid);
 
 } // namespace BridgePure

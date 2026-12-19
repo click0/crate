@@ -64,6 +64,7 @@ extern "C" {
 #include <sys/socket.h>
 #include <net/if.h>
 #include <net/if_dl.h>
+#include <net/if_types.h>   // 1.1.135: IFT_BRIDGE
 #include <ifaddrs.h>
 #endif
 #include <cstdio>
@@ -760,8 +761,16 @@ void setDevfsRulesetAllowList(const std::vector<unsigned> &rulesets) {
 size_t epairPairsOwnedBy(uint32_t uid);
 bool jidOwnedBy(unsigned jid, uint32_t uid);
 bool ifaceOwnedBy(const std::string &ifname, uint32_t uid);   // 1.1.130
+void recordEpairOwner(const std::string &a, const std::string &b, uint32_t uid);   // 1.1.135
 
-namespace { unsigned g_quotaEpairs = 64, g_quotaBridges = 8, g_quotaFwSlots = 64; }
+namespace {
+unsigned g_quotaEpairs = 64, g_quotaBridges = 8, g_quotaFwSlots = 64;
+// 1.1.135: a quota's count and what it counts are one step — two requests
+// of the same tenant counted the same holdings and passed the quota
+// together (create_epair, create_bridge; the fw slots count in the
+// lease registry, under its own lock)
+std::mutex g_quotaMutex;
+}
 
 void setQuotas(unsigned epairs, unsigned bridges, unsigned fwSlots) {
   g_quotaEpairs = epairs;
@@ -782,9 +791,12 @@ std::optional<DispatchResult> quotaRefusal(const char *what, const char *key, si
 
 DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &/*r*/, uint32_t uid, bool perUser) {
   // 1.1.124: the live pairs a per-user caller created, reconciled first
-  if (perUser)
+  std::unique_lock<std::mutex> quotaLock(g_quotaMutex, std::defer_lock);
+  if (perUser) {
+    quotaLock.lock();   // 1.1.135: until the pair is on the books
     if (auto refused = quotaRefusal("epair pairs", "epairs", epairPairsOwnedBy(uid), g_quotaEpairs, uid))
       return *refused;
+  }
   std::pair<std::string, std::string> pair;
   try {
     pair = IfconfigOps::createEpair();
@@ -792,6 +804,9 @@ DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &/*r*/, uint3
     return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed",
                                                      e.what())};
   }
+  // 1.1.135: recorded here, under the quota's lock (the dispatcher's
+  // record after the reply came too late for a request running alongside)
+  if (perUser) recordEpairOwner(pair.first, pair.second, uid);
   // 1.1.128: a new pair carries no isolation of an earlier one of its unit
   EpairIsolation::releaseEpair(pair.first);
   return {200, PrivOpsWirePure::formatCreateEpairSuccess(pair.first,
@@ -1117,6 +1132,21 @@ bool hostLinkMacs(std::vector<std::pair<std::string, std::string>> &out) {
   return true;
 }
 
+// 1.1.135: the host's bridges by the kernel's interface type (if_data's
+// ifi_type: the link address of a bridge says IFT_ETHER, ether_ifattach
+// sets it). Neither a name, a group nor a description makes one.
+bool hostBridgeNames(std::vector<std::string> &out) {
+  out.clear();
+  struct ifaddrs *ifa = nullptr;
+  if (::getifaddrs(&ifa) != 0) return false;
+  for (auto *i = ifa; i; i = i->ifa_next)
+    if (i->ifa_addr && i->ifa_addr->sa_family == AF_LINK && i->ifa_data &&
+        ((const struct if_data *)i->ifa_data)->ifi_type == IFT_BRIDGE)
+      out.emplace_back(i->ifa_name);
+  ::freeifaddrs(ifa);
+  return true;
+}
+
 // 1.1.133: every station the host's bridges (the `bridge` interface
 // group, renamed ones included) have learned. A bridge that went away
 // meanwhile has none.
@@ -1206,12 +1236,24 @@ DispatchResult handleCreateBridge(const PrivOpsPure::CreateBridgeReq &r, uint32_
     if (auto e = BridgePure::ownCreateRefusal(r.name, poolBridge, g_bridgeAllowList); !e.empty())
       return {403, PrivOpsWirePure::formatHandlerError("forbidden", e)};
   }
-  // 1.1.124: the bridges a per-user caller made for itself (its mark)
+  // 1.1.135: a name that exists. The cloner's `create` failed on it (500),
+  // and `bridge create name X` made a new bridgeN, failed to rename it
+  // and left it behind, unmarked: outside the caller's quota.
+  if (::if_nametoindex(r.name.c_str()) != 0)
+    return {409, PrivOpsWirePure::formatHandlerError("exists", r.name + " exists already")};
+  // 1.1.124: the bridges a per-user caller made for itself (its mark).
+  // 1.1.135: on the host's bridges only (BridgePure::bridgesMarkedFor),
+  // and counted, made and marked under one lock.
+  std::unique_lock<std::mutex> quotaLock(g_quotaMutex, std::defer_lock);
   if (perUser && !r.poolGateway) {
+    quotaLock.lock();
+    std::vector<std::string> bridges;
+    if (!hostBridgeNames(bridges))
+      return {500, PrivOpsWirePure::formatHandlerError("getifaddrs_failed", std::strerror(errno))};
     std::string all;
     try { all = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, "-a"}, "list the interfaces"); }
     catch (const std::exception &) {}
-    if (auto refused = quotaRefusal("bridges", "bridges", BridgePure::bridgesMarkedFor(all, uid),
+    if (auto refused = quotaRefusal("bridges", "bridges", BridgePure::bridgesMarkedFor(all, uid, bridges),
                                     g_quotaBridges, uid))
       return *refused;
   }
@@ -2142,7 +2184,7 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
       PrivOpsPure::ConfigureIfaceReq r;
       if (auto e = PrivOpsWirePure::parseConfigureIface(body, r); !e.empty())
         return {400, PrivOpsWirePure::formatParseError(e)};
-      if (auto e = PrivOpsPure::validateConfigureIface(r); !e.empty())
+      if (auto e = PrivOpsPure::validateConfigureIface(r, rootlessPerUser && operatorUid > 0); !e.empty())   // 1.1.135
         return {400, PrivOpsWirePure::formatValidateError(e)};
       return handleConfigureIface(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.123
     }
@@ -2673,7 +2715,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       PrivOpsPure::ConfigureIfaceReq r;
       if (auto e = PrivOpsNvPure::parseConfigureIface(m, r); !e.empty())
         return {400, PrivOpsWirePure::formatParseError(e)};
-      if (auto e = PrivOpsPure::validateConfigureIface(r); !e.empty())
+      if (auto e = PrivOpsPure::validateConfigureIface(r, rootlessPerUser && operatorUid > 0); !e.empty())   // 1.1.135
         return {400, PrivOpsWirePure::formatValidateError(e)};
       return handleConfigureIface(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.123
     }
@@ -3032,6 +3074,14 @@ void setPerUserAuthzConfig(const PerUserEnvPure::Config &cfg) {
 // 1.1.124: for the quotas (declared ahead of handleCreateEpair)
 size_t epairPairsOwnedBy(uint32_t uid) {
   return g_ifaceOwnerRegistry ? g_ifaceOwnerRegistry->pairsOwnedBy(uid) : 0;
+}
+
+void recordEpairOwner(const std::string &a, const std::string &b, uint32_t uid) {
+  if (!g_ifaceOwnerRegistry) return;
+  try { g_ifaceOwnerRegistry->recordEpair(a, b, uid); }
+  catch (const std::exception &e) {
+    std::cerr << "privops: iface_owner_registry record(" << a << "): " << e.what() << std::endl;
+  }
 }
 
 bool ifaceOwnedBy(const std::string &ifname, uint32_t uid) {

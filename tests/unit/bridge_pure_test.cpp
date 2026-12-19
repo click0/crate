@@ -120,6 +120,13 @@ ATF_TEST_CASE_BODY(auto_bridge) {
   ATF_REQUIRE(createArgv("bridge7") == (std::vector<std::string>{"bridge7", "create"}));
   ATF_REQUIRE(createArgv("crate0") == (std::vector<std::string>{"bridge", "create", "name", "crate0"}));
   ATF_REQUIRE_EQ(createCommandArgs("crate0"), std::string("bridge create name crate0"));
+  // 1.1.135: what `ifconfig bridge create` printed
+  ATF_REQUIRE_EQ(createdName("bridge5\n"), std::string("bridge5"));
+  ATF_REQUIRE_EQ(createdName("bridge12"), std::string("bridge12"));
+  ATF_REQUIRE_EQ(createdName(""), std::string());
+  ATF_REQUIRE_EQ(createdName("crate0\n"), std::string());
+  ATF_REQUIRE_EQ(createdName("bridge5\nbridge6\n"), std::string());
+  ATF_REQUIRE_EQ(createdName("ifconfig: SIOCIFCREATE2: File exists\n"), std::string());
 
   // `ifconfig bridge0` on 14.5, two jails on a bridge crate made
   const std::string out =
@@ -213,22 +220,39 @@ ATF_TEST_CASE_BODY(per_user_bridge_join) {
   ATF_REQUIRE(joinRefusal("lan1", listed, "", 1002).empty());
 }
 
-// 1.1.124: an operator's own bridges, for its bridge quota
+// 1.1.124: an operator's own bridges, for its bridge quota. 1.1.135:
+// the host's bridges only (by the kernel's type), one count per block.
 ATF_TEST_CASE_WITHOUT_HEAD(bridges_marked_for_owner);
 ATF_TEST_CASE_BODY(bridges_marked_for_owner) {
   using namespace BridgePure;
+  using V = std::vector<std::string>;
   const std::string all =
     "vtnet0: flags=1008843<UP> metric 0 mtu 1500\n\tdescription: uplink\n"
     "bridge0: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge\n"
     "bridge7: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u1002\n"
+    "\tether 58:9c:fc:10:00:01\n"
     "bridge8: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u1002\n"
     "bridge9: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u10023\n"
-    "crate5: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u1003\n";
-  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 1002), 2u);
-  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 1003), 1u);
-  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 10023), 1u);
-  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 0), 0u);   // the shared ones count for nobody
-  ATF_REQUIRE_EQ(bridgesMarkedFor("", 1002), 0u);
+    "crate5: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u1003\n"
+    // marks on what is not a bridge: an epair half back from a jail, a
+    // bridge-looking name, a group (the jail's root wrote all three)
+    "epair4b: flags=8842<BROADCAST> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u1003\n"
+    "\tgroups: epair bridge\n"
+    "bridge44: flags=8842<BROADCAST> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u1003\n"
+    // a mark with something after it is no mark
+    "bridge10: flags=8843<UP> metric 0 mtu 1500\n\tdescription: crate-auto-bridge-u1002 x\n";
+  const V kernel{"bridge0", "bridge7", "bridge8", "bridge9", "crate5", "bridge10"};
+  ATF_REQUIRE(interfacesMarkedFor(all, 1002) == (V{"bridge7", "bridge8"}));
+  ATF_REQUIRE(interfacesMarkedFor(all, 1003) == (V{"crate5", "epair4b", "bridge44"}));
+  ATF_REQUIRE(interfacesMarkedFor(all, 0).empty());   // the shared ones count for nobody
+  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 1002, kernel), 2u);
+  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 1003, kernel), 1u);   // not epair4b, not bridge44
+  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 10023, kernel), 1u);
+  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 0, kernel), 0u);
+  ATF_REQUIRE_EQ(bridgesMarkedFor(all, 1002, V{}), 0u);
+  ATF_REQUIRE_EQ(bridgesMarkedFor("", 1002, kernel), 0u);
+  // a description line outside any block counts for nothing
+  ATF_REQUIRE(interfacesMarkedFor("\tdescription: crate-auto-bridge-u1002\n", 1002).empty());
 }
 
 // 1.1.125: private on every bridge but the caller's own

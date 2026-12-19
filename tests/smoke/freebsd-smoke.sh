@@ -64,7 +64,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # fix is first run on the old code, to see that it catches the bug; up to
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
-# macs) runs those checks the other way round: a check that sees the
+# quotas, macs) runs those checks the other way round: a check that sees the
 # bug passes with "reproduced", one that sees the fix fails. A check
 # that cannot tell (it broke) fails either way. The file goes with the
 # fix; release.yml refuses a tree that has it.
@@ -138,6 +138,106 @@ untraced() {
   esac
 }
 
+# req <key=value...>: one request on crated's privops socket as this
+# user, "<status> <body>" (tests/smoke/privops-req.c, built on first use)
+REQ=$D/user/privops-req
+req() {
+  [ -x "$REQ" ] || cc -Wall -Werror -o "$REQ" tests/smoke/privops-req.c -lnv || fail "cannot build privops-req"
+  "$REQ" /var/run/crate/crated-privops.sock "$@"
+}
+st() { echo "${1%% *}"; }   # the status of a reply
+
+# quotas <jid>: 1.1.135 — rootless.quotas hold (the crated.conf of the
+# smoke test: epairs 2, bridges 1). Up to 1.1.134 a tenant got past them:
+# an epair whose a half went into its jail stopped counting;
+# create_bridge on a name in use left a new bridge behind, unmarked and
+# so uncounted; the tenant's mark in the description of any interface
+# counted as its bridge (a jail's root writes one on an epair half that
+# comes back); and requests side by side counted the same holdings.
+quotas() {
+  _j=$1 _took= _bad=
+  sudo -n true 2> /dev/null || fail "the quota check needs sudo -n for the host side"
+  say "rootless.quotas for $(id -un): epairs 2, bridges 1"
+  # verdict <case> <status> <fixed> [<bug>]
+  verdict() {
+    [ "$2" != "$3" ] || return 0
+    if [ -n "${4:-}" ] && [ "$2" = "$4" ]; then _took="$_took $1"; else _bad="$_bad $1:$2"; fi
+  }
+  # rid <epairNa>: the pair goes — through crated, or as root when crated
+  # no longer has it on the books
+  rid() {
+    [ "$(st "$(req verb=teardown_iface ifname="$1")")" != 200 ] || return 0
+    if ifconfig "$1" > /dev/null 2>&1; then sudo -n ifconfig "$1" destroy; else sudo -n ifconfig "${1%a}b" destroy; fi
+  }
+  bridges() { ifconfig -g bridge | sort; }
+
+  # a name in use (root's crate77): no new bridge may stay behind
+  bridges > "$D/user/bridges.0"
+  sudo -n ifconfig bridge create name crate77 > /dev/null
+  _r=$(req verb=create_bridge name=crate77)
+  echo "create_bridge crate77, in use: $_r"
+  bridges | grep -vx crate77 > "$D/user/bridges.1" || true
+  _left=$(comm -13 "$D/user/bridges.0" "$D/user/bridges.1" | tr '\n' ' ')
+  if [ -n "$_left" ]; then
+    _took="$_took in-use(left:${_left% })"
+  else
+    verdict in-use "$(st "$_r")" 409
+  fi
+  for _i in $_left crate77; do sudo -n ifconfig "$_i" destroy; done
+
+  # the tenant's mark on what is no bridge, as a jail's root can write it
+  sudo -n ifconfig lo77 create
+  sudo -n ifconfig lo77 description "crate-auto-bridge-u$(id -u)"
+  _r=$(req verb=create_bridge name=bridge77)
+  echo "create_bridge bridge77, lo77 marked as $(id -un)'s: $_r"
+  verdict marked-lo77 "$(st "$_r")" 200 429
+  sudo -n ifconfig lo77 destroy
+  if [ "$(st "$_r")" != 200 ]; then
+    _r=$(req verb=create_bridge name=bridge77)
+    echo "create_bridge bridge77: $_r"
+    [ "$(st "$_r")" = 200 ] || fail "create_bridge bridge77 from $(id -un): $_r"
+  fi
+
+  # an epair's a half into the jail; then two more against a quota of 2
+  _a=$(req verb=create_epair | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
+  [ -n "$_a" ] || fail "create_epair from $(id -un) failed"
+  _r=$(req verb=configure_iface jid="$_j" ifname="$_a" bridge=bridge77)
+  echo "configure_iface $_a (the a half) into jail $_j: $_r"
+  case "$(st "$_r")" in
+  400) ;;
+  200|409) _took="$_took a-half" ;;   # 409: moved, and then no longer on the books
+  *) _bad="$_bad a-half:$(st "$_r")" ;;
+  esac
+  _r1=$(req verb=create_epair) _r2=
+  _r2=$(req verb=create_epair)
+  echo "create_epair twice more: $_r1 / $_r2"
+  verdict second-epair "$(st "$_r1")" 200
+  verdict third-epair "$(st "$_r2")" 429 200
+  for _e in $_a $(printf '%s\n%s\n' "$_r1" "$_r2" | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p'); do
+    rid "$_e"
+  done
+
+  # six at once, none held: two may pass
+  _pids=
+  for _i in 1 2 3 4 5 6; do
+    req verb=create_epair > "$D/user/epair.$_i" &
+    _pids="$_pids $!"
+  done
+  wait $_pids
+  _n=$(cat "$D/user"/epair.[1-6] | grep -c '^200 ' || true)
+  echo "six create_epair at once: $_n answered 200"
+  if [ "$_n" -gt 2 ]; then _took="$_took side-by-side($_n)"; elif [ "$_n" -ne 2 ]; then _bad="$_bad side-by-side:$_n"; fi
+  for _e in $(sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p' "$D/user"/epair.[1-6]); do rid "$_e"; done
+  sudo -n ifconfig bridge77 destroy
+
+  [ -z "$_bad" ] || fail "rootless.quotas answered otherwise for:$_bad"
+  if [ -n "$_took" ]; then
+    vulnerable quotas "rootless.quotas let $(id -un) past them:$_took"
+  else
+    fixed quotas
+  fi
+}
+
 # macs: 1.1.133 — the MAC a tenant puts on its host-side epair half.
 # if_bridge takes a frame addressed to a member's own MAC for that member
 # and drops one sent from such a MAC; up to 1.1.132 set_iface_mac took any
@@ -149,10 +249,8 @@ untraced() {
 macs() {
   sudo -n true 2> /dev/null || fail "the set_iface_mac check needs sudo -n for the host side"
   say "set_iface_mac from $(id -un): crate's static-mac shape, an epair a half, no one else's MAC"
-  _q=$D/user/privops-req _s=/var/run/crate/crated-privops.sock
-  cc -Wall -Werror -o "$_q" tests/smoke/privops-req.c -lnv || fail "cannot build privops-req"
-  _pa=$("$_q" "$_s" verb=create_epair | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
-  _pb=$("$_q" "$_s" verb=create_epair | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
+  _pa=$(req verb=create_epair | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
+  _pb=$(req verb=create_epair | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
   [ -n "$_pa" ] && [ -n "$_pb" ] || fail "create_epair from $(id -un) failed"
   # the uplink, and a station a bridge has learned: an ARP from a host
   # epair half, which then takes another MAC — only the bridge has it
@@ -173,7 +271,7 @@ macs() {
   sudo -n ifconfig "$_br" addr
   _bad= _took=
   mac() {   # mac <status, or !200> <ifname> <mac>
-    _r=$("$_q" "$_s" verb=set_iface_mac ifname="$2" mac="$3")
+    _r=$(req verb=set_iface_mac ifname="$2" mac="$3")
     echo "set_iface_mac $2 $3: $_r"
     _got=${_r%% *}
     case "$1" in
@@ -194,7 +292,7 @@ macs() {
   mac 200 "$_pa" 58:9c:fc:5e:0e:2a
   mac 409 "$_pb" 58:9c:fc:5e:0e:2a           # $_pa's now
   mac 200 "$_pa" 58:9c:fc:5e:0e:2a           # its own
-  for _i in "$_pa" "$_pb"; do "$_q" "$_s" verb=teardown_iface ifname="$_i"; done
+  for _i in "$_pa" "$_pb"; do req verb=teardown_iface ifname="$_i"; done
   sudo -n ifconfig "$_br" destroy
   sudo -n ifconfig "$_ra" destroy
   [ -z "$_bad" ] || fail "set_iface_mac answered otherwise for:$_bad"
@@ -222,6 +320,7 @@ run_and_stop() {
   crate logs "$NAME" -n 20 | grep -q smoke-ok || fail "crate logs $NAME has no smoke-ok"
   echo "crate logs $NAME: ok"
   [ "$(id -u)" = 0 ] || untraced "$J" "$P"
+  [ "$(id -u)" = 0 ] || quotas "$J"
 
   say "crate stop $J"
   crate stop "$J"
@@ -327,6 +426,9 @@ privops_socket_mode: "0660"
 rootless:
     per_user: true
     path_master_prefix: /var/run/crate
+    quotas:
+        epairs: 2
+        bridges: 1
 EOF
   crated -c "$CONF"
   waitfor 30 test -S /var/run/crate/crated-privops.sock || { cat "$D/crated.log" 2> /dev/null; fail "no privops socket"; }
