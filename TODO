@@ -808,6 +808,17 @@ The bhyve/VM track is in TODO2.
   Crated::Config threw length_error) until every object was rebuilt.
   CI and the port build from clean. Fix: -MMD -MP on the production
   compile and `-include` of the .d files, as for the tests.
+* (LOW, left open by 1.1.134) a new smoke check can still be tried on
+  FreeBSD only in CI. The sessions have no FreeBSD (the QEMU VM is
+  gone), and freebsd-smoke.yml runs on pull requests only. A check's
+  logic runs under dash on Linux against canned answers. What FreeBSD
+  answers (ps, proccontrol, ifconfig, libnv, libutil's login.conf) shows
+  only in a run, and each wrong try is a red run and a mail to the owner
+  (five while the 1.1.132 check was written). tests/smoke/repro turns
+  round only the checks that tell the bug, the fix and a broken check
+  apart (untraced, macs); a new check needs vulnerable / fixed of its
+  own. A FreeBSD host or VM to try checks on, or the self-hosted runner
+  of the next item, would keep the trying out of the pull request.
 * (LOW) freebsd-build.yml (full) is manual-only and has not run since
   2026-06. Since 1.1.120 the functional suite runs in the smoke job on
   every pull request; tests/ci-verify.sh is what only the full job
