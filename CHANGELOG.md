@@ -70,6 +70,13 @@ past them are closed:
   - the a half: 409, after it had moved into the jail;
   - the third pair against a quota of 2: 200;
   - six at once: 3 passed.
+
+  With the fix, the normal run gave:
+  - 409 `exists`, and no bridge left behind;
+  - 200 for `bridge77`;
+  - 400 for the a half;
+  - 429 for the third pair;
+  - 2 of 6 at once.
 - **Docs.** crated.8, trust-model.md / .uk.md; TODO (the quota half of
   the item is gone, the limits stay).
 
