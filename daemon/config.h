@@ -6,6 +6,7 @@
 
 #include "control_socket_pure.h"
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -161,6 +162,11 @@ struct Config {
   unsigned quotaEpairs = 64;
   unsigned quotaBridges = 8;
   unsigned quotaFwSlots = 64;
+  // 1.1.136 (TODO §1): its tmpfs mounts — how many (tmpfs_mounts) and how
+  // large each (tmpfs_size, in crated.conf a size like 1g; a tmpfs asked
+  // for with no size gets this one). 0 lifts a limit.
+  unsigned quotaTmpfsMounts = 16;
+  uint64_t quotaTmpfsBytes = 1ULL << 30;
 
   // 1.1.126 (the privops audit): the devfs rulesets a per-user caller may
   // apply (terminal/devfs_ruleset with `devices: all`) or include —

@@ -316,6 +316,12 @@ remain uid-blind; the gate runs ahead of them.
 > of the host count as its bridges, not any interface with its mark in
 > the description. A name in use no longer leaves an uncounted bridge
 > behind. Requests side by side no longer pass a quota together.
+> Since 1.1.136 a tenant's tmpfs mounts hold a size and a count
+> (`rootless.quotas.tmpfs_size`, 1g; `tmpfs_mounts`, 16). Before, a
+> tenant could mount any number of them, of any size or none, and a
+> tmpfs takes host memory and swap as it fills. A size with a leading 0
+> is refused for every caller: the kernel reads it as octal, and with an
+> 8 or 9 in it drops it, so the tmpfs had no limit.
 > 1.1.125 put the data plane between tenants in place: a NAT-mode jail
 > sends only from its own address and is not forwarded into another
 > jail's epair, and its epair is a `private` member of the shared

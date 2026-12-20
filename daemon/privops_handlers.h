@@ -287,6 +287,9 @@ void setBridgeAllowList(const std::vector<std::string> &bridges);
 // 1.1.124 (TODO §1 HIGH): crated.conf rootless.quotas — what one per-user
 // caller may hold at once (0 = no limit).
 void setQuotas(unsigned epairs, unsigned bridges, unsigned fwSlots);
+// 1.1.136: and its tmpfs mounts — how many, and how large each (bytes; a
+// tmpfs asked for with no size gets that one)
+void setTmpfsQuotas(unsigned mounts, uint64_t sizeBytes);
 // 1.1.126: crated.conf rootless.devfs_rulesets — what a per-user caller may
 // apply or include (PrivOpsPure::devfsRulesetRefusal); 4 by default.
 void setDevfsRulesetAllowList(const std::vector<unsigned> &rulesets);

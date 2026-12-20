@@ -3,10 +3,11 @@
 #include "audit_per_user.h"
 
 #include "../lib/runtime_paths_pure.h"
+#include "util.h"                    // 1.1.136: Util::Fs::mountsUnder
 
 #include <fcntl.h>
 #include <pwd.h>
-#include <sys/mount.h>   // 1.1.126: statfs, getmntinfo, nmount
+#include <sys/mount.h>   // 1.1.126: statfs, nmount
 #include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
@@ -62,13 +63,12 @@ std::string ensurePerUserRootNosuid(uint32_t uid) {
     return "statfs(" + dir + "): " + std::strerror(errno);
   if ((sf.f_flags & MNT_NOSUID) && dir == sf.f_mntonname) return "";   // in place
   // something mounted under it already (a jail of an older crated)?
-  struct statfs *mnts = nullptr;
-  int n = ::getmntinfo(&mnts, MNT_NOWAIT);
-  const std::string under = dir + "/";
-  for (int i = 0; i < n; i++)
-    if (std::strncmp(mnts[i].f_mntonname, under.c_str(), under.size()) == 0)
-      return dir + " is not a nosuid mount yet and has mounts under it (" +
-             std::string(mnts[i].f_mntonname) + "): stop this user's jails once, then run again";
+  // 1.1.136: getfsstat(2) into a buffer of its own — getmntinfo(3) keeps
+  // one static buffer, which the privops listener's threads would share
+  for (const auto &m : Util::Fs::mountsUnder(dir))
+    if (m != dir)
+      return dir + " is not a nosuid mount yet and has mounts under it (" + m +
+             "): stop this user's jails once, then run again";
   char fstype[] = "fstype", nullfs[] = "nullfs", fspath[] = "fspath", target[] = "target";
   std::string d1 = dir, d2 = dir;
   struct iovec iov[] = {

@@ -49,6 +49,17 @@ ATF_TEST_CASE_BODY(tmpfs_size_and_path) {
   ATF_REQUIRE(!validateTmpfsSize("-5").empty());
   ATF_REQUIRE(!validateTmpfsSize("1t").empty());
   ATF_REQUIRE(!validateTmpfsSize("123456789012345678901").empty());
+  // 1.1.136: a leading 0 is octal to the kernel, "08m" no size at all
+  ATF_REQUIRE(validateTmpfsSize("08m").find("octal") != std::string::npos);
+  ATF_REQUIRE(validateTmpfsSize("010m").find("octal") != std::string::npos);
+  ATF_REQUIRE(validateTmpfsSize("0512") .find("octal") != std::string::npos);
+  // over 4 EiB: past what the kernel holds to, or wrapping in its int64
+  ATF_REQUIRE(validateTmpfsSize("99999999999999999999").find("4 EiB") != std::string::npos);
+  ATF_REQUIRE(validateTmpfsSize("17179869184g").find("4 EiB") != std::string::npos);   // 2^64
+  ATF_REQUIRE(validateTmpfsSize("4294967297g").find("4 EiB") != std::string::npos);    // 2^62 + 1g
+  ATF_REQUIRE_EQ(validateTmpfsSize("4294967296g"), std::string());                     // 2^62
+  ATF_REQUIRE_EQ(validateTmpfsSize("4611686018427387904"), std::string());             // 2^62
+  ATF_REQUIRE(!validateTmpfsSize("4611686018427387905").empty());
 
   ATF_REQUIRE_EQ(validateTmpfsPath("/tmp"), std::string());
   ATF_REQUIRE_EQ(validateTmpfsPath("/var/tmp"), std::string());
@@ -65,6 +76,58 @@ ATF_TEST_CASE_BODY(tmpfs_size_and_path) {
   ATF_REQUIRE(!validateTmpfsPath("$HOMEx/y").empty());
   for (const char *f : {"/dev", "/proc", "/etc", "/bin", "/sbin", "/lib", "/libexec", "/usr", "/usr/local", "/var/run"})
     ATF_REQUIRE(validateTmpfsPath(f).find("hide") != std::string::npos);
+}
+
+// 1.1.136
+ATF_TEST_CASE_WITHOUT_HEAD(tmpfs_size_bytes);
+ATF_TEST_CASE_BODY(tmpfs_size_bytes) {
+  uint64_t b = 0;
+  ATF_REQUIRE(tmpfsSizeBytes("1024", b)); ATF_REQUIRE_EQ(b, 1024u);
+  ATF_REQUIRE(tmpfsSizeBytes("64k", b));  ATF_REQUIRE_EQ(b, 65536u);
+  ATF_REQUIRE(tmpfsSizeBytes("64M", b));  ATF_REQUIRE_EQ(b, 64ull << 20);
+  ATF_REQUIRE(tmpfsSizeBytes("3g", b));   ATF_REQUIRE_EQ(b, 3ull << 30);
+  ATF_REQUIRE(tmpfsSizeBytes("4294967296G", b)); ATF_REQUIRE_EQ(b, kTmpfsSizeMax);
+  b = 7;
+  for (const char *bad : {"", "0", "08m", "m", "1t", "1mb", "1 m", "-1", "4294967297g",
+                          "99999999999999999999", "123456789012345678901"}) {
+    ATF_REQUIRE(!tmpfsSizeBytes(bad, b));
+    ATF_REQUIRE_EQ(b, 7u);
+  }
+
+  ATF_REQUIRE_EQ(formatTmpfsSize(64ull << 20), std::string("64m"));
+  ATF_REQUIRE_EQ(formatTmpfsSize(1ull << 30), std::string("1g"));
+  ATF_REQUIRE_EQ(formatTmpfsSize(1536ull << 20), std::string("1536m"));
+  ATF_REQUIRE_EQ(formatTmpfsSize(1536), std::string("1536"));
+  ATF_REQUIRE_EQ(formatTmpfsSize(2048), std::string("2k"));
+  ATF_REQUIRE_EQ(formatTmpfsSize(0), std::string("0"));
+  for (uint64_t v : std::initializer_list<uint64_t>{1, 4096, 3ull << 30, 5ull << 20, 1000, kTmpfsSizeMax}) {
+    ATF_REQUIRE(tmpfsSizeBytes(formatTmpfsSize(v), b));
+    ATF_REQUIRE_EQ(b, v);
+  }
+}
+
+// 1.1.136: the size a per-user tmpfs mounts with
+ATF_TEST_CASE_WITHOUT_HEAD(per_user_tmpfs_size);
+ATF_TEST_CASE_BODY(per_user_tmpfs_size) {
+  std::string eff;
+  const uint64_t cap = 64ull << 20;
+  ATF_REQUIRE_EQ(perUserTmpfsSize("", cap, eff), std::string());
+  ATF_REQUIRE_EQ(eff, std::string("64m"));                 // none asked: the cap
+  ATF_REQUIRE_EQ(perUserTmpfsSize("1m", cap, eff), std::string());
+  ATF_REQUIRE_EQ(eff, std::string("1m"));
+  ATF_REQUIRE_EQ(perUserTmpfsSize("64m", cap, eff), std::string());
+  ATF_REQUIRE_EQ(perUserTmpfsSize("65536k", cap, eff), std::string());
+  ATF_REQUIRE_EQ(eff, std::string("65536k"));
+  auto e = perUserTmpfsSize("128m", cap, eff);
+  ATF_REQUIRE(e.find("128m") != std::string::npos && e.find("64m") != std::string::npos);
+  ATF_REQUIRE(!perUserTmpfsSize("67108865", cap, eff).empty());   // a byte over
+  ATF_REQUIRE(!perUserTmpfsSize("1g", cap, eff).empty());
+  ATF_REQUIRE(!perUserTmpfsSize("08m", cap, eff).empty());        // not a size
+  // no cap: as asked, none stays none
+  ATF_REQUIRE_EQ(perUserTmpfsSize("", 0, eff), std::string());
+  ATF_REQUIRE_EQ(eff, std::string());
+  ATF_REQUIRE_EQ(perUserTmpfsSize("8g", 0, eff), std::string());
+  ATF_REQUIRE_EQ(eff, std::string("8g"));
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(etc_keep_names);
@@ -146,6 +209,8 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, tmpfs_before_gui);   // 1.1.70
   ATF_ADD_TEST_CASE(tcs, ro_suffix_and_flag);
   ATF_ADD_TEST_CASE(tcs, tmpfs_size_and_path);
+  ATF_ADD_TEST_CASE(tcs, tmpfs_size_bytes);      // 1.1.136
+  ATF_ADD_TEST_CASE(tcs, per_user_tmpfs_size);   // 1.1.136
   ATF_ADD_TEST_CASE(tcs, etc_keep_names);
   ATF_ADD_TEST_CASE(tcs, under_and_params);
   ATF_ADD_TEST_CASE(tcs, normalize_mount_point);

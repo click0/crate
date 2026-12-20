@@ -23,6 +23,7 @@
 // Strings only; lib/spec.cpp parses, lib/run.cpp and lib/create.cpp act.
 //
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -40,7 +41,29 @@ bool parseRoFlag(const std::string &flag, bool &readOnly, std::string &err);
 // tmpfs `size`: decimal digits with an optional k/m/g suffix (either
 // case), 1..20 chars, value > 0. "" (no limit) is accepted. Returns ""
 // when acceptable, otherwise the reason.
+// 1.1.136: and no leading 0, nor over kTmpfsSizeMax. The kernel reads the
+// size with strtoq(…, 0) (vfs_getopt_size): "010m" is octal, 8m, and
+// "08m" is no number at all — tmpfs then drops the size and mounts with
+// no limit, as it does for one past OFF_MAX.
 std::string validateTmpfsSize(const std::string &size);
+
+// 1.1.136: the largest tmpfs size taken (4 EiB; the kernel holds to any
+// size up to OFF_MAX less a page).
+constexpr uint64_t kTmpfsSizeMax = 1ULL << 62;
+
+// 1.1.136: a size validateTmpfsSize takes, in bytes as the kernel reads
+// it (each k/m/g step times 1024). false: not such a size.
+bool tmpfsSizeBytes(const std::string &size, uint64_t &bytes);
+
+// 1.1.136: bytes as a tmpfs size, in the largest unit that divides it
+// exactly: 67108864 -> "64m", 1536 -> "1536", 3221225472 -> "3g".
+std::string formatTmpfsSize(uint64_t bytes);
+
+// 1.1.136: the size a per-user caller's tmpfs mounts with: the one it
+// asked for when that is at most maxBytes, maxBytes when it asked for
+// none (crated.conf rootless.quotas.tmpfs_size; 0: no limit, the size
+// stays as asked). "" and `effective`, or why not.
+std::string perUserTmpfsSize(const std::string &size, uint64_t maxBytes, std::string &effective);
 
 // tmpfs mount point as written in the spec: "/..." or "$HOME/...", no
 // "." or ".." components, not "/" itself and not one of the directories

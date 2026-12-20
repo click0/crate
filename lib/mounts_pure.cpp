@@ -39,6 +39,64 @@ std::string validateTmpfsSize(const std::string &size) {
   bool nonZero = false;
   for (char c : size) if (c >= '1' && c <= '9') { nonZero = true; break; }
   if (!nonZero) return "tmpfs size must be greater than zero";
+  // 1.1.136: as the kernel reads it (see the header)
+  if (size[0] == '0')
+    return "tmpfs size '" + size + "' starts with 0: the kernel reads it as octal, and with an 8 or 9 "
+           "in it as no size (a tmpfs with no limit)";
+  uint64_t bytes = 0;
+  if (!tmpfsSizeBytes(size, bytes))
+    return "tmpfs size '" + size + "' is over 4 EiB";
+  return "";
+}
+
+bool tmpfsSizeBytes(const std::string &size, uint64_t &bytes) {
+  if (size.empty() || size.size() > 20 || size[0] < '1' || size[0] > '9') return false;
+  uint64_t v = 0;
+  size_t i = 0;
+  for (; i < size.size() && size[i] >= '0' && size[i] <= '9'; i++) {
+    const unsigned d = (unsigned)(size[i] - '0');
+    if (v > (kTmpfsSizeMax - d) / 10) return false;
+    v = v * 10 + d;
+  }
+  unsigned steps = 0;
+  if (i + 1 == size.size()) {
+    switch (size[i]) {
+    case 'k': case 'K': steps = 1; break;
+    case 'm': case 'M': steps = 2; break;
+    case 'g': case 'G': steps = 3; break;
+    default: return false;
+    }
+  } else if (i != size.size()) {
+    return false;
+  }
+  for (unsigned s = 0; s < steps; s++) {
+    if (v > kTmpfsSizeMax / 1024) return false;
+    v *= 1024;
+  }
+  bytes = v;
+  return true;
+}
+
+std::string formatTmpfsSize(uint64_t bytes) {
+  static const char units[] = {'g', 'm', 'k'};
+  for (unsigned i = 0; i < 3; i++) {
+    const uint64_t unit = 1ULL << (10 * (3 - i));
+    if (bytes != 0 && bytes % unit == 0) return std::to_string(bytes / unit) + units[i];
+  }
+  return std::to_string(bytes);
+}
+
+std::string perUserTmpfsSize(const std::string &size, uint64_t maxBytes, std::string &effective) {
+  effective = size;
+  if (maxBytes == 0) return "";
+  if (size.empty()) {
+    effective = formatTmpfsSize(maxBytes);
+    return "";
+  }
+  uint64_t bytes = 0;
+  if (!tmpfsSizeBytes(size, bytes)) return "tmpfs size '" + size + "' is not a size";
+  if (bytes > maxBytes)
+    return "a tmpfs of " + size + " is over " + formatTmpfsSize(maxBytes);
   return "";
 }
 

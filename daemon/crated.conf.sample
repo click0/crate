@@ -243,11 +243,17 @@ log:
 ## pairs it created, the bridges it created for itself, the firewall
 ## slots its jails hold (of the host's 1500). A request past one gets
 ## 429 naming the key; 0 lifts a limit. These are the defaults.
+## 1.1.136: and its tmpfs mounts — how many at once, and how large each
+## (a size like 1g or 512m). A tmpfs asked for with no size gets that
+## one, a larger one gets 403. The mounts take host memory and swap as
+## they fill: at most tmpfs_mounts times tmpfs_size, 16g here.
 #
 # quotas:
 #     epairs: 64
 #     bridges: 8
 #     fw_slots: 64
+#     tmpfs_mounts: 16
+#     tmpfs_size: 1g
 
 ##
 ## 1.1.126: the devfs rulesets a per-user caller may apply (a spec's
@@ -271,7 +277,7 @@ log:
 #     share_source_prefixes: [/tmp/.X11-unix, /tmp/.ICE-unix]
 #     inbound_ports: ["8000-8999", 443]
 #     bridges: [bridge0]
-#     quotas: {epairs: 64, bridges: 8, fw_slots: 64}
+#     quotas: {epairs: 64, bridges: 8, fw_slots: 64, tmpfs_mounts: 16, tmpfs_size: 1g}
 #     devfs_rulesets: [4]
 
 ##

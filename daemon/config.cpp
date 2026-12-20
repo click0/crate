@@ -7,6 +7,7 @@
 #include "../lib/retune_pure.h"
 #include "../lib/ipfw_jail_pure.h"   // 1.1.121: rootless.inbound_ports
 #include "../lib/bridge_pure.h"      // 1.1.123: rootless.bridges
+#include "../lib/mounts_pure.h"      // 1.1.136: rootless.quotas.tmpfs_size
 
 #include <yaml-cpp/yaml.h>
 #include <iostream>   // 1.1.43: override warning
@@ -243,16 +244,28 @@ Config Config::load(const std::string &path) {
   auto readQuotas = [&cfg](const YAML::Node &n) {
     if (!n["quotas"]) return;
     if (!n["quotas"].IsMap())
-      throw std::runtime_error("quotas: expected a map of epairs / bridges / fw_slots");
+      throw std::runtime_error("quotas: expected a map of epairs / bridges / fw_slots / tmpfs_mounts / tmpfs_size");
     for (const auto &kv : n["quotas"]) {
       const auto key = kv.first.as<std::string>();
+      if (key == "tmpfs_size") {   // 1.1.136: a size, as a tmpfs takes one
+        const auto size = kv.second.as<std::string>();
+        uint64_t bytes = 0;
+        if (size != "0" && (!MountsPure::validateTmpfsSize(size).empty() ||
+                            !MountsPure::tmpfsSizeBytes(size, bytes)))
+          throw std::runtime_error("quotas: tmpfs_size: expected a size like 1g or 512m (0 = no limit), got '"
+                                   + size + "'");
+        cfg.quotaTmpfsBytes = bytes;
+        continue;
+      }
       long long v = kv.second.as<long long>();
       if (v < 0 || v > 100000)
         throw std::runtime_error("quotas: " + key + ": expected 0..100000 (0 = no limit)");
       if (key == "epairs") cfg.quotaEpairs = (unsigned)v;
       else if (key == "bridges") cfg.quotaBridges = (unsigned)v;
       else if (key == "fw_slots") cfg.quotaFwSlots = (unsigned)v;
-      else throw std::runtime_error("quotas: unknown key '" + key + "' (epairs, bridges, fw_slots)");
+      else if (key == "tmpfs_mounts") cfg.quotaTmpfsMounts = (unsigned)v;   // 1.1.136
+      else throw std::runtime_error("quotas: unknown key '" + key
+                                    + "' (epairs, bridges, fw_slots, tmpfs_mounts, tmpfs_size)");
     }
   };
   if (auto rl = root["rootless"]) {
