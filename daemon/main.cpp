@@ -215,6 +215,9 @@ int main(int argc, char **argv) {
     // they cannot hold (racct off)
     if (auto note = Crated::setUmbrellaConfig(config.rctlUmbrella); !note.empty())
       std::cerr << "crated: rctl_umbrella: " << note << std::endl;
+    // 1.1.140: the CPUs each jail of a per-user caller runs on
+    if (auto note = Crated::setCpusetConfig(config.rootlessCpuset); !note.empty())
+      std::cerr << "crated: rootless.cpuset: " << note << std::endl;
 
     // 1.1.12: register the per-user namespacing config for the privops
     // authorize-before-dispatch gate. Only zfsMasterPrefix is needed

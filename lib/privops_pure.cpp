@@ -18,6 +18,7 @@
 #include <cerrno>   // 1.1.101: execFailureText
 #include <cstdlib>
 #include <sstream>
+#include <utility>   // 1.1.140: std::move
 
 namespace PrivOpsPure {
 
@@ -1082,6 +1083,66 @@ std::string validateSetJailCpuset(const SetJailCpusetReq &r) {
     }
   }
   return "";
+}
+
+std::string parseCpuList(const std::string &list, std::set<unsigned> &out) {
+  out.clear();
+  if (list.empty()) return "CPU list is empty";
+  if (list.size() > 256) return "CPU list longer than 256 chars";
+  // one id: 1..4 digits, below kCpuIdLimit
+  auto id = [](const std::string &t, unsigned &v) -> bool {
+    if (t.empty() || t.size() > 4) return false;
+    v = 0;
+    for (char c : t) {
+      if (c < '0' || c > '9') return false;
+      v = v * 10 + (unsigned)(c - '0');
+    }
+    return v < kCpuIdLimit;
+  };
+  std::set<unsigned> cpus;   // `out` stays empty unless the whole list is one
+  size_t at = 0;
+  while (true) {
+    size_t comma = list.find(',', at);
+    std::string entry = list.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+    if (entry.empty()) return "CPU list '" + list + "' has an empty entry";
+    unsigned lo = 0, hi = 0;
+    size_t dash = entry.find('-');
+    bool ok = dash == std::string::npos
+                ? id(entry, lo) && (hi = lo, true)
+                : id(entry.substr(0, dash), lo) && id(entry.substr(dash + 1), hi);
+    if (!ok)
+      return "CPU list entry '" + entry + "' is not a CPU id or a range of them (0.."
+             + std::to_string(kCpuIdLimit - 1) + ")";
+    if (lo > hi) return "CPU list entry '" + entry + "' runs down";
+    for (unsigned c = lo; c <= hi; c++) cpus.insert(c);
+    if (comma == std::string::npos) break;
+    at = comma + 1;
+  }
+  out = std::move(cpus);
+  return "";
+}
+
+std::string formatCpuList(const std::set<unsigned> &cpus) {
+  std::string s;
+  for (auto it = cpus.begin(); it != cpus.end();) {
+    unsigned lo = *it, hi = lo;
+    for (++it; it != cpus.end() && *it == hi + 1; ++it) hi = *it;
+    if (!s.empty()) s += ',';
+    s += std::to_string(lo);
+    if (hi > lo) s += '-' + std::to_string(hi);
+  }
+  return s;
+}
+
+std::string cpusetRefusal(const std::set<unsigned> &asked, const std::set<unsigned> &allowed) {
+  std::set<unsigned> outside;
+  for (unsigned c : asked)
+    if (!allowed.count(c)) outside.insert(c);
+  if (outside.empty()) return "";
+  return std::string(outside.size() == 1 ? "CPU " : "CPUs ") + formatCpuList(outside)
+         + (outside.size() == 1 ? " is" : " are")
+         + " outside the CPUs a per-user caller's jails run on (crated.conf rootless.cpuset: "
+         + formatCpuList(allowed) + ")";
 }
 
 // --- exec_in_jail (1.1.40) ---

@@ -53,6 +53,7 @@
 #include "passwd_pure.h"   // 1.1.78: JailDisplayEnv
 
 #include <cstdint>
+#include <set>      // 1.1.140: CPU lists
 #include <string>
 #include <vector>
 
@@ -733,6 +734,20 @@ std::string validateFlushPfAnchor(const FlushPfAnchorReq &r);
 std::string validateQueryJailRctl(const QueryJailRctlReq &r);
 std::string validateConfigureIpfwNat(const ConfigureIpfwNatReq &r);
 std::string validateSetJailCpuset(const SetJailCpusetReq &r);
+// 1.1.140: a cpuset(1) CPU list ("0-3", "0,2,4-7") as the CPU ids it
+// names into `out`; "" or why it is not one. Stricter than cpuset(1)'s
+// parselist, which takes an empty entry and makes nothing of a range
+// that runs down: here each entry is N or N-M with N <= M, and every id
+// is below kCpuIdLimit (CPU_SETSIZE on FreeBSD 14). What it takes,
+// cpuset(1) reads as the same CPUs.
+constexpr unsigned kCpuIdLimit = 1024;
+std::string parseCpuList(const std::string &list, std::set<unsigned> &out);
+// 1.1.140: `cpus` as a cpuset(1) list, ranges joined ("0-2,5"); "" for none.
+std::string formatCpuList(const std::set<unsigned> &cpus);
+// 1.1.140: crated.conf rootless.cpuset — "" when every CPU of `asked` is
+// in `allowed`, else the refusal of a per-user caller's set_jail_cpuset
+// naming the ones that are not.
+std::string cpusetRefusal(const std::set<unsigned> &asked, const std::set<unsigned> &allowed);
 std::string validateApplyDevfsRuleset(const ApplyDevfsRulesetReq &r);
 std::string validateAddDevfsUnhideRule(const AddDevfsUnhideRuleReq &r);
 std::string validateSignalJail(const SignalJailReq &r);

@@ -319,6 +319,12 @@ PrivOpsWirePure::DispatchResult handleSetJailPf(const PrivOpsPure::SetJailPfReq 
 // "warning: ..." when the caps are set and kern.racct.enable is 0 (a
 // per-user create_jail is then refused).
 std::string setUmbrellaConfig(const std::vector<std::pair<std::string, std::string>> &rules);
+// 1.1.140: crated.conf rootless.cpuset — the CPUs each jail of a per-user
+// caller (libnv socket, peer uid > 0) runs on: crated pins the jail's root
+// set to them before the caller owns it, and refuses a set_jail_cpuset
+// outside them. "" (no CPU set) or a note: "warning: ..." when the list
+// names a CPU the host's jails cannot take.
+std::string setCpusetConfig(const std::string &list);
 
 // 1.1.12: register the per-user namespacing config (zfs master prefix
 // etc.) used by dispatchPrivOpFromMap's authorize-before-dispatch gate.

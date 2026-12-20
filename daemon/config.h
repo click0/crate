@@ -179,6 +179,14 @@ struct Config {
   // `rootless.devfs_rulesets`; 4 (devfsrules_jail) by default.
   std::vector<unsigned> rootlessDevfsRulesets{4};
 
+  // 1.1.140 (TODO §1): the CPUs a per-user caller's jails run on —
+  // `rootless.cpuset` in crated.conf, a cpuset(1) list ("2-7"), kept here
+  // in canonical form. crated sets each such jail's root set to it before
+  // the caller owns the jail, and refuses a set_jail_cpuset outside it (a
+  // jail's root cannot widen its own jail's root set, kern_cpuset.c
+  // cpuset_modify). Empty (the default): no CPU set, as before.
+  std::string rootlessCpuset;
+
   // Master IPv4 CIDR + sub-prefix length for per-user network
   // allocation. See PerUserNetPure::composeIpv4. Empty master
   // disables v4 per-user (operator can still use v6).

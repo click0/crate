@@ -47,6 +47,8 @@ gets:
   jails. Since 1.1.139 crated.conf `rctl_umbrella` caps each of
   the operator's jails instead: no process of the operator's was
   in that class, so the loginclass rules capped nothing
+- Optionally, the CPUs each of the operator's jails runs on
+  (crated.conf `rootless.cpuset`, 1.1.140)
 
 Alice can't see bob's jails. Bob can't run a jail in alice's
 ZFS prefix. The kernel enforces the boundaries.
@@ -327,6 +329,7 @@ Greenfield: enable rootless from day one.
 | IPv4 | `10.66.0.0/16` | `/24` per uid (256 slots) |
 | IPv6 | `fd00:dead::/48` | `/64` per uid (16 slots) |
 | RCTL | `rctl_umbrella` | a cap on each jail (1.1.139; was the `crate-<uid>` loginclass) |
+| CPUs | `rootless.cpuset` | the same CPU set for each jail (1.1.140; unset: every CPU) |
 
 ### 2. Create UNIX accounts
 

@@ -6,6 +6,7 @@
 #include <atf-c++.hpp>
 
 #include <cerrno>
+#include <set>
 
 #include <string>
 
@@ -1615,7 +1616,48 @@ ATF_TEST_CASE_BODY(children_max_of_parameters) {
   ATF_REQUIRE_EQ(childrenMaxOf("children.maxx=4 children.cur=2"), 0ul);
 }
 
+// 1.1.140: crated.conf rootless.cpuset — the CPU lists it reads and holds to
+ATF_TEST_CASE_WITHOUT_HEAD(cpu_list_parse_and_refusal);
+ATF_TEST_CASE_BODY(cpu_list_parse_and_refusal) {
+  std::set<unsigned> s;
+  ATF_REQUIRE_EQ(parseCpuList("1-2", s), std::string());
+  ATF_REQUIRE(s == (std::set<unsigned>{1, 2}));
+  ATF_REQUIRE_EQ(parseCpuList("0,2,4-7", s), std::string());
+  ATF_REQUIRE(s == (std::set<unsigned>{0, 2, 4, 5, 6, 7}));
+  ATF_REQUIRE_EQ(parseCpuList("3", s), std::string());
+  ATF_REQUIRE(s == (std::set<unsigned>{3}));
+  ATF_REQUIRE_EQ(parseCpuList("5-5,1-3,2", s), std::string());
+  ATF_REQUIRE(s == (std::set<unsigned>{1, 2, 3, 5}));
+  ATF_REQUIRE_EQ(parseCpuList("01", s), std::string());   // cpuset(1) reads 1 too
+  ATF_REQUIRE(s == (std::set<unsigned>{1}));
+  ATF_REQUIRE_EQ(parseCpuList("1023", s), std::string());
+  // what cpuset(1) takes and makes something else of, or nothing
+  for (const std::string bad : {"", ",", "1,", ",1", "1,,2", "3-1", "-1", "1-", "1-2-3",
+                                "1024", "0-1024", "00000", "all", "1 2", "1;2", "a",
+                                "18446744073709551617"}) {
+    ATF_REQUIRE(!parseCpuList(bad, s).empty());
+    ATF_REQUIRE(s.empty());
+  }
+  ATF_REQUIRE(!parseCpuList(std::string(257, '1'), s).empty());
+
+  ATF_REQUIRE_EQ(formatCpuList({}), std::string());
+  ATF_REQUIRE_EQ(formatCpuList({2}), std::string("2"));
+  ATF_REQUIRE_EQ(formatCpuList({0, 1, 2, 5, 7, 8}), std::string("0-2,5,7-8"));
+  ATF_REQUIRE_EQ(formatCpuList({1, 3}), std::string("1,3"));
+
+  const std::set<unsigned> allowed{1, 2};
+  ATF_REQUIRE_EQ(cpusetRefusal({1}, allowed), std::string());
+  ATF_REQUIRE_EQ(cpusetRefusal({1, 2}, allowed), std::string());
+  ATF_REQUIRE_EQ(cpusetRefusal({}, allowed), std::string());
+  const auto one = cpusetRefusal({0, 2}, allowed);
+  ATF_REQUIRE(one.find("CPU 0 is outside") == 0);
+  ATF_REQUIRE(one.find("rootless.cpuset: 1-2") != std::string::npos);
+  const auto many = cpusetRefusal({0, 1, 3, 4}, allowed);
+  ATF_REQUIRE(many.find("CPUs 0,3-4 are outside") == 0);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, cpu_list_parse_and_refusal);   // 1.1.140
   ATF_ADD_TEST_CASE(tcs, children_max_of_parameters);   // 1.1.139
   ATF_ADD_TEST_CASE(tcs, per_user_create_jail_narrowed);   // 1.1.126
   ATF_ADD_TEST_CASE(tcs, set_jail_fw_validation);   // 1.1.121

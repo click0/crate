@@ -6,6 +6,48 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.140] — 2026-12-20
+
+**A tenant's jails can be held to a set of CPUs: crated.conf
+`rootless.cpuset` (TODO §1 MED, from the privops audit of 1.1.126; the
+last of its MED findings).** Up to 1.1.139 a per-user caller's jail ran
+on every CPU of the host, and its `set_jail_cpuset` put the jail on any
+of them. crated.conf had no CPU set to hold a tenant's jails to.
+
+- **New crated.conf key `rootless.cpuset`**, a cpuset(1) list such as
+  `2-7`. It is also read at the top level, like the other rootless
+  keys, and checked at load. Unset, the default, changes nothing.
+- **crated pins each new jail of a per-user caller to that set**
+  before the caller owns it (the jid registry records the jail after
+  that). It sets the jail's root set with `cpuset -l <list> -j <jid>`.
+  - Every process that enters the jail is held to that set, and so is
+    the root set of every child jail.
+  - A jail's root cannot widen its own jail's root set: kern_cpuset.c
+    `cpuset_modify` refuses a jailed process that set.
+  - If the pin fails, the jail is removed and the caller gets 500
+    `cpuset_failed`.
+- **A per-user `set_jail_cpuset` with a CPU outside the set gets 403.**
+  Within the set, crated reads the list itself and gives cpuset(1) the
+  CPUs it read. cpuset(1) takes lists this check does not: to it an
+  empty entry is nothing, and a range that runs down sets no CPU.
+- **At startup crated warns if the list names a CPU the host's jails
+  cannot take.** That is a CPU that is absent, or outside cpuset 1, the
+  set a top-level jail's root set is made from. A per-user
+  `create_jail` then fails until the list is changed.
+- The pure part is in `PrivOpsPure`: `parseCpuList`, which is stricter
+  than cpuset(1) (each entry is N or N-M with N <= M, every id below
+  1024), `formatCpuList` and `cpusetRefusal`.
+- **Smoke test: `cpus`.** The smoke test's crated.conf sets
+  `rootless.cpuset` to `1-2`, out of the VM's three CPUs. Through
+  privops-req, in its tree, the tenant:
+  - creates a jail, and the check reads its root set with
+    `cpuset -g -j`;
+  - asks `set_jail_cpuset` for CPU 0, which must be refused;
+  - asks it for CPU 2, which must be taken.
+
+  The verdict logic ran locally under `dash` against stand-ins for the
+  old and the new crated.
+
 ## [1.1.139] — 2026-12-20
 
 **A tenant's rctl limits hold: crated keys them on the jail's name, and
