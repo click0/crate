@@ -68,9 +68,9 @@ The bhyve/VM track is in TODO2.
       may setloginclass(2) out of any class (kern_jail.c
       prison_priv_check allows PRIV_PROC_SETLOGINCLASS). A cap the
       tenant cannot leave keys on its jails. clear_rctl / set_jail_cpuset
-      lift the jail's limits. mount_nullfs / mount_devfs have no count
-      limit (each mount is kernel memory). (The epair and bridge quotas
-      hold since 1.1.135, the tmpfs ones since 1.1.136.)
+      lift the jail's limits. (The epair and bridge quotas hold since
+      1.1.135, the tmpfs ones since 1.1.136, the counts of jails and of
+      nullfs and devfs mounts since 1.1.138.)
 * (LOW, the privops audit of 1.1.126; MED until 1.1.137) mount_nullfs
   passes the source to nmount by its path: a component swapped between
   the check and the mount mounts another directory on the target, in the
@@ -79,6 +79,11 @@ The bhyve/VM track is in TODO2.
   so the jail never sees it; on the host it shows under the directory's
   own permissions, nosuid. The mounting child could chroot to the held
   source and name it "/" (the mount point stays its working directory).
+* (LOW, left open by 1.1.138) rootless.quotas.jails counts a per-user
+  caller's live jails: a dying one no longer counts, and one its sockets
+  hold (TCP's timers) lingers for a minute or so after `jail -r`. A
+  tenant that creates and removes jails in a loop holds more than the
+  quota for that time.
 * (LOW, left open by 1.1.137) the table of which jail a per-user
   caller's epair went into is in crated's memory: after a crated restart
   such a pair comes back from its jail's vnet as before — under the name

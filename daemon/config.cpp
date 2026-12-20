@@ -244,7 +244,8 @@ Config Config::load(const std::string &path) {
   auto readQuotas = [&cfg](const YAML::Node &n) {
     if (!n["quotas"]) return;
     if (!n["quotas"].IsMap())
-      throw std::runtime_error("quotas: expected a map of epairs / bridges / fw_slots / tmpfs_mounts / tmpfs_size");
+      throw std::runtime_error("quotas: expected a map of epairs / bridges / fw_slots / tmpfs_mounts / tmpfs_size"
+                               " / jails / nullfs_mounts / devfs_mounts");
     for (const auto &kv : n["quotas"]) {
       const auto key = kv.first.as<std::string>();
       if (key == "tmpfs_size") {   // 1.1.136: a size, as a tmpfs takes one
@@ -264,8 +265,12 @@ Config Config::load(const std::string &path) {
       else if (key == "bridges") cfg.quotaBridges = (unsigned)v;
       else if (key == "fw_slots") cfg.quotaFwSlots = (unsigned)v;
       else if (key == "tmpfs_mounts") cfg.quotaTmpfsMounts = (unsigned)v;   // 1.1.136
+      else if (key == "jails") cfg.quotaJails = (unsigned)v;                 // 1.1.138
+      else if (key == "nullfs_mounts") cfg.quotaNullfsMounts = (unsigned)v;
+      else if (key == "devfs_mounts") cfg.quotaDevfsMounts = (unsigned)v;
       else throw std::runtime_error("quotas: unknown key '" + key
-                                    + "' (epairs, bridges, fw_slots, tmpfs_mounts, tmpfs_size)");
+                                    + "' (epairs, bridges, fw_slots, tmpfs_mounts, tmpfs_size, jails, "
+                                      "nullfs_mounts, devfs_mounts)");
     }
   };
   if (auto rl = root["rootless"]) {

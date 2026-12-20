@@ -230,8 +230,51 @@ ATF_TEST_CASE_BODY(per_user_view) {
   ATF_REQUIRE(!isCrateJailPath("/var/run/crate/.view/1002/jail-web-1a2b/dev"));
 }
 
+// 1.1.138: what counts against a per-user caller's rootless.quotas
+ATF_TEST_CASE_WITHOUT_HEAD(per_user_held);
+ATF_TEST_CASE_BODY(per_user_held) {
+  using namespace RuntimePathsPure;
+  const std::vector<MountRef> mounts = {
+    {"nullfs", "/var/run/crate/1002"},                          // crated's nosuid mount on the tree
+    {"nullfs", "/var/run/crate/.view/1002"},                    // and the view
+    {"nullfs", "/var/run/crate/1002/jail-a-1/usr/bin"},         // the caller's
+    {"nullfs", "/var/run/crate/1002/jail-a-1/usr/bin"},         // stacked: another
+    {"nullfs", "/var/run/crate/.view/1002/jail-a-1/usr/bin"},   // crated's mirrors of them
+    {"nullfs", "/var/run/crate/.view/1002/jail-a-1/tmp"},       // (of a tmpfs)
+    {"tmpfs",  "/var/run/crate/1002/jail-a-1/tmp"},
+    {"devfs",  "/var/run/crate/.view/1002/jail-a-1/dev"},       // a jail's /dev
+    {"devfs",  "/var/run/crate/1002/jail-b-2/dev"},             // of a crated before 1.1.129
+    {"nullfs", "/var/run/crate/10020/jail-c-3/usr/bin"},        // another uid's
+    {"devfs",  "/var/run/crate/.view/1003/jail-d-4/dev"},
+    {"devfs",  "/dev"},                                         // the host's
+    {"nullfs", "/var/run/crate/1002x/jail-e-5/usr/bin"},        // a lookalike
+    {"tmpfs",  "/var/run/crate/1002/"},                         // the root, spelt otherwise
+  };
+  ATF_REQUIRE_EQ(perUserMountsHeld(1002, "nullfs", mounts), 2u);
+  ATF_REQUIRE_EQ(perUserMountsHeld(1002, "devfs", mounts), 2u);
+  ATF_REQUIRE_EQ(perUserMountsHeld(1002, "tmpfs", mounts), 1u);
+  ATF_REQUIRE_EQ(perUserMountsHeld(1003, "devfs", mounts), 1u);
+  ATF_REQUIRE_EQ(perUserMountsHeld(1004, "nullfs", mounts), 0u);
+  ATF_REQUIRE_EQ(perUserMountsHeld(1002, "nullfs", {}), 0u);
+
+  const std::vector<JailRef> jails = {
+    {"/var/run/crate/.view/1002/jail-a-1", false},
+    {"/var/run/crate/.view/1002/jail-a-1/child", false},   // a child of its jail
+    {"/var/run/crate/1002/jail-b-2", false},               // of a crated before 1.1.129
+    {"/var/run/crate/.view/1002/jail-c-3", true},          // dying
+    {"/var/run/crate/.view/1002", false},                  // the view itself: no one's jail
+    {"/var/run/crate/.view/1003/jail-d-4", false},
+    {"/var/run/crate/0/jail-e-5", false},
+    {"/jails/web", false},
+  };
+  ATF_REQUIRE_EQ(perUserJailsHeld(1002, jails), 3u);
+  ATF_REQUIRE_EQ(perUserJailsHeld(1003, jails), 1u);
+  ATF_REQUIRE_EQ(perUserJailsHeld(1004, jails), 0u);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, per_user_view);   // 1.1.129
+  ATF_ADD_TEST_CASE(tcs, per_user_held);   // 1.1.138
   ATF_ADD_TEST_CASE(tcs, root_jails_root_and_runtime_mode);
   ATF_ADD_TEST_CASE(tcs, crate_jail_path_both_layouts);
   ATF_ADD_TEST_CASE(tcs, crate_jail_path_rejects_others);

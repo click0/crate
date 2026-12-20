@@ -858,6 +858,7 @@ namespace {
 unsigned g_quotaEpairs = 64, g_quotaBridges = 8, g_quotaFwSlots = 64;
 unsigned g_quotaTmpfsMounts = 16;                 // 1.1.136
 uint64_t g_quotaTmpfsBytes = 1ULL << 30;
+unsigned g_quotaJails = 64, g_quotaNullfsMounts = 1024, g_quotaDevfsMounts = 64;   // 1.1.138
 // 1.1.135: a quota's count and what it counts are one step — two requests
 // of the same tenant counted the same holdings and passed the quota
 // together (create_epair, create_bridge; the fw slots count in the
@@ -876,6 +877,29 @@ void setTmpfsQuotas(unsigned mounts, uint64_t sizeBytes) {
   g_quotaTmpfsBytes = sizeBytes;
 }
 
+void setCountQuotas(unsigned jails, unsigned nullfsMounts, unsigned devfsMounts) {
+  g_quotaJails = jails;
+  g_quotaNullfsMounts = nullfsMounts;
+  g_quotaDevfsMounts = devfsMounts;
+}
+
+// 1.1.138: what a per-user caller holds now, from the kernel's lists
+// (RuntimePathsPure::perUserMountsHeld / perUserJailsHeld say which count)
+size_t perUserMountsHeldNow(uint32_t uid, const char *fstype) {
+  std::vector<RuntimePathsPure::MountRef> mounts;
+  for (const auto &dir : {RuntimePathsPure::perUserRoot(uid), RuntimePathsPure::perUserView(uid)})
+    for (auto &on : Util::Fs::mountsUnder(dir, fstype))
+      mounts.push_back({fstype, std::move(on)});
+  return RuntimePathsPure::perUserMountsHeld(uid, fstype, mounts);
+}
+
+size_t perUserJailsHeldNow(uint32_t uid) {
+  std::vector<RuntimePathsPure::JailRef> jails;
+  for (const auto &j : JailQuery::getAllJails(/*crateOnly=*/false))
+    jails.push_back({j.kernelPath.empty() ? j.path : j.kernelPath, j.dying});
+  return RuntimePathsPure::perUserJailsHeld(uid, jails);
+}
+
 // One more of `what` past `limit` (0: no limit)? The refusal, or nothing.
 std::optional<DispatchResult> quotaRefusal(const char *what, const char *key, size_t held,
                                            unsigned limit, uint32_t uid) {
@@ -883,6 +907,22 @@ std::optional<DispatchResult> quotaRefusal(const char *what, const char *key, si
   return DispatchResult{429, PrivOpsWirePure::formatHandlerError(
       "quota_exceeded", "uid " + std::to_string(uid) + " holds " + std::to_string(held) + " " + what
       + " (crated.conf rootless.quotas." + key + ": " + std::to_string(limit) + ")")};
+}
+
+// 1.1.138 (TODO §1): a per-user caller's nullfs or devfs mount on
+// `target` (in its tree, as it names it): strictly under its tree — one
+// on the tree itself would sit on crated's nosuid mount there, where no
+// one's mounts are counted — and one more within rootless.quotas.<key>.
+// Takes `lock` (g_quotaMutex), held until the mount is there to count.
+std::optional<DispatchResult> perUserMountRefusal(uint32_t uid, const std::string &target, const char *fstype,
+                                                  const char *what, const char *key, unsigned limit,
+                                                  std::unique_lock<std::mutex> &lock) {
+  const std::string tree = RuntimePathsPure::perUserRoot(uid);
+  if (target == tree || !MountsPure::isUnder(target, tree))
+    return DispatchResult{403, PrivOpsWirePure::formatHandlerError(
+        "forbidden", std::string("a ") + fstype + " of a per-user caller goes under its own tree, " + tree)};
+  lock.lock();
+  return quotaRefusal(what, key, perUserMountsHeldNow(uid, fstype), limit, uid);
 }
 
 // --- handleCreateEpair (0.9.26) ---
@@ -1090,9 +1130,8 @@ DispatchResult handleMountTmpfs(const PrivOpsPure::MountTmpfsReq &r, uint32_t ui
                     "quota_exceeded", "uid " + std::to_string(uid) + ": " + e
                     + " (crated.conf rootless.quotas.tmpfs_size)")};
     quotaLock.lock();   // until the mount is there to count
-    const size_t held = Util::Fs::mountsUnder(tree, "tmpfs").size()
-                      + Util::Fs::mountsUnder(RuntimePathsPure::perUserView(uid), "tmpfs").size();
-    if (auto refused = quotaRefusal("tmpfs mounts", "tmpfs_mounts", held, g_quotaTmpfsMounts, uid))
+    if (auto refused = quotaRefusal("tmpfs mounts", "tmpfs_mounts", perUserMountsHeldNow(uid, "tmpfs"),
+                                    g_quotaTmpfsMounts, uid))
       return *refused;
   }
 #ifndef __FreeBSD__
@@ -2822,6 +2861,11 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       if (rootlessPerUser && operatorUid > 0)   // 1.1.129: where its mounts show
         if (auto e = ensurePerUserView(operatorUid); !e.empty())
           return {409, PrivOpsWirePure::formatHandlerError("no_view", e)};
+      std::unique_lock<std::mutex> quotaLock(g_quotaMutex, std::defer_lock);
+      if (rootlessPerUser && operatorUid > 0)   // 1.1.138: rootless.quotas.nullfs_mounts
+        if (auto refused = perUserMountRefusal(operatorUid, r.target, "nullfs", "nullfs mounts",
+                                               "nullfs_mounts", g_quotaNullfsMounts, quotaLock))
+          return *refused;
       return handleMountNullfs(r, operatorUid, rootlessPerUser && operatorUid > 0);   // 1.1.126, 1.1.129: mirrors
     }
     case Verb::UnmountNullfs: {
@@ -2895,10 +2939,17 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         if (auto e = ensurePerUserRootNosuid(operatorUid); !e.empty())
           return {409, PrivOpsWirePure::formatHandlerError("not_nosuid", e)};
       // 1.1.129: and it runs from the root-only view of that root
+      std::unique_lock<std::mutex> quotaLock(g_quotaMutex, std::defer_lock);
       if (rootlessPerUser && operatorUid > 0) {
         if (auto e = ensurePerUserView(operatorUid); !e.empty())
           return {409, PrivOpsWirePure::formatHandlerError("no_view", e)};
         r.path = inView(r.path, operatorUid, true);
+        // 1.1.138 (TODO §1): rootless.quotas.jails — its live jails, by
+        // their paths, counted and created under one lock
+        quotaLock.lock();
+        if (auto refused = quotaRefusal("jails", "jails", perUserJailsHeldNow(operatorUid),
+                                        g_quotaJails, operatorUid))
+          return *refused;
       }
       return handleCreateJail(r);
     }
@@ -3080,9 +3131,14 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateMountDevfs(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      std::unique_lock<std::mutex> quotaLock(g_quotaMutex, std::defer_lock);
       if (rootlessPerUser && operatorUid > 0) {   // 1.1.129: the jail's /dev is in its view only
         if (auto e = ensurePerUserView(operatorUid); !e.empty())
           return {409, PrivOpsWirePure::formatHandlerError("no_view", e)};
+        // 1.1.138: rootless.quotas.devfs_mounts (in its tree as it names it)
+        if (auto refused = perUserMountRefusal(operatorUid, r.target, "devfs", "devfs mounts",
+                                               "devfs_mounts", g_quotaDevfsMounts, quotaLock))
+          return *refused;
         r.target = inView(r.target, operatorUid, true);
       }
       return handleMountDevfs(r);

@@ -173,6 +173,31 @@ std::string treePathOf(const std::string &path) {
   return perUserRoot((uint32_t)uid) + path.substr(view.size());
 }
 
+namespace {
+// strictly inside dir (dir itself is crated's own mount)
+bool strictlyUnder(const std::string &path, const std::string &dir) {
+  return path.size() > dir.size() + 1 && path.compare(0, dir.size(), dir) == 0 && path[dir.size()] == '/';
+}
+}
+
+size_t perUserMountsHeld(uint32_t uid, const std::string &fstype, const std::vector<MountRef> &mounts) {
+  const std::string tree = perUserRoot(uid), view = perUserView(uid);
+  size_t n = 0;
+  for (const auto &m : mounts) {
+    if (m.fstype != fstype) continue;
+    if (strictlyUnder(m.on, tree) || (fstype != "nullfs" && strictlyUnder(m.on, view))) n++;
+  }
+  return n;
+}
+
+size_t perUserJailsHeld(uint32_t uid, const std::vector<JailRef> &jails) {
+  const std::string tree = perUserRoot(uid), view = perUserView(uid);
+  size_t n = 0;
+  for (const auto &j : jails)
+    if (!j.dying && (strictlyUnder(j.path, tree) || strictlyUnder(j.path, view))) n++;
+  return n;
+}
+
 std::string validateUid(int64_t uid) {
   if (uid < 0) return "uid must be non-negative";
   if (uid > INT32_MAX) return "uid out of range (>INT32_MAX)";

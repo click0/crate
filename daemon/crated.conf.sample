@@ -247,6 +247,10 @@ log:
 ## (a size like 1g or 512m). A tmpfs asked for with no size gets that
 ## one, a larger one gets 403. The mounts take host memory and swap as
 ## they fill: at most tmpfs_mounts times tmpfs_size, 16g here.
+## 1.1.138: and its live jails (children of its jails included), its
+## nullfs mounts (a crate thin jail takes 13, a share one) and its devfs
+## mounts (one for each jail's /dev). Each is kernel memory; a vnet jail
+## is a whole network stack.
 #
 # quotas:
 #     epairs: 64
@@ -254,6 +258,9 @@ log:
 #     fw_slots: 64
 #     tmpfs_mounts: 16
 #     tmpfs_size: 1g
+#     jails: 64
+#     nullfs_mounts: 1024
+#     devfs_mounts: 64
 
 ##
 ## 1.1.126: the devfs rulesets a per-user caller may apply (a spec's
@@ -277,7 +284,8 @@ log:
 #     share_source_prefixes: [/tmp/.X11-unix, /tmp/.ICE-unix]
 #     inbound_ports: ["8000-8999", 443]
 #     bridges: [bridge0]
-#     quotas: {epairs: 64, bridges: 8, fw_slots: 64, tmpfs_mounts: 16, tmpfs_size: 1g}
+#     quotas: {epairs: 64, bridges: 8, fw_slots: 64, tmpfs_mounts: 16, tmpfs_size: 1g,
+#              jails: 64, nullfs_mounts: 1024, devfs_mounts: 64}
 #     devfs_rulesets: [4]
 
 ##

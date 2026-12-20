@@ -45,6 +45,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace RuntimePathsPure {
 
@@ -159,6 +160,27 @@ std::string perUserAuditLog(uint32_t uid);
 // writable by the operator. Separate from audit.log, which holds the
 // daemon's privops records in a different JSON-lines schema.
 std::string perUserCrateAuditLog(uint32_t uid);
+
+// 1.1.138 (TODO §1): what of the host's a per-user caller holds, for
+// crated.conf rootless.quotas. Each mount and each jail is kernel memory.
+// A mount is listed by its file system type and mount point; the nosuid
+// mount crated keeps on the caller's tree and on its view is crated's.
+// nullfs counts in the tree only: the view holds crated's mirror of each
+// nullfs and tmpfs the caller mounts in its tree (1.1.129). Other types
+// count in both (a jail's /dev is in the view; one of a crated before
+// 1.1.129 is in the tree).
+struct MountRef {
+  std::string fstype;
+  std::string on;
+};
+size_t perUserMountsHeld(uint32_t uid, const std::string &fstype, const std::vector<MountRef> &mounts);
+// Its live jails: a jail whose path (the kernel's) is in its view or its
+// tree, children of its jails included; a dying one no longer counts.
+struct JailRef {
+  std::string path;
+  bool dying = false;
+};
+size_t perUserJailsHeld(uint32_t uid, const std::vector<JailRef> &jails);
 
 // --- Validators ---
 

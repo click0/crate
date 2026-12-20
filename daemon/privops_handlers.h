@@ -290,6 +290,8 @@ void setQuotas(unsigned epairs, unsigned bridges, unsigned fwSlots);
 // 1.1.136: and its tmpfs mounts — how many, and how large each (bytes; a
 // tmpfs asked for with no size gets that one)
 void setTmpfsQuotas(unsigned mounts, uint64_t sizeBytes);
+// 1.1.138: and its live jails, nullfs mounts and devfs mounts
+void setCountQuotas(unsigned jails, unsigned nullfsMounts, unsigned devfsMounts);
 // 1.1.126: crated.conf rootless.devfs_rulesets — what a per-user caller may
 // apply or include (PrivOpsPure::devfsRulesetRefusal); 4 by default.
 void setDevfsRulesetAllowList(const std::vector<unsigned> &rulesets);

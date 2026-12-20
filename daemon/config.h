@@ -167,6 +167,12 @@ struct Config {
   // for with no size gets this one). 0 lifts a limit.
   unsigned quotaTmpfsMounts = 16;
   uint64_t quotaTmpfsBytes = 1ULL << 30;
+  // 1.1.138 (TODO §1): its live jails, its nullfs mounts and its devfs
+  // mounts (each is kernel memory; a crate thin jail takes 13 nullfs
+  // mounts, every jail one devfs). 0 lifts a limit.
+  unsigned quotaJails = 64;
+  unsigned quotaNullfsMounts = 1024;
+  unsigned quotaDevfsMounts = 64;
 
   // 1.1.126 (the privops audit): the devfs rulesets a per-user caller may
   // apply (terminal/devfs_ruleset with `devices: all`) or include —

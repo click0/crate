@@ -759,6 +759,16 @@ a home on the root file system is shared
 .Li :ro
 or the run is refused with the reason: the jail's root could leave a
 setuid-root binary there for the host.
+Each share is a nullfs mount, as each host directory of a thin jail
+.Pq 13 ;
+since 1.1.138 a per-user
+.Xr crated 8
+counts them against the user's
+.Ar rootless.quotas.nullfs_mounts
+.Pq 1024 ,
+and its jails against
+.Ar jails
+.Pq 64 .
 .It Sy files/share
 Files shared between host and jail.
 Same format as
