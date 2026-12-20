@@ -28,6 +28,7 @@
 #include "pathnames.h"
 #include "run_pure.h"       // 1.1.70: containerNameOf
 #include "spec_registry.h"  // 1.1.70: start / restart by container name
+#include "retune_pure.h"    // 1.1.141: jailSubjectOf
 #include "util.h"
 #include "zfs_ops.h"
 
@@ -381,9 +382,10 @@ static void handleContainerStats(const httplib::Request &req, httplib::Response 
   if (!jail) return;
 
   try {
-    auto jidStr = std::to_string(jail->jid);
+    // 1.1.141: by the jail's name, which the kernel keys its usage on
     auto rctlOutput = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, "-u", "jail:" + jidStr}, "query RCTL usage");
+      {CRATE_PATH_RCTL, "-u", RetunePure::jailSubjectOf(jail->name, jail->jid)},
+      "query RCTL usage");
 
     std::map<std::string, std::string> usage;
     std::istringstream is(rctlOutput);
@@ -1022,8 +1024,9 @@ static void handleStatsStream(const httplib::Request &req, httplib::Response &re
 
         std::vector<std::pair<std::string, std::string>> usage;
         try {
+          // 1.1.141: by the name the jail has now (the jid's jail)
           auto rctlOutput = Util::execCommandGetOutput(
-            {CRATE_PATH_RCTL, "-u", "jail:" + std::to_string(jid)},
+            {CRATE_PATH_RCTL, "-u", RetunePure::jailSubjectOf(current->name, jid)},
             "query RCTL usage");
           std::istringstream is(rctlOutput);
           std::string line;

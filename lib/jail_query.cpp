@@ -13,6 +13,7 @@
 #include "locs.h"
 #include "pathnames.h"
 #include "passwd_pure.h"        // 1.1.77: jailExecEnv
+#include "retune_pure.h"        // 1.1.141: jailSubjectOf
 #include "util.h"
 #include "err.h"
 
@@ -276,6 +277,11 @@ std::optional<JailInfo> getJailByJid(int jid) {
     if (j.jid == jid)
       return j;
   return std::nullopt;
+}
+
+std::string rctlSubjectOfJid(int jid) {
+  auto j = getJailByJid(jid);
+  return RetunePure::jailSubjectOf(j ? j->name : std::string(), jid);
 }
 
 std::string getJailParam(int jid, const std::string &paramName) {

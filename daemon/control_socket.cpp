@@ -220,7 +220,7 @@ void handleStats(std::string &resBody, int &status, const std::string &name) {
   std::map<std::string, std::string> usage;
   try {
     auto raw = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, "-u", "jail:" + std::to_string(j->jid)},
+      {CRATE_PATH_RCTL, "-u", RetunePure::jailSubjectOf(j->name, j->jid)},   // 1.1.141: by name
       "query RCTL usage");
     std::istringstream is(raw);
     std::string line;

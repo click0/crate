@@ -14,6 +14,7 @@
 #include "util.h"
 #include "runtime_paths_pure.h"   // 1.1.73: rootJailsRoot
 #include "warm_pure.h"   // 1.1.48: validateJailName for `crate logs`
+#include "retune_pure.h"   // 1.1.141: jailSubjectOf
 #include "err.h"
 #include "fs_beneath.h"   // 1.1.77: the jail's /var/log/messages
 #include "console_log_pure.h"   // 1.1.111: the console log
@@ -68,12 +69,15 @@ bool statsCrate(const Args &args) {
   }
 
   auto jidStr = std::to_string(jail->jid);
+  // 1.1.141: the jail's rules and usage are keyed on its name (jail:<jid>
+  // read nothing of a jail made through privops)
+  const std::string subject = RetunePure::jailSubjectOf(jail->name, jail->jid);
 
   // Query RCTL usage
   std::string rctlOutput;
   try {
     rctlOutput = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, "-u", STR("jail:" << jidStr)}, "query RCTL usage");
+      {CRATE_PATH_RCTL, "-u", subject}, "query RCTL usage");
   } catch (...) {
     std::cerr << rang::fg::yellow << "warning: RCTL not available (kern.racct.enable=1?)"
               << rang::style::reset << std::endl;
@@ -95,11 +99,12 @@ bool statsCrate(const Args &args) {
   std::map<std::string, std::string> limits;
   try {
     auto limOutput = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ STR("jail:" << jidStr)}, "query RCTL limits");
+      {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ subject}, "query RCTL limits");
     std::istringstream is(limOutput);
     std::string line;
     while (std::getline(is, line)) {
-      // Format: jail:JID:resource:action=value
+      // Format: jail:<name>:resource:action=value (no ':' in the name:
+      // jailSubjectOf takes none)
       auto lastColon = line.rfind(':');
       if (lastColon == std::string::npos) continue;
       auto eqPos = line.find('=', lastColon);

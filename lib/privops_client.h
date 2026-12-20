@@ -165,7 +165,7 @@ PrivOpsNvPure::FieldMap buildReclaimIfaceFromVnet(const std::string &ifname,
 // 1.1.0: flush a pf anchor. Symmetric companion to buildAddPfRule.
 PrivOpsNvPure::FieldMap buildFlushPfAnchor(const std::string &anchor);
 
-// 1.1.1: query `rctl -u jail:<jid>` output. Response carries the
+// 1.1.1: query `rctl -u jail:<name>` output (1.1.139: by name). Response carries the
 // raw rctl text in the `output` field for client-side parsing.
 // 1.1.41: `limits` = true asks for the rules (`rctl -h`) instead of
 // the usage counters (`rctl -u`); omitted from the map when false.

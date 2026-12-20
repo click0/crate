@@ -116,6 +116,9 @@ std::vector<std::string> buildClearArgv(int jid, const std::string &key);
 // to dump current usage before/after the change so the operator
 // sees the effect.
 std::vector<std::string> buildShowArgv(int jid);
+// 1.1.141: `rctl -u <subject>` (jailSubjectOf's). The jid forms above
+// reach a jail only when the kernel named it by its jid.
+std::vector<std::string> buildShowArgv(const std::string &subject);
 
 // --- 1.1.139: jails by name, and caps ---
 
@@ -129,6 +132,11 @@ std::vector<std::string> buildShowArgv(int jid);
 // with a character the rule grammar splits on (':' '/' '=' ',') or a
 // space / control character.
 std::string jailSubject(const std::string &kernelName);
+// 1.1.141: the subject of the running jail `kernelName` with jid `jid`
+// for reading its rules and usage: jailSubject's, or `jail:<jid>` when
+// its name can carry no rule (or is not known) — that reads the jail
+// only if the kernel named it by its jid, and no other jail.
+std::string jailSubjectOf(const std::string &kernelName, int jid);
 
 // The argv builders above, for a subject (jailSubject's).
 std::vector<std::string> buildSetArgv(const std::string &subject, const RctlPair &p);

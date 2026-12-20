@@ -76,7 +76,7 @@ std::string renderJson(const InspectData &d);
 // unchanged. Public so other modules and tests can reuse it.
 std::string escapeJsonString(const std::string &in);
 
-// Parse the `key=value\n...` output from `rctl -u jail:N` into the
+// Parse the `key=value\n...` output from `rctl -u jail:<name>` into the
 // map in `data.rctlUsage`. Tolerates blank lines and lines without
 // '=' (silently skipped).
 void applyRctlOutput(const std::string &rctlOut, InspectData &data);

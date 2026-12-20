@@ -394,7 +394,7 @@ std::string formatReclaimIfaceFromVnetSuccess(const std::string &ifname,
 std::string formatFlushPfAnchorSuccess(const std::string &anchor);
 
 // 1.1.1: 200 OK body for query_jail_rctl. `output` is the raw
-// text from `rctl -u jail:<jid>` (multi-line, key=value rows);
+// text from `rctl -u jail:<name>` (multi-line, key=value rows);
 // the client side parses it via InspectPure::applyRctlOutput.
 std::string formatQueryJailRctlSuccess(unsigned jid,
                                        const std::string &output);

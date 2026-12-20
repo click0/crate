@@ -298,10 +298,13 @@ RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {
   std::string privopsSocket = PrivOpsClient::detectSocketPath();
   bool privopsActive = !privopsSocket.empty();
 
-  auto jidStr = std::to_string(jid);
+  // 1.1.141: the jail's name, the key of its rules in the kernel (on the
+  // direct path crate(1) left the jail named by its jid; through privops
+  // it has a name, and crated keys on it since 1.1.139)
+  const std::string subject = JailQuery::rctlSubjectOfJid(jid);
   for (auto &lim : spec.limits) {
     if (logProgress) {
-      auto rule = RetunePure::rctlRule("jail:" + jidStr, lim.first, lim.second);   // 1.1.102
+      auto rule = RetunePure::rctlRule(subject, lim.first, lim.second);   // 1.1.102
       std::cerr << rang::fg::gray << "applying RCTL rule: " << rule << rang::style::reset << std::endl;
     }
     if (privopsActive) {
@@ -314,7 +317,7 @@ RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {
         ERR("privops set_rctl '" << lim.first << "' failed (status "
             << resp.status << "): " << resp.body)
     } else {
-      auto rule = RetunePure::rctlRule("jail:" + jidStr, lim.first, lim.second);   // 1.1.102
+      auto rule = RetunePure::rctlRule(subject, lim.first, lim.second);   // 1.1.102
       Util::execCommand({CRATE_PATH_RCTL, "-a", rule},
                         CSTR("apply RCTL rule " << lim.first));
     }
@@ -330,7 +333,7 @@ RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {
   if (!privopsActive) {
     try {
       auto listing = Util::execCommandGetOutput(
-        {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ STR("jail:" << jidStr)}, "verify RCTL rules");
+        {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ subject}, "verify RCTL rules");
       for (auto &lim : spec.limits) {
         if (listing.find(lim.first) == std::string::npos)
           WARN("RCTL limit '" << lim.first << "' may not be enforced — "
@@ -348,7 +351,7 @@ RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {
   keys.reserve(spec.limits.size());
   for (auto &lim : spec.limits) keys.push_back(lim.first);
 
-  return RunAtEnd([jid, keys, privopsSocket, logProgress]() {
+  return RunAtEnd([jid, keys, privopsSocket, logProgress, subject]() {
     auto jidStr = std::to_string(jid);
     if (logProgress)
       std::cerr << rang::fg::gray << "removing RCTL rules for jail " << jidStr << rang::style::reset << std::endl;
@@ -368,7 +371,7 @@ RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {
     } else {
       // Legacy bulk removal — single rctl call clears every rule
       // for this jail subject in one shot.
-      Util::execCommand({CRATE_PATH_RCTL, "-r", STR("jail:" << jidStr)},
+      Util::execCommand({CRATE_PATH_RCTL, "-r", subject},   // 1.1.141: as applied
                         "remove RCTL rules");
     }
   });
@@ -407,14 +410,13 @@ RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {
 // Diagnose the cause of container death based on exit status and RCTL state.
 // Returns a human-readable reason string.
 std::string diagnoseExitReason(int jid, int exitStatus) {
-  auto jidStr = std::to_string(jid);
 
   // SIGKILL (signal 9) with exit status 137 typically indicates OOM
   if (WIFSIGNALED(exitStatus) && WTERMSIG(exitStatus) == SIGKILL) {
     // Check RCTL usage to determine if it was memory-related
     try {
       auto usage = Util::execCommandGetOutput(
-        {CRATE_PATH_RCTL, "-u", STR("jail:" << jidStr)}, "check RCTL usage");
+        {CRATE_PATH_RCTL, "-u", JailQuery::rctlSubjectOfJid(jid)}, "check RCTL usage");   // 1.1.141: by name
 
       // Look for memory limits that were hit
       for (auto &resource : {"memoryuse", "vmemoryuse", "swapuse"}) {
@@ -466,10 +468,11 @@ bool wasKilledByRctl(int jid, int exitStatus) {
     return false;
 
   // Query RCTL to see if any deny rules exist for this jail
-  auto jidStr = std::to_string(jid);
+  // (1.1.141: by its name, the key of its rules)
   try {
     auto listing = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ STR("jail:" << jidStr)}, "check RCTL rules");
+      {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ JailQuery::rctlSubjectOfJid(jid)},
+      "check RCTL rules");
     // If there are deny rules, RCTL likely caused the kill. 1.1.102:
     // cputime / wallclock limits are sigkill rules, and kill outright.
     return listing.find(":deny=") != std::string::npos
@@ -485,7 +488,8 @@ bool wasKilledByRctl(int jid, int exitStatus) {
 int getRctlUsagePercent(int jid, const std::string &resource,
                         const std::map<std::string, std::string> *prefetchedUsage,
                         const std::map<std::string, std::string> *prefetchedLimits) {
-  auto jidStr = std::to_string(jid);
+  // 1.1.141: the jail's rules and usage are keyed on its name
+  const std::string subject = JailQuery::rctlSubjectOfJid(jid);
 
   // 0.8.33: defensive numeric parser. rctl(8)'s `-u` output is
   // raw integer bytes/counts on stock FreeBSD, but operators
@@ -511,7 +515,7 @@ int getRctlUsagePercent(int jid, const std::string &resource,
   } else {
     try {
       auto usageOutput = Util::execCommandGetOutput(
-        {CRATE_PATH_RCTL, "-u", STR("jail:" << jidStr)}, "query RCTL usage");
+        {CRATE_PATH_RCTL, "-u", subject}, "query RCTL usage");
       std::istringstream is(usageOutput);
       std::string line;
       while (std::getline(is, line)) {
@@ -542,11 +546,11 @@ int getRctlUsagePercent(int jid, const std::string &resource,
   } else {
     try {
       auto listing = Util::execCommandGetOutput(
-        {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ STR("jail:" << jidStr)}, "query RCTL limits");
+        {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ subject}, "query RCTL limits");
       std::istringstream is(listing);
       std::string line;
       while (std::getline(is, line)) {
-        // Format: jail:<jid>:<resource>:<action>=<value> (1.1.102: the
+        // Format: jail:<name>:<resource>:<action>=<value> (1.1.102: the
         // action is RetunePure::rctlAction's, not always deny)
         if (line.find(":" + resource + ":" + RetunePure::rctlAction(resource) + "=") != std::string::npos) {
           auto eqPos = line.rfind('=');

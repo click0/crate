@@ -200,15 +200,19 @@ std::string rctlRuleFilter(const std::string &subject, const std::string &key) {
 }
 
 std::vector<std::string> buildSetArgv(int jid, const RctlPair &p) {
-  return {"/usr/bin/rctl", "-a", rctlRule("jail:" + std::to_string(jid), p.key, p.rawValue)};
+  return {CRATE_PATH_RCTL, "-a", rctlRule("jail:" + std::to_string(jid), p.key, p.rawValue)};
 }
 
 std::vector<std::string> buildClearArgv(int jid, const std::string &key) {
-  return {"/usr/bin/rctl", "-r", rctlRuleFilter("jail:" + std::to_string(jid), key)};
+  return {CRATE_PATH_RCTL, "-r", rctlRuleFilter("jail:" + std::to_string(jid), key)};
 }
 
 std::vector<std::string> buildShowArgv(int jid) {
-  return {"/usr/bin/rctl", "-u", "jail:" + std::to_string(jid)};
+  return {CRATE_PATH_RCTL, "-u", "jail:" + std::to_string(jid)};
+}
+
+std::vector<std::string> buildShowArgv(const std::string &subject) {
+  return {CRATE_PATH_RCTL, "-u", subject};
 }
 
 // --- 1.1.139 ---
@@ -219,6 +223,11 @@ std::string jailSubject(const std::string &kernelName) {
     if (c <= ' ' || c == 0x7f || c == ':' || c == '/' || c == '=' || c == ',')
       return "";
   return "jail:" + kernelName;
+}
+
+std::string jailSubjectOf(const std::string &kernelName, int jid) {
+  std::string s = jailSubject(kernelName);
+  return s.empty() ? "jail:" + std::to_string(jid) : s;
 }
 
 std::vector<std::string> buildSetArgv(const std::string &subject, const RctlPair &p) {

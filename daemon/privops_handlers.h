@@ -222,7 +222,7 @@ PrivOpsWirePure::DispatchResult handleReclaimIfaceFromVnet(const PrivOpsPure::Re
 // 1.1.0: flush a pf anchor. Wraps PfctlOps::flushRules.
 PrivOpsWirePure::DispatchResult handleFlushPfAnchor(const PrivOpsPure::FlushPfAnchorReq &r);
 
-// 1.1.1: query `rctl -u jail:<jid>` output. Read-side verb;
+// 1.1.1: query `rctl -u jail:<name>` output (1.1.139: by name). Read-side verb;
 // response body carries the raw rctl text in the `output` field.
 PrivOpsWirePure::DispatchResult handleQueryJailRctl(const PrivOpsPure::QueryJailRctlReq &r);
 
