@@ -65,7 +65,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # fix is first run on the old code, to see that it catches the bug; up to
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
-# quotas, macs, tmpfs, vnetback) runs those checks the other way round: a check that sees the
+# quotas, macs, tmpfs, vnetback, counts) runs those checks the other way round: a check that sees the
 # bug passes with "reproduced", one that sees the fix fails. A check
 # that cannot tell (it broke) fails either way. The file goes with the
 # fix; release.yml refuses a tree that has it.
@@ -363,6 +363,63 @@ tmpfs() {
   fi
 }
 
+# counts: 1.1.138 — a tenant's jails, nullfs mounts and devfs mounts hold
+# a count (the crated.conf of the smoke test: jails 2, nullfs_mounts 2,
+# devfs_mounts 2). Each is kernel memory, and up to 1.1.137 a tenant had
+# as many as it asked for. As the tenant, through privops-req, in its
+# tree once its `crate run` is gone: four of each at once, none held —
+# two may pass.
+counts() {
+  _t=/var/run/crate/$(id -u)/counts-smoke _took= _bad=
+  say "rootless.quotas for $(id -un): jails 2, nullfs_mounts 2, devfs_mounts 2"
+  um() {
+    _u=$(req verb=unmount_nullfs target="$1")
+    [ "$(st "$_u")" = 200 ] || fail "unmount_nullfs $1 from $(id -un): $_u"
+  }
+  # four <kind> <key=value...>: the request four times at once, @ the
+  # number of each; the replies in $D/user/<kind>.<n>
+  four() {
+    _k=$1; shift
+    _pids=
+    for _i in 1 2 3 4; do
+      req $(printf '%s\n' "$@" | sed "s/@/$_i/g") > "$D/user/$_k.$_i" &
+      _pids="$_pids $!"
+    done
+    wait $_pids
+    _n=0
+    for _i in 1 2 3 4; do
+      echo "$_k $_i: $(cat "$D/user/$_k.$_i")"
+      [ "$(st "$(cat "$D/user/$_k.$_i")")" != 200 ] || _n=$((_n + 1))
+    done
+    echo "four $_k at once: $_n answered 200"
+    if [ "$_n" -gt 2 ]; then _took="$_took $_k($_n)"; elif [ "$_n" -ne 2 ]; then _bad="$_bad $_k:$_n"; fi
+  }
+  ok() { [ "$(st "$(cat "$D/user/$1.$2")")" = 200 ]; }
+  mkdir -p "$_t/src"
+  for _i in 1 2 3 4; do mkdir -p "$_t/n$_i" "$_t/j$_i/dev"; done
+
+  four nullfs verb=mount_nullfs source="$_t/src" target="$_t/n@" read_only=true
+  four devfs verb=mount_devfs target="$_t/j@/dev"
+  four jails verb=create_jail name=smokeq@ path="$_t/j@"
+
+  for _i in 1 2 3 4; do
+    if ok jails "$_i"; then
+      _r=$(req verb=destroy_jail name="smokeq$_i")
+      [ "$(st "$_r")" = 200 ] || fail "destroy_jail smokeq$_i from $(id -un): $_r"
+    fi
+    ! ok devfs "$_i" || um "$_t/j$_i/dev"
+    ! ok nullfs "$_i" || um "$_t/n$_i"
+  done
+  rm -r "$_t"
+
+  [ -z "$_bad" ] || fail "rootless.quotas answered otherwise for:$_bad"
+  if [ -n "$_took" ]; then
+    vulnerable counts "rootless.quotas let $(id -un) past them:$_took"
+  else
+    fixed counts
+  fi
+}
+
 # vnetback <jid>: 1.1.137 — what the vnet of a tenant's jail gives the
 # host. In the jail its root names the interfaces. Up to 1.1.136
 # reclaim_iface_from_vnet took from the tenant its own jail and the name
@@ -541,6 +598,11 @@ crated)
   _tq="        tmpfs_mounts: 2
         tmpfs_size: 64m"
   ! reproing tmpfs || _tq=
+  # 1.1.138: the jail and mount counts, the same way
+  _cq="        jails: 2
+        nullfs_mounts: 2
+        devfs_mounts: 2"
+  ! reproing counts || _cq=
   cat > "$CONF" <<EOF
 listen:
     unix: /var/run/crate/crated.sock
@@ -559,6 +621,7 @@ rootless:
         epairs: 2
         bridges: 1
 $_tq
+$_cq
 EOF
   crated -c "$CONF"
   waitfor 30 test -S /var/run/crate/crated-privops.sock || { cat "$D/crated.log" 2> /dev/null; fail "no privops socket"; }
@@ -573,6 +636,7 @@ user)
   run_and_stop "/var/run/crate/$(id -u)" "/var/run/crate/$(id -u)/logs/$NAME/console.log" "$D/user/run.log"
   macs
   tmpfs
+  counts
   ;;
 
 clean)
