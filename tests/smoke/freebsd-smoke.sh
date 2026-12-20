@@ -18,7 +18,7 @@
 #   sudo sh tests/smoke/freebsd-smoke.sh crated <user>   crated with the privops socket; <user> in its group
 #   sh tests/smoke/freebsd-smoke.sh user                 the same as <user>, in a NEW login (the group);
 #                                                        sudo -n for the host side of its checks
-#                                                        (exec_in_jail, quotas, MACs, vnet; crated
+#                                                        (exec_in_jail, quotas, MACs, vnet, CPUs; crated
 #                                                        restarted with rctl_umbrella); cc and libnv
 #                                                        for privops-req
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
@@ -66,7 +66,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # fix is first run on the old code, to see that it catches the bug; up to
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
-# quotas, macs, tmpfs, vnetback, counts, caps) runs those checks the
+# quotas, macs, tmpfs, vnetback, counts, cpus, caps) runs those checks the
 # other way round: a check that sees the bug passes with "reproduced",
 # one that sees the fix fails. A check that cannot tell (it broke) fails
 # either way. The file goes with the fix; release.yml refuses a tree that
@@ -422,6 +422,54 @@ counts() {
   fi
 }
 
+# cpus: 1.1.140 — crated.conf rootless.cpuset holds a tenant's jails to
+# CPUs (the crated.conf of the smoke test: 1-2 of the VM's three). Up to
+# 1.1.139 there was no such set: a tenant's jail ran on every CPU of the
+# host, and set_jail_cpuset put it on any of them. As the tenant, through
+# privops-req, in its tree: a jail's CPUs as made, then set_jail_cpuset
+# onto CPU 0 (refused) and onto CPU 2 (taken).
+cpus() {
+  _t=/var/run/crate/$(id -u)/cpus-smoke _ptook= _pbad=
+  _ncpu=$(sysctl -n hw.ncpu)
+  say "rootless.cpuset 1-2 for the jails of $(id -un); hw.ncpu=$_ncpu"
+  [ "$_ncpu" -ge 3 ] || fail "the cpus check needs three CPUs; this host has $_ncpu"
+  # mask <jid>: the CPUs of the jail's root set, "1,2"
+  mask() { sudo -n cpuset -g -j "$1" | sed -n 's/^jail [0-9]* mask: //p' | tr -d ' '; }
+  mkdir -p "$_t/j"
+  _r=$(req verb=create_jail name=smokecpu path="$_t/j")
+  echo "create_jail smokecpu: $_r"
+  [ "$(st "$_r")" = 200 ] || fail "create_jail smokecpu from $(id -un): $_r"
+  _pj=$(jls -j smokecpu jid)
+  _m=$(mask "$_pj")
+  echo "smokecpu (jid $_pj) runs on CPUs ${_m:-none}"
+  case "$_m" in
+  1,2) ;;
+  '')  _pbad="$_pbad made-on:none" ;;
+  *)   _ptook="$_ptook made-on($_m)" ;;
+  esac
+  _s=$(req verb=set_jail_cpuset jid="$_pj" cpuset=0)
+  echo "set_jail_cpuset 0 on smokecpu: $_s"
+  case "$(st "$_s")" in
+  403) ;;
+  200) _ptook="$_ptook set-0($(mask "$_pj"))" ;;
+  *)   _pbad="$_pbad set-0:$(st "$_s")" ;;
+  esac
+  _s=$(req verb=set_jail_cpuset jid="$_pj" cpuset=2)
+  _m=$(mask "$_pj")
+  echo "set_jail_cpuset 2 on smokecpu: $_s; it runs on CPUs ${_m:-none}"
+  [ "$(st "$_s"):$_m" = 200:2 ] || _pbad="$_pbad set-2:$(st "$_s"):$_m"
+  _d=$(req verb=destroy_jail name=smokecpu)
+  [ "$(st "$_d")" = 200 ] || fail "destroy_jail smokecpu from $(id -un): $_d"
+  rm -r "$_t"
+
+  [ -z "$_pbad" ] || fail "rootless.cpuset answered otherwise for:$_pbad"
+  if [ -n "$_ptook" ]; then
+    vulnerable cpus "a jail of $(id -un) ran outside crated.conf rootless.cpuset:$_ptook"
+  else
+    fixed cpus
+  fi
+}
+
 # caps: 1.1.139 — crated.conf rctl_umbrella caps each jail of a tenant,
 # keyed on the jail (the kernel keys a jail's rules on its name). Up to
 # 1.1.138 it went to loginclass crate-<uid>, a class no process of the
@@ -685,6 +733,7 @@ privops_socket_mode: "0660"
 rootless:
     per_user: true
     path_master_prefix: /var/run/crate
+    cpuset: "1-2"
     quotas:
         epairs: 2
         bridges: 1
@@ -705,6 +754,7 @@ user)
   macs
   tmpfs
   counts
+  cpus      # 1.1.140
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
   ;;
 
