@@ -200,12 +200,16 @@ struct Config {
   std::string privopsSocketGroup;
   unsigned    privopsSocketMode = 0660;
 
-  // 0.9.29: per-loginclass RCTL umbrella defaults. When non-empty
-  // AND a create_jail privops verb is invoked over the libnv
-  // socket (peer uid > 0), the daemon auto-applies these RCTL
-  // rules to the operator's `crate-<uid>` loginclass after the
-  // jail is created. Idempotent — re-applying the same rule is
-  // a no-op at the kernel.
+  // 0.9.29: per-loginclass RCTL umbrella defaults.
+  // 1.1.139: the cap on EACH jail of a per-user caller, keyed on the
+  // jail (jail:<name>:<key>:<action>=<value>) — crated puts it on the
+  // jail before the caller owns it, refuses the caller a set_rctl above
+  // it, puts it back for a clear_rctl, and refuses children.max > 0 to
+  // a capped jail (a process in a child jail is held by none of its
+  // parent's rules). Up to 1.1.138 the rules went to loginclass
+  // crate-<uid>, and no process of the tenant's was in that class (and
+  // a jail's root may leave any class, setloginclass(2)). A tenant's
+  // total is rootless.quotas.jails times the cap.
   //
   // Example crated.conf:
   //   rctl_umbrella:

@@ -690,6 +690,12 @@ std::string validateCreateJail(const CreateJailReq &r, bool perUser = false);
 // validateCreateJail; exposed for tests. 1.1.86: perUser rejects
 // allow.mount / allow.mount.zfs / enforce_statfs=0.
 std::string validateJailParameters(const std::string &parameters, bool perUser = false);
+// 1.1.139: the largest children.max in create_jail `parameters` (0 when
+// none, or none is a number). A process that enters a child jail is held
+// by the child's rctl rules only (kern_rctl.c rctl_proc_ucred_changed
+// links the rules of its own jail), so a jail capped by crated.conf
+// rctl_umbrella has no children.
+unsigned long childrenMaxOf(const std::string &parameters);
 std::string validateDestroyJail(const DestroyJailReq &r);
 std::string validateMountNullfs(const MountNullfsReq &r);
 std::string validateUnmountNullfs(const UnmountNullfsReq &r);

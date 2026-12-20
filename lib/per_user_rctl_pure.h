@@ -37,6 +37,15 @@
 // pwd_mkdb, applying rules) lands in 0.9.12 alongside the migration
 // doc.
 //
+// 1.1.139: none of it held, and crated no longer applies it. No process
+// of a tenant's is in loginclass crate-<uid> (exec_in_jail's child keeps
+// crated's class), a jail's root may setloginclass(2) out of any class,
+// and the kernel keys a jail's rules on its NAME, not jail:<jid>.
+// crated.conf rctl_umbrella is now a cap on each jail of a per-user
+// caller, keyed on the jail (RetunePure::Cap, daemon/privops_handlers.cpp
+// capNewJail). The names stay: env.loginclass is still the subject the
+// authz gate compares (set_loginclass_rctl is refused per-user anyway).
+//
 
 #include <cstdint>
 #include <string>

@@ -43,8 +43,10 @@ gets:
   master `network_master_cidr_v4`
 - A per-user IPv6 sub-CIDR (analogous)
 - A per-user RCTL **umbrella loginclass** (`crate-<uid>`) that
-  caps total resource usage across all of that operator's
-  jails
+  was to cap total resource usage across all of that operator's
+  jails. Since 1.1.139 crated.conf `rctl_umbrella` caps each of
+  the operator's jails instead: no process of the operator's was
+  in that class, so the loginclass rules capped nothing
 
 Alice can't see bob's jails. Bob can't run a jail in alice's
 ZFS prefix. The kernel enforces the boundaries.
@@ -165,6 +167,13 @@ Stable across crated restarts; collisions at slot capacity.
 Each operator gets a loginclass `crate-<uid>` whose RCTL
 umbrella caps total usage across all of that operator's jails.
 
+1.1.139: it never did. Nothing puts a jail's processes in that
+class, and a jail's root may setloginclass(2) out of any. The
+umbrella is now a cap on each jail (`jail:<name>:<key>:…`), which
+a process in the jail cannot leave; a jail with `children.max` > 0
+is refused while caps are set (a process in a child jail is held by
+the child's rules only).
+
 ### 0.9.12 — config schema
 
 `crated.conf` gains:
@@ -213,7 +222,8 @@ on stop, `mount_nullfs`, `iface` atoms (`set_iface_up`,
 0.9.27 lazy-resolved network leases to per-user paths when
 the privops socket is detected. 0.9.29 added an opt-in
 `rctl_umbrella:` block that the daemon auto-applies to the
-operator's `crate-<uid>` loginclass after `create_jail`.
+operator's `crate-<uid>` loginclass after `create_jail`
+(1.1.139: to the new jail itself, before the operator owns it).
 
 ### 0.9.30 — default flip
 
@@ -316,7 +326,7 @@ Greenfield: enable rootless from day one.
 | ZFS | `zroot/crate-tenants` | `zroot/crate-tenants/<uid>/<jail>` |
 | IPv4 | `10.66.0.0/16` | `/24` per uid (256 slots) |
 | IPv6 | `fd00:dead::/48` | `/64` per uid (16 slots) |
-| RCTL | `crate-<uid>` loginclass | umbrella caps per uid |
+| RCTL | `rctl_umbrella` | a cap on each jail (1.1.139; was the `crate-<uid>` loginclass) |
 
 ### 2. Create UNIX accounts
 

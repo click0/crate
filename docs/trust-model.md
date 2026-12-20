@@ -341,6 +341,16 @@ remain uid-blind; the gate runs ahead of them.
 > included; `nullfs_mounts`, 1024; `devfs_mounts`, 64). Each is kernel
 > memory, a vnet jail a whole network stack, and before a tenant had as
 > many as it asked for.
+> Since 1.1.139 crated.conf `rctl_umbrella` caps each jail of a tenant,
+> keyed on the jail: crated puts the rules on the jail before the tenant
+> owns it, refuses a `set_rctl` above a cap, puts a cap back for a
+> `clear_rctl`, and refuses `children.max` > 0 to a capped jail (a
+> process in a child jail is held by none of its parent's rules). Up to
+> 1.1.138 the umbrella was a rule on loginclass `crate-<uid>`, a class
+> no process of a tenant's was in (and a jail's root may leave any
+> class). And `set_rctl` / `clear_rctl` / `query_jail_rctl` named a jail
+> `jail:<jid>`; the kernel keys a jail's rules on its name, so a jail
+> made through privops held none of its limits.
 > 1.1.125 put the data plane between tenants in place: a NAT-mode jail
 > sends only from its own address and is not forwarded into another
 > jail's epair, and its epair is a `private` member of the shared
@@ -371,7 +381,7 @@ remain uid-blind; the gate runs ahead of them.
 ### Per-user namespacing is convenience, not a boundary
 
 Rootless mode derives per-operator paths, ZFS prefixes, network
-sub-CIDRs and an RCTL umbrella class from the connecting operator's uid
+sub-CIDRs (and, up to 1.1.138, an RCTL umbrella class) from the connecting operator's uid
 (`lib/per_user_*`, `lib/runtime_paths_pure.*`; see
 [`rootless-migration.md`](rootless-migration.md)). This cleanly
 separates **honest** operators — alice's and bob's `web` jails land in

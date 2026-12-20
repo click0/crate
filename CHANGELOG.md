@@ -6,6 +6,88 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.139] — 2026-12-20
+
+**A tenant's rctl limits hold: crated keys them on the jail's name, and
+crated.conf `rctl_umbrella` caps each jail of a per-user caller (TODO §1
+MED, from the privops audit of 1.1.126).** The kernel keys a jail's rules
+and usage on its name. Up to 1.1.138 `set_rctl`, `clear_rctl` and
+`query_jail_rctl` named a jail `jail:<jid>`, and the umbrella went to
+loginclass `crate-<uid>`. Neither held a jail made through privops.
+
+- **`set_rctl`, `clear_rctl` and `query_jail_rctl` name a jail by its
+  name** (`jail:<name>`), for every caller. `jail:<jid>` is the jail's
+  name only when crate(1)'s own jail_setv path left it named by its jid.
+  A jail made through privops has a name (`<spec>_pid<N>`, or a
+  tenant's own), so its spec `limits` and `crate retune` held nothing,
+  and its usage read nothing. That includes root's own runs through
+  privops.
+- **`rctl_umbrella` is a cap on each jail of a per-user caller.** It
+  was a rule on loginclass `crate-<uid>`, and no process of a tenant's
+  was in that class: exec_in_jail's child keeps crated's, and a jail's
+  root may setloginclass(2) out of any class.
+  - crated puts the caps on a per-user caller's new jail before the
+    caller owns it (the jid registry records the jail after that). Each
+    is `jail:<name>:<key>:<action>=<amount>`, the amount in digits. If a
+    cap does not go on, the jail is removed and the caller gets 500.
+  - A per-user `set_rctl` above a cap gets 403. Within the cap the
+    amount goes to rctl(8) in digits, as it was checked. The kernel
+    replaces a deny rule of another amount, so a deny rule of the
+    caller's replaces the cap; a throttle or sigkill rule stands beside
+    it.
+  - A per-user `clear_rctl` on a capped resource puts the cap back.
+    The cap goes on first, then each other rule on that resource goes
+    by its amount, so there is no moment without the cap.
+  - While caps are set, a per-user `create_jail` with `children.max`
+    above 0 gets 403. A process that enters a child jail is held by the
+    child's rules only (kern_rctl.c `rctl_proc_ucred_changed`).
+  - While caps are set and `kern.racct.enable` is 0, a per-user
+    `create_jail` gets 409: no rule would hold. That is a boot-time
+    tunable, 0 on a stock FreeBSD 14. crated says so in its log at
+    startup.
+  - The cap is per jail, so a tenant's total is `rootless.quotas.jails`
+    times the cap. Loginclass rules an older crated left stay in the
+    kernel; `rctl -r loginclass:crate-<uid>` removes them.
+- **A per-user jail's name loses its old rules.** crated removes the
+  rules on the name when such a jail is created and when it is
+  destroyed. The kernel keeps a name's rules after its jail is gone and
+  gives them to the next jail of that name, another tenant's among
+  them.
+- **crated.conf: each `rctl_umbrella` value must fit rctl(8)** (an
+  int64, checked without wrap-around), and each key may appear once.
+  The pure part is in `RetunePure`: `jailSubject`, `rctlAmount`
+  (overflow-checked, where `parseHumanSize` wraps around),
+  `composeCaps`, `capRefusal`, `capRule` and `rulesBesideCap`. It also
+  includes `PrivOpsPure::childrenMaxOf`.
+- **Smoke test: `caps`.** The last check of the user phase restarts
+  crated with `rctl_umbrella` set to `maxproc: 64`. Through
+  privops-req, in its tree, the tenant asks for a jail with
+  `children.max=1` and for one without. The CI VM has racct off. With
+  racct on, the check also looks for the cap's rule and tries a
+  `set_rctl` above it. The verdict logic ran locally under `dash`
+  against stand-ins for the old and the new crated, with racct on and
+  off.
+- **Verified in CI (FreeBSD 14.4 smoke).** On the code of 1.1.138,
+  with `tests/smoke/repro` naming `caps`, the run was green and
+  reproduced it. With `kern.racct.enable=0`, `create_jail` answered 200
+  both with `children.max=1` and without, so the tenant's jail ran
+  without its cap.
+
+  With the fix, the normal run gave 403 for `children.max=1` (`a process
+  in a child jail is held by none of its parent's rctl rules`) and 409
+  for the jail without children (`kern.racct.enable is 0`). crated
+  logged a warning about racct at startup. The tenant's own `crate run`
+  ran as before, with no umbrella set.
+- **What stays open.** In TODO §1:
+  - MED: `set_jail_cpuset` pins a tenant's jail to any CPUs.
+    crated.conf has no CPU set to hold tenants to.
+  - LOW (new): `crate info`, `inspect`, `top` and `lifecycle`, and
+    the usage of `crate run`, the control socket and the HTTP API, still
+    ask for `jail:<jid>`.
+  - LOW (new): the cap is per jail, not a tenant's total.
+- **Docs.** crated.8, crate.5, crated.conf.sample, trust-model.md /
+  .uk.md, rootless-migration.md, TODO.
+
 ## [1.1.138] — 2026-12-20
 
 **A per-user caller's jails, nullfs mounts and devfs mounts hold a count

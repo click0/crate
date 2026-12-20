@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "retune_pure.h"
+#include "pathnames.h"   // 1.1.139: CRATE_PATH_RCTL
 
 #include <cstdio>
 #include <set>
@@ -208,6 +209,123 @@ std::vector<std::string> buildClearArgv(int jid, const std::string &key) {
 
 std::vector<std::string> buildShowArgv(int jid) {
   return {"/usr/bin/rctl", "-u", "jail:" + std::to_string(jid)};
+}
+
+// --- 1.1.139 ---
+
+std::string jailSubject(const std::string &kernelName) {
+  if (kernelName.empty() || kernelName.size() >= 256) return "";   // MAXHOSTNAMELEN
+  for (unsigned char c : kernelName)
+    if (c <= ' ' || c == 0x7f || c == ':' || c == '/' || c == '=' || c == ',')
+      return "";
+  return "jail:" + kernelName;
+}
+
+std::vector<std::string> buildSetArgv(const std::string &subject, const RctlPair &p) {
+  return {CRATE_PATH_RCTL, "-a", rctlRule(subject, p.key, p.rawValue)};
+}
+
+std::vector<std::string> buildClearArgv(const std::string &subject, const std::string &key) {
+  return {CRATE_PATH_RCTL, "-r", rctlRuleFilter(subject, key)};
+}
+
+std::vector<std::string> buildListArgv(const std::string &subject, const std::string &key) {
+  return {CRATE_PATH_RCTL, "-n", rctlRuleFilter(subject, key)};
+}
+
+bool rctlAmount(const std::string &raw, unsigned long long &out) {
+  if (raw.empty() || raw.size() > 32) return false;
+  unsigned long long mult = 1;
+  std::string body = raw;
+  switch (body.back()) {
+    case 'K': case 'k': mult = 1ull << 10; body.pop_back(); break;
+    case 'M': case 'm': mult = 1ull << 20; body.pop_back(); break;
+    case 'G': case 'g': mult = 1ull << 30; body.pop_back(); break;
+    case 'T': case 't': mult = 1ull << 40; body.pop_back(); break;
+    default: break;
+  }
+  const unsigned long long kMax = 0x7fffffffffffffffull;   // the kernel's int64
+  unsigned long long whole = 0, frac = 0, den = 1;
+  bool dot = false, digit = false;
+  for (char c : body) {
+    if (c == '.') {
+      if (dot) return false;
+      dot = true;
+      continue;
+    }
+    if (c < '0' || c > '9') return false;
+    digit = true;
+    unsigned d = (unsigned)(c - '0');
+    if (!dot) {
+      if (whole > (kMax - d) / 10) return false;
+      whole = whole * 10 + d;
+    } else {
+      if (den == 1000000000ull) return false;   // 9 digits, as parseHumanSize
+      frac = frac * 10 + d;
+      den *= 10;
+    }
+  }
+  if (!digit || whole > kMax / mult) return false;
+  // frac < den: frac * mult / den < mult; the product alone needs 70 bits
+  unsigned long long part = (unsigned long long)((unsigned __int128)frac * mult / den);
+  if (whole * mult > kMax - part) return false;
+  out = whole * mult + part;
+  return true;
+}
+
+std::string composeCaps(const std::vector<std::pair<std::string, std::string>> &pairs,
+                        std::vector<Cap> &out) {
+  std::vector<Cap> caps;
+  for (const auto &kv : pairs) {
+    if (auto e = validateRctlKey(kv.first); !e.empty()) return "rctl_umbrella." + kv.first + ": " + e;
+    if (auto e = validateRctlValue(kv.first, kv.second); !e.empty())
+      return "rctl_umbrella." + kv.first + ": " + e;
+    if (findCap(caps, kv.first)) return "rctl_umbrella." + kv.first + " is given twice";
+    Cap c{kv.first, kv.second, 0};
+    if (!rctlAmount(kv.second, c.amount))
+      return "rctl_umbrella." + kv.first + ": '" + kv.second + "' is more than rctl(8) holds";
+    caps.push_back(c);
+  }
+  out = caps;
+  return "";
+}
+
+const Cap *findCap(const std::vector<Cap> &caps, const std::string &key) {
+  for (const auto &c : caps)
+    if (c.key == key) return &c;
+  return nullptr;
+}
+
+std::string capRefusal(const std::vector<Cap> &caps, const std::string &key,
+                       const std::string &rawValue) {
+  const Cap *c = findCap(caps, key);
+  if (!c) return "";
+  unsigned long long v = 0;
+  if (!rctlAmount(rawValue, v) || v > c->amount)
+    return key + "=" + rawValue + " is above the cap on each jail of a per-user caller "
+           "(crated.conf rctl_umbrella." + key + ": " + c->raw + ")";
+  return "";
+}
+
+std::string capRule(const std::string &subject, const Cap &c) {
+  return rctlRule(subject, c.key, std::to_string(c.amount));
+}
+
+std::vector<std::string> rulesBesideCap(const std::string &listing,
+                                        const std::string &subject, const Cap &c) {
+  const std::string prefix = rctlRuleFilter(subject, c.key) + "=";
+  const std::string amount = std::to_string(c.amount);
+  std::vector<std::string> out;
+  std::istringstream in(listing);
+  std::string line;
+  while (std::getline(in, line)) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    if (line.size() <= prefix.size() || line.compare(0, prefix.size(), prefix) != 0) continue;
+    std::string rest = line.substr(prefix.size());
+    if (!isAllDigits(rest) || rest == amount) continue;   // "/<per>" is not all digits
+    out.push_back(line);
+  }
+  return out;
 }
 
 } // namespace RetunePure

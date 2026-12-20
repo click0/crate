@@ -951,6 +951,17 @@ past which the jail's processes are killed
 refuses
 .Cm deny
 for those six.
+The kernel keys a jail's rules on the jail's name.
+Since 1.1.139 crated puts them on that name
+.Pq Li jail:<name> ;
+on
+.Li jail:<jid>
+they held nothing of a jail made through privops, which has a name.
+Under a per-user
+.Nm crated ,
+its
+.Ar rctl_umbrella
+caps each jail, and a limit above a cap fails the run.
 .Bl -tag -width "disk_quota"
 .It Sy limits/disk_quota
 ZFS
