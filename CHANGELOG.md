@@ -42,6 +42,13 @@ they read nothing.
   running jail, and the check reads the subjects they asked for. The
   verdict logic ran locally under `dash` against stand-ins for the old
   and the new crate(1).
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - On the code of 1.1.140, with `tests/smoke/repro` naming `rctlname`,
+    the run was green and reproduced the bug. For the tenant's jail
+    `smoke_pid1954` (jid 2), `crate info` and `crate stats` asked for
+    `rctl -h jail:2`, `rctl -u jail:2` and `rctl jail:2`.
+  - On this release the same three asked for `jail:smoke_pid1942`, the
+    jail's name. Every other check passed.
 
 ## [1.1.140] — 2026-12-20
 
