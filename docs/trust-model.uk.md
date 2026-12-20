@@ -334,6 +334,16 @@ epair-половинка належить тому, чий `create_epair` її �
 > jail-ами його jail-ів; `nullfs_mounts`, 1024; `devfs_mounts`, 64).
 > Кожне з них — пам'ять ядра, vnet-jail — цілий мережевий стек, а
 > раніше тенант мав їх стільки, скільки просив.
+> З 1.1.139 `rctl_umbrella` у crated.conf обмежує кожен jail тенанта,
+> з ключем на сам jail: crated ставить правила на jail до того, як
+> тенант ним володіє, відхиляє `set_rctl` понад cap, повертає cap на
+> `clear_rctl` і відхиляє `children.max` > 0 для обмеженого jail
+> (процес у дочірньому jail не тримає жодне правило батьківського). До
+> 1.1.138 umbrella була правилом на loginclass `crate-<uid>`, класі, в
+> якому не було жодного процесу тенанта (а root jail-а може вийти з
+> будь-якого класу). А `set_rctl` / `clear_rctl` / `query_jail_rctl`
+> називали jail `jail:<jid>`; ядро ключує правила jail-а на його ім'я,
+> тож jail, створений через privops, не тримав жодного свого ліміту.
 > 1.1.125 поставив data plane між тенантами: NAT-jail шле
 > лише зі своєї адреси й не пересилається в epair іншого jail, а його
 > epair — `private`-член спільного мосту `network_pool` і мосту зі
@@ -362,7 +372,7 @@ epair-половинка належить тому, чий `create_epair` її �
 ### Per-user namespacing — це зручність, а не межа
 
 Rootless-режим виводить пер-операторні шляхи, ZFS-префікси, мережеві
-sub-CIDR та RCTL-umbrella-клас з uid оператора, що під'єднався
+sub-CIDR (і, до 1.1.138, RCTL-umbrella-клас) з uid оператора, що під'єднався
 (`lib/per_user_*`, `lib/runtime_paths_pure.*`; див.
 [`rootless-migration.md`](rootless-migration.md)). Це чисто розділяє
 **чесних** операторів — jail'и `web` від alice і bob осідають у різних

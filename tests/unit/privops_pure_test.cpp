@@ -1597,7 +1597,26 @@ ATF_TEST_CASE_BODY(per_user_create_jail_narrowed) {
   ATF_REQUIRE_EQ(devfsIncludesRefusal({"include 100"}, {4, 100}), std::string());
 }
 
+// 1.1.139: children.max in create_jail parameters — a capped jail has none
+ATF_TEST_CASE_WITHOUT_HEAD(children_max_of_parameters);
+ATF_TEST_CASE_BODY(children_max_of_parameters) {
+  ATF_REQUIRE_EQ(childrenMaxOf(""), 0ul);
+  ATF_REQUIRE_EQ(childrenMaxOf("allow.raw_sockets=1 enforce_statfs=2"), 0ul);
+  ATF_REQUIRE_EQ(childrenMaxOf("children.max=0"), 0ul);
+  ATF_REQUIRE_EQ(childrenMaxOf("allow.raw_sockets=1 children.max=3"), 3ul);
+  // jail(8) takes the last; the largest is what is asked of it at worst
+  ATF_REQUIRE_EQ(childrenMaxOf("children.max=5 children.max=0"), 5ul);
+  ATF_REQUIRE_EQ(childrenMaxOf("children.max=0 children.max=16"), 16ul);
+  // not a number: many
+  ATF_REQUIRE(childrenMaxOf("children.max=x") > 0);
+  ATF_REQUIRE(childrenMaxOf("children.max=9999999999") > 0);
+  ATF_REQUIRE(childrenMaxOf("children.max=") > 0);
+  // another key that begins the same is not it
+  ATF_REQUIRE_EQ(childrenMaxOf("children.maxx=4 children.cur=2"), 0ul);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, children_max_of_parameters);   // 1.1.139
   ATF_ADD_TEST_CASE(tcs, per_user_create_jail_narrowed);   // 1.1.126
   ATF_ADD_TEST_CASE(tcs, set_jail_fw_validation);   // 1.1.121
   ATF_ADD_TEST_CASE(tcs, set_jail_pf_validation);   // 1.1.122

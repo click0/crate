@@ -361,15 +361,12 @@ Config Config::load(const std::string &path) {
   if (auto u = root["rctl_umbrella"]) {
     if (!u.IsMap())
       throw std::runtime_error("rctl_umbrella must be a YAML map");
-    for (auto kv : u) {
-      auto key = kv.first.as<std::string>();
-      auto val = kv.second.as<std::string>();
-      if (auto e = RetunePure::validateRctlKey(key); !e.empty())
-        throw std::runtime_error("rctl_umbrella." + key + ": " + e);
-      if (auto e = RetunePure::validateRctlValue(key, val); !e.empty())
-        throw std::runtime_error("rctl_umbrella." + key + ": " + e);
-      cfg.rctlUmbrella.emplace_back(key, val);
-    }
+    for (auto kv : u)
+      cfg.rctlUmbrella.emplace_back(kv.first.as<std::string>(), kv.second.as<std::string>());
+    // 1.1.139: the caps they make (an amount rctl(8) holds, a key once)
+    std::vector<RetunePure::Cap> caps;
+    if (auto e = RetunePure::composeCaps(cfg.rctlUmbrella, caps); !e.empty())
+      throw std::runtime_error(e);
   }
 
   return cfg;

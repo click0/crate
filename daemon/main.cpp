@@ -211,7 +211,10 @@ int main(int argc, char **argv) {
     // 0.9.29: register umbrella RCTL rules with the privops
     // dispatcher; consulted post-create_jail when the operator's
     // uid is known via getpeereid (libnv socket path).
-    Crated::setUmbrellaConfig(config.rctlUmbrella);
+    // 1.1.139: caps on each jail of a per-user caller; the log says when
+    // they cannot hold (racct off)
+    if (auto note = Crated::setUmbrellaConfig(config.rctlUmbrella); !note.empty())
+      std::cerr << "crated: rctl_umbrella: " << note << std::endl;
 
     // 1.1.12: register the per-user namespacing config for the privops
     // authorize-before-dispatch gate. Only zfsMasterPrefix is needed

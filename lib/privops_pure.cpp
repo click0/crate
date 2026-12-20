@@ -622,6 +622,24 @@ std::string validateJailParameters(const std::string &parameters, bool perUser) 
   return "";
 }
 
+unsigned long childrenMaxOf(const std::string &parameters) {
+  std::istringstream iss(parameters);
+  std::string tok;
+  unsigned long most = 0;
+  const std::string key = "children.max=";
+  while (iss >> tok) {
+    if (tok.compare(0, key.size(), key) != 0) continue;
+    const std::string val = tok.substr(key.size());
+    // a value that is no number of up to 9 digits counts as many
+    // (validateJailParameters refuses it before this is asked)
+    bool num = !val.empty() && val.size() <= 9;
+    for (char c : val) num = num && c >= '0' && c <= '9';
+    unsigned long n = num ? std::stoul(val) : ~0ul;
+    if (n > most) most = n;
+  }
+  return most;
+}
+
 std::string validateCreateJail(const CreateJailReq &r, bool perUser) {
   if (auto e = validateJailName(r.name); !e.empty()) return e;
   // 1.1.126 (the privops audit): a per-user caller's jail name is a name.

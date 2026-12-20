@@ -544,6 +544,44 @@ Each is kernel memory, and a vnet jail is a whole network stack.
 Such a caller's nullfs and devfs mounts go strictly under its own tree.
 A tmpfs size of any caller may not start with 0: the kernel reads it as
 octal, and drops a size with an 8 or 9 in it, so that tmpfs has no limit.
+Since 1.1.139 the
+.Ar rctl_umbrella
+of crated.conf caps each jail of such a caller:
+.Nm
+puts its
+.Xr rctl 8
+rules on the jail, keyed on the jail's name, before the caller owns it.
+The caller's
+.Ar set_rctl
+above a cap is refused with 403, and its
+.Ar clear_rctl
+on a capped resource puts the cap back.
+Its
+.Ar create_jail
+with
+.Cm children.max
+above 0 is refused with 403, since a process in a child jail is held by
+none of its parent's rules.
+With
+.Va kern.racct.enable
+at 0 that
+.Ar create_jail
+is refused with 409.
+The cap is per jail, so a caller's total is
+.Ar jails
+times the cap.
+Up to 1.1.138 the rules went to the login class
+.Li crate-<uid> ,
+which no process of a tenant's was in.
+For every caller,
+.Ar set_rctl ,
+.Ar clear_rctl
+and
+.Ar query_jail_rctl
+name a jail by its name, the key of its rules and usage in the kernel.
+The rules on
+.Li jail:<jid>
+held nothing of a jail made through privops, which has a name.
 Since 1.1.125 such a caller's NAT-mode jail sends only from its own
 address and is not forwarded into another jail's epair, and its epair
 is a

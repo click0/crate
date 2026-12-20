@@ -67,6 +67,7 @@ extern "C" {
 #include <net/if_dl.h>
 #include <net/if_types.h>   // 1.1.135: IFT_BRIDGE
 #include <ifaddrs.h>
+#include <sys/sysctl.h>     // 1.1.139: kern.racct.enable
 #endif
 #include <cstdio>
 #include <fstream>    // 1.1.98: devfs claims file
@@ -117,6 +118,23 @@ DispatchResult rejectNonCanonical(const std::string &reason) {
   return {400, PrivOpsWirePure::formatHandlerError("path_not_canonical", reason)};
 }
 
+// 1.1.139: the rctl subject of the running jail `jid` — jail:<its name>
+// (the kernel keys a jail's rules and usage on its name; `jail:<jid>`
+// is another name, the jail's only when crate(1) left it named by its
+// jid) — or the reply that says why there is none.
+std::optional<DispatchResult> jailRctlSubject(long jid, std::string &subject) {
+  auto jail = JailQuery::getJailByJid((int)jid);
+  if (!jail)
+    return DispatchResult{404, PrivOpsWirePure::formatHandlerError(
+                                 "jail_not_found", "no running jail with jid " + std::to_string(jid))};
+  subject = RetunePure::jailSubject(jail->name);
+  if (subject.empty())
+    return DispatchResult{500, PrivOpsWirePure::formatHandlerError(
+                                 "jail_name", "jail " + std::to_string(jid) +
+                                 " has a name an rctl rule cannot carry")};
+  return std::nullopt;
+}
+
 } // anon
 
 // --- handleSetRctl ---
@@ -126,15 +144,12 @@ DispatchResult handleSetRctl(const PrivOpsPure::SetRctlReq &r) {
   // shape. What it can't enforce: jail-still-running (a TOCTOU
   // window between client validate and daemon handler is
   // unavoidable). Re-check here.
-  auto jail = JailQuery::getJailByJid((int)r.jid);
-  if (!jail) {
-    return {404, PrivOpsWirePure::formatHandlerError(
-                  "jail_not_found",
-                  "no running jail with jid " + std::to_string(r.jid))};
-  }
+  // 1.1.139: and the rule is on the jail's name, not jail:<jid>
+  std::string subject;
+  if (auto err = jailRctlSubject(r.jid, subject)) return *err;
 
   RetunePure::RctlPair pair{r.key, r.rawValue};
-  auto argv = RetunePure::buildSetArgv((int)r.jid, pair);
+  auto argv = RetunePure::buildSetArgv(subject, pair);
 
   try {
     Util::execCommand(argv, "privops set_rctl");
@@ -148,14 +163,10 @@ DispatchResult handleSetRctl(const PrivOpsPure::SetRctlReq &r) {
 // --- handleClearRctl ---
 
 DispatchResult handleClearRctl(const PrivOpsPure::ClearRctlReq &r) {
-  auto jail = JailQuery::getJailByJid((int)r.jid);
-  if (!jail) {
-    return {404, PrivOpsWirePure::formatHandlerError(
-                  "jail_not_found",
-                  "no running jail with jid " + std::to_string(r.jid))};
-  }
+  std::string subject;   // 1.1.139: the jail's name
+  if (auto err = jailRctlSubject(r.jid, subject)) return *err;
 
-  auto argv = RetunePure::buildClearArgv((int)r.jid, r.key);
+  auto argv = RetunePure::buildClearArgv(subject, r.key);
 
   // Soft-fail clears are common in `crate retune` (the rule may
   // simply not exist yet). For the IPC surface we return the
@@ -1025,12 +1036,14 @@ DispatchResult handleFlushPfAnchor(const PrivOpsPure::FlushPfAnchorReq &r) {
 // --- handleQueryJailRctl (1.1.1) ---
 
 DispatchResult handleQueryJailRctl(const PrivOpsPure::QueryJailRctlReq &r) {
+  std::string subject;   // 1.1.139: the jail's name
+  if (auto err = jailRctlSubject(r.jid, subject)) return *err;
   std::string output;
   try {
     // 1.1.41: `limits` -> the rules that apply (`rctl -h`, what
     // `crate info` prints); default -> usage counters (`rctl -u`).
     output = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, r.limits ? "-h" : "-u", "jail:" + std::to_string(r.jid)},
+      {CRATE_PATH_RCTL, r.limits ? "-h" : "-u", subject},
       "privops query_jail_rctl");
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("rctl_failed", e.what())};
@@ -2002,10 +2015,12 @@ void maybeWritePerUserAudit(bool rootlessPerUser, uint32_t uid,
 }
 
 // 0.9.29: process-global RCTL umbrella config. Set once at daemon
-// startup via setUmbrellaConfig(); read by maybeApplyUmbrella()
-// after a successful create_jail privops invocation. Safe for
-// concurrent reads after the one-time write at startup.
-std::vector<std::pair<std::string, std::string>> g_umbrellaRules;
+// startup via setUmbrellaConfig(). Safe for concurrent reads after the
+// one-time write at startup.
+// 1.1.139: the caps it makes, each on every jail of a per-user caller
+// (they were loginclass crate-<uid> rules, and no process of a tenant's
+// was in that class).
+std::vector<RetunePure::Cap> g_jailCaps;
 
 // 1.1.12: process-global per-user namespacing config, set once at
 // startup via setPerUserAuthzConfig(). Read by dispatchPrivOpFromMap's
@@ -2242,33 +2257,74 @@ void maybeUpdateIfaceOwnerRegistry(Verb v, uint32_t uid,
   }
 }
 
-// Apply umbrella rules to the operator's `crate-<uid>` loginclass
-// after a successful create_jail. Only fires when:
-//   - operator's uid is known (uid > 0; libnv path supplies it,
-//     HTTP path always has uid=0 → no-op)
-//   - the verb was create_jail and returned 2xx
-//   - g_umbrellaRules is non-empty (operator opted in via
-//     `rctl_umbrella:` in crated.conf)
-//
-// Best-effort: rctl(8) failures are logged to stderr but do NOT
-// fail the create_jail response — the jail is already up; losing
-// an umbrella rule is a quota gap, not a correctness break.
-void maybeApplyUmbrella(Verb v, uint32_t uid, int status) {
-  if (v != Verb::CreateJail) return;
-  if (uid == 0 || status < 200 || status >= 300) return;
-  if (g_umbrellaRules.empty()) return;
-  std::string loginclass = "crate-" + std::to_string(uid);
-  for (const auto &kv : g_umbrellaRules) {
-    std::string rule = RetunePure::rctlRule("loginclass:" + loginclass, kv.first, kv.second);   // 1.1.102
+// 1.1.139: rctl(8) works only with kern.racct.enable=1, a boot-time
+// tunable (a bool: one byte; FreeBSD 14 ships it 0). A kernel without
+// RACCT has no such node.
+bool racctEnabled() {
+  unsigned char on[8] = {};
+  size_t len = sizeof(on);
+  if (::sysctlbyname("kern.racct.enable", on, &len, nullptr, 0) != 0) return false;
+  for (size_t i = 0; i < len && i < sizeof(on); i++)
+    if (on[i]) return true;
+  return false;
+}
+
+// 1.1.139: the rules a jail name carries go (`rctl -r jail:<name>`). The
+// kernel keeps a name's rules after its jail is gone and gives them to
+// the next jail of that name — another tenant's among them. Only when
+// there are some: none to remove is an error to rctl(8) (ESRCH).
+void dropJailNameRules(const std::string &kernelName) {
+  std::string subject = RetunePure::jailSubject(kernelName);
+  if (subject.empty() || !racctEnabled()) return;
+  try {
+    auto rules = Util::execCommandGetOutput({CRATE_PATH_RCTL, "-n", subject}, "privops jail rules");
+    if (rules.find_first_not_of(" \t\r\n") != std::string::npos)
+      Util::execCommand({CRATE_PATH_RCTL, "-r", subject}, "privops jail rules");
+  } catch (const std::exception &e) {
+    std::cerr << "privops: removing the rules of " << subject << ": " << e.what() << std::endl;
+  }
+}
+
+// 1.1.139: crated.conf rctl_umbrella on a per-user caller's new jail
+// `name`, before the caller owns it (the jid registry records it after
+// the dispatch): what the name carried goes, then a rule per cap. ""
+// or what failed.
+std::string capNewJail(const std::string &name) {
+  std::string subject = RetunePure::jailSubject(name);
+  if (subject.empty()) return "jail name '" + name + "' cannot carry an rctl rule";
+  if (!racctEnabled())
+    return "kern.racct.enable is 0 (a boot-time tunable): rctl(8) holds no rule, so "
+           "crated.conf rctl_umbrella cannot cap the jail";
+  dropJailNameRules(name);
+  for (const auto &c : g_jailCaps) {
     try {
-      Util::execCommand({CRATE_PATH_RCTL, "-a", rule},
-                        "privops umbrella");
+      Util::execCommand({CRATE_PATH_RCTL, "-a", RetunePure::capRule(subject, c)},
+                        "privops rctl_umbrella cap");
     } catch (const std::exception &e) {
-      std::fprintf(stderr,
-          "privops_handlers: umbrella rule '%s' for uid %u failed: %s\n",
-          rule.c_str(), (unsigned)uid, e.what());
+      return std::string("rctl_umbrella.") + c.key + ": " + e.what();
     }
   }
+  return "";
+}
+
+// 1.1.139: clear_rctl from a per-user caller on a capped resource puts
+// the cap back instead: the cap first (a deny rule replaces one of
+// another amount), then each rule beside it — a throttle or sigkill rule
+// the caller set — by its amount. No moment without the cap.
+DispatchResult restoreJailCap(const PrivOpsPure::ClearRctlReq &r, const RetunePure::Cap &c) {
+  std::string subject;
+  if (auto err = jailRctlSubject(r.jid, subject)) return *err;
+  try {
+    Util::execCommand({CRATE_PATH_RCTL, "-a", RetunePure::capRule(subject, c)},
+                      "privops clear_rctl (cap)");
+    auto listing = Util::execCommandGetOutput(RetunePure::buildListArgv(subject, c.key),
+                                              "privops clear_rctl (rules)");
+    for (const auto &rule : RetunePure::rulesBesideCap(listing, subject, c))
+      Util::execCommand({CRATE_PATH_RCTL, "-r", rule}, "privops clear_rctl");
+  } catch (const std::exception &e) {
+    return {500, PrivOpsWirePure::formatHandlerError("exec_failed", e.what())};
+  }
+  return {200, PrivOpsWirePure::formatClearRctlSuccess(r.jid, r.key)};
 }
 
 } // anon
@@ -2826,6 +2882,17 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateSetRctl(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      // 1.1.139: a per-user caller's jail is capped (crated.conf
+      // rctl_umbrella): not above the cap — a deny rule of the caller's
+      // would replace it. The amount goes to rctl(8) in digits, as it
+      // was held to the cap.
+      if (rootlessPerUser && operatorUid > 0 && RetunePure::findCap(g_jailCaps, r.key)) {
+        if (auto e = RetunePure::capRefusal(g_jailCaps, r.key, r.rawValue); !e.empty())
+          return {403, PrivOpsWirePure::formatHandlerError("forbidden", e)};
+        unsigned long long amount = 0;
+        RetunePure::rctlAmount(r.rawValue, amount);
+        r.rawValue = std::to_string(amount);
+      }
       return handleSetRctl(r);
     }
     case Verb::ClearRctl: {
@@ -2834,6 +2901,10 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateClearRctl(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      // 1.1.139: and clearing a capped resource puts the cap back
+      if (rootlessPerUser && operatorUid > 0)
+        if (const RetunePure::Cap *c = RetunePure::findCap(g_jailCaps, r.key))
+          return restoreJailCap(r, *c);
       return handleClearRctl(r);
     }
     case Verb::AttachZfs: {
@@ -2933,6 +3004,22 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       if (auto e = PrivOpsPure::validateCreateJail(r, rootlessPerUser && operatorUid > 0);
           !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      // 1.1.139: crated.conf rctl_umbrella caps a per-user caller's jail,
+      // so it has no children: a process that enters a child jail is held
+      // by the child's rules only (kern_rctl.c rctl_proc_ucred_changed
+      // links its own jail's). And a cap needs racct.
+      const bool capped = rootlessPerUser && operatorUid > 0 && !g_jailCaps.empty();
+      if (capped) {
+        if (unsigned long n = PrivOpsPure::childrenMaxOf(r.parameters); n > 0)
+          return {403, PrivOpsWirePure::formatHandlerError(
+                         "forbidden", "children.max=" + std::to_string(n) +
+                         ": crated.conf rctl_umbrella caps this jail, and a process in a "
+                         "child jail is held by none of its parent's rctl rules")};
+        if (!racctEnabled())
+          return {409, PrivOpsWirePure::formatHandlerError(
+                         "no_racct", "crated.conf rctl_umbrella caps a per-user caller's jail, "
+                         "and kern.racct.enable is 0 (a boot-time tunable): rctl(8) holds no rule")};
+      }
       // 1.1.126: a per-user caller's jail is created on its nosuid root
       // only (whether or not it asked ensure_user_root first)
       if (rootlessPerUser && operatorUid > 0)
@@ -2951,7 +3038,25 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
                                         g_quotaJails, operatorUid))
           return *refused;
       }
-      return handleCreateJail(r);
+      DispatchResult created = handleCreateJail(r);
+      // 1.1.139: the name's old rules go, the caps come, before the
+      // caller owns the jail (the jid registry records it after the
+      // dispatch). No cap, no jail.
+      if (rootlessPerUser && operatorUid > 0 && created.status >= 200 && created.status < 300) {
+        if (!capped) {
+          dropJailNameRules(r.name);
+        } else if (auto e = capNewJail(r.name); !e.empty()) {
+          PrivOpsPure::DestroyJailReq gone;
+          gone.name = r.name;
+          gone.force = true;
+          DispatchResult d = handleDestroyJail(gone);
+          if (d.status < 200 || d.status >= 300)
+            std::cerr << "privops: uid " << operatorUid << " jail " << r.name
+                      << " has no rctl_umbrella cap and stayed: " << d.body << std::endl;
+          return {500, PrivOpsWirePure::formatHandlerError("cap_failed", e)};
+        }
+      }
+      return created;
     }
     case Verb::DestroyJail: {
       PrivOpsPure::DestroyJailReq r;
@@ -2964,15 +3069,24 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       // kernel lets no jail have another number for a name): crate(1)'s
       // own teardown sends one (removeJail), which preDestroyJid, a
       // lookup by name, does not resolve.
+      std::string kernelName;   // 1.1.139: the name its rctl rules are on
       if (rootlessPerUser && operatorUid > 0) {
         unsigned long long jid = preDestroyJid;
         if (jid == 0 && PrivOpsPure::allDigitsName(r.name))
           for (char c : r.name)
             if (jid <= 0x7fffffffull) jid = jid * 10 + (unsigned)(c - '0');
-        if (jid > 0 && jid <= 0x7fffffffull)
+        if (jid > 0 && jid <= 0x7fffffffull) {
           destroyEpairsInJail((unsigned)jid, operatorUid);
+          if (auto j = JailQuery::getJailByJid((int)jid)) kernelName = j->name;
+        }
+        if (kernelName.empty() && !PrivOpsPure::allDigitsName(r.name)) kernelName = r.name;
       }
-      return handleDestroyJail(r);
+      DispatchResult destroyed = handleDestroyJail(r);
+      // 1.1.139: and they go with it — the kernel would give them to the
+      // next jail of that name
+      if (!kernelName.empty() && destroyed.status >= 200 && destroyed.status < 300)
+        dropJailNameRules(kernelName);
+      return destroyed;
     }
     case Verb::SetIfaceUp: {
       PrivOpsPure::SetIfaceUpReq r;
@@ -3244,7 +3358,6 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
     result.body = PrivOpsWirePure::redactForeignPaths(result.body, redactKeep);
   }
   maybeWritePerUserAudit(rootlessPerUser, operatorUid, v, result.status);
-  maybeApplyUmbrella(v, operatorUid, result.status);
   maybeUpdateJidOwnerRegistry(v, operatorUid, m, result.status, preDestroyJid);
   maybeUpdateIfaceOwnerRegistry(v, operatorUid, m, result);
   maybeReleaseFwLease(v, result.status, preDestroyJid);   // 1.1.57
@@ -3253,8 +3366,16 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
 
 // 0.9.29: setter for the process-global umbrella config. daemon/main.cpp
 // calls this once at startup with the parsed `rctl_umbrella` block.
-void setUmbrellaConfig(const std::vector<std::pair<std::string, std::string>> &rules) {
-  g_umbrellaRules = rules;
+// 1.1.139: the caps on a per-user caller's jails (config.cpp has
+// composed them once already: an error here is a bug).
+std::string setUmbrellaConfig(const std::vector<std::pair<std::string, std::string>> &rules) {
+  std::vector<RetunePure::Cap> caps;
+  if (auto e = RetunePure::composeCaps(rules, caps); !e.empty()) return e;
+  g_jailCaps = caps;
+  if (!g_jailCaps.empty() && !racctEnabled())
+    return "warning: rctl_umbrella is set and kern.racct.enable is 0: a per-user "
+           "caller's create_jail is refused until racct is on (a boot-time tunable)";
+  return "";
 }
 
 void setPerUserAuthzConfig(const PerUserEnvPure::Config &cfg) {

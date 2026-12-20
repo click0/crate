@@ -321,23 +321,32 @@ log:
 
 ##
 ## --- 0.9.29: per-loginclass RCTL umbrella defaults ---
+## --- 1.1.139: a cap on each jail of a per-user caller ---
 ##
 ## When a `create_jail` privops verb arrives over the libnv socket
-## (peer uid > 0), crated auto-applies these RCTL rules to the
-## operator's `crate-<uid>` loginclass after the jail is created.
-## Idempotent — re-applying the same rule is a no-op at the kernel.
+## (peer uid > 0), crated puts these RCTL rules on the new jail
+## (jail:<name>:<key>:<action>=<value>) before the caller owns it.
+## With caps set:
+##   - the caller's set_rctl above a cap is refused (403);
+##   - its clear_rctl on a capped resource puts the cap back;
+##   - its create_jail with children.max > 0 is refused (403): a
+##     process in a child jail is held by none of its parent's rules;
+##   - with kern.racct.enable=0 (a boot-time tunable, 0 on a stock
+##     FreeBSD 14) its create_jail is refused (409), since no rule
+##     would hold. Set kern.racct.enable=1 in /boot/loader.conf.
+## A cap that cannot be put on the jail removes the jail (500).
 ##
-## With multiple jails per operator, the umbrella enforces an
-## aggregate cap. If alice spawns 3 jails of 2G memoryuse each
-## and the umbrella says memoryuse: 4G, the kernel rejects the
-## third allocation (or fires the deny action) once total hits 4G.
+## The cap is per jail. A tenant's total is rootless.quotas.jails
+## times the cap. Up to 1.1.138 these rules went to loginclass
+## crate-<uid>, meant as an aggregate; no process of a tenant's was
+## in that class, so they capped nothing. Rules an older crated left
+## there go with `rctl -r loginclass:crate-<uid>`.
 ##
 ## Keys / values validated via the same RetunePure whitelist as
 ## `crate retune --rctl`. Bad entries fail crated startup.
 ##
-## Empty / unset block disables auto-application — the
-## set_loginclass_rctl / clear_loginclass_rctl primitives from
-## 0.9.28 still work on demand.
+## Empty / unset block: no caps. The set_loginclass_rctl /
+## clear_loginclass_rctl primitives from 0.9.28 still work for root.
 #
 # rctl_umbrella:
 #   memoryuse: 4G

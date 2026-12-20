@@ -312,12 +312,13 @@ PrivOpsWirePure::DispatchResult handleSetJailPf(const PrivOpsPure::SetJailPfReq 
                                                 bool perUser);
 
 // 0.9.29: register the daemon's `rctl_umbrella:` config. Called
-// once at daemon startup. The umbrella rules apply after a
-// successful create_jail privops invocation when the operator's
-// uid is known (libnv socket; HTTP path doesn't have uid). Pass
-// an empty vector to disable. Idempotent at the kernel level
-// (rctl(8) treats re-set of an existing rule as a no-op).
-void setUmbrellaConfig(const std::vector<std::pair<std::string, std::string>> &rules);
+// once at daemon startup. Pass an empty vector to disable.
+// 1.1.139: each key is a cap on every jail of a per-user caller (libnv
+// socket, peer uid > 0), keyed on the jail — it was a rule on loginclass
+// crate-<uid>, a class no process of a tenant's was in. "" or an error;
+// "warning: ..." when the caps are set and kern.racct.enable is 0 (a
+// per-user create_jail is then refused).
+std::string setUmbrellaConfig(const std::vector<std::pair<std::string, std::string>> &rules);
 
 // 1.1.12: register the per-user namespacing config (zfs master prefix
 // etc.) used by dispatchPrivOpFromMap's authorize-before-dispatch gate.

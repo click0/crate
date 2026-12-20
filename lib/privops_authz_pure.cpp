@@ -261,8 +261,9 @@ Decision authorize(PrivOpsPure::Verb v,
     case V::SetLoginclassRctl:
     case V::ClearLoginclassRctl:
       // 1.1.86: loginclass rctl is an administrator control. crated
-      // applies the rctl_umbrella to loginclass crate-<uid> itself
-      // after create_jail; no rootless client sends these verbs. A
+      // applied the rctl_umbrella to loginclass crate-<uid> itself
+      // after create_jail (1.1.139: to each jail instead — no process
+      // of a tenant's was in that class); no rootless client sends these verbs. A
       // per-user caller that could reach them would clear its OWN
       // umbrella (env.loginclass is exactly crate-<uid>, so the old
       // "is it your loginclass?" test said yes) and shed its quota.

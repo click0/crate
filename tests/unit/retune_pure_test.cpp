@@ -221,7 +221,110 @@ ATF_TEST_CASE_BODY(show_argv_shape) {
   ATF_REQUIRE_EQ(v[2], std::string("jail:42"));
 }
 
+// --- 1.1.139: jails by name, caps ---
+
+ATF_TEST_CASE_WITHOUT_HEAD(jail_subject_is_the_name);
+ATF_TEST_CASE_BODY(jail_subject_is_the_name) {
+  using RetunePure::jailSubject;
+  ATF_REQUIRE_EQ(jailSubject("web_pid42"), std::string("jail:web_pid42"));
+  ATF_REQUIRE_EQ(jailSubject("7"), std::string("jail:7"));   // crate(1)'s own: named by its jid
+  ATF_REQUIRE_EQ(jailSubject("parent.child"), std::string("jail:parent.child"));
+  ATF_REQUIRE_EQ(jailSubject(std::string(255, 'a')), "jail:" + std::string(255, 'a'));
+  for (const std::string &bad : std::vector<std::string>{"", "a:b", "a/b", "a=b", "a,b", "a b",
+                                                          "a\tb", "a\nb", std::string(256, 'a')})
+    ATF_REQUIRE_EQ(jailSubject(bad), std::string());
+  RctlPair p{"memoryuse", "1G"};
+  auto set = buildSetArgv(std::string("jail:web"), p);
+  ATF_REQUIRE_EQ(set.size(), (size_t)3);
+  ATF_REQUIRE_EQ(set[1], std::string("-a"));
+  ATF_REQUIRE_EQ(set[2], std::string("jail:web:memoryuse:deny=1G"));
+  auto clr = buildClearArgv(std::string("jail:web"), "writebps");
+  ATF_REQUIRE_EQ(clr[1], std::string("-r"));
+  ATF_REQUIRE_EQ(clr[2], std::string("jail:web:writebps:throttle"));
+  auto ls = RetunePure::buildListArgv("jail:web", "cputime");
+  ATF_REQUIRE_EQ(ls.size(), (size_t)3);
+  ATF_REQUIRE_EQ(ls[1], std::string("-n"));
+  ATF_REQUIRE_EQ(ls[2], std::string("jail:web:cputime:sigkill"));
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(rctl_amount_checks_overflow);
+ATF_TEST_CASE_BODY(rctl_amount_checks_overflow) {
+  using RetunePure::rctlAmount;
+  unsigned long long v = 0;
+  ATF_REQUIRE(rctlAmount("0", v) && v == 0);
+  ATF_REQUIRE(rctlAmount("100", v) && v == 100);
+  ATF_REQUIRE(rctlAmount("4G", v) && v == 4ull << 30);
+  ATF_REQUIRE(rctlAmount("4096m", v) && v == 4ull << 30);
+  ATF_REQUIRE(rctlAmount("1.5G", v) && v == 1610612736ull);
+  ATF_REQUIRE(rctlAmount("0.5k", v) && v == 512);
+  ATF_REQUIRE(rctlAmount("9223372036854775807", v) && v == 0x7fffffffffffffffull);
+  ATF_REQUIRE(rctlAmount("8388607T", v) && v == 8388607ull << 40);
+  // what parseHumanSize wraps around on
+  for (const char *bad : {"9223372036854775808", "18446744073709551616", "99999999999999999999",
+                          "8388608T", "", "G", ".", "1..2", "1.2.3",
+                          "1.0000000001", "-1", "1e3", "1GB", " 1", "1 "})
+    ATF_REQUIRE(!rctlAmount(bad, v));
+  ATF_REQUIRE(rctlAmount("8388607.5T", v) && v == (8388607ull << 40) + (1ull << 39));
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(caps_compose_and_refuse);
+ATF_TEST_CASE_BODY(caps_compose_and_refuse) {
+  using RetunePure::Cap;
+  std::vector<Cap> caps;
+  ATF_REQUIRE_EQ(RetunePure::composeCaps({{"memoryuse", "4G"}, {"maxproc", "64"},
+                                          {"writebps", "10M"}}, caps), std::string());
+  ATF_REQUIRE_EQ(caps.size(), (size_t)3);
+  ATF_REQUIRE_EQ(caps[0].amount, 4ull << 30);
+  ATF_REQUIRE_EQ(caps[0].raw, std::string("4G"));
+  ATF_REQUIRE(RetunePure::findCap(caps, "maxproc") && RetunePure::findCap(caps, "maxproc")->amount == 64);
+  ATF_REQUIRE(!RetunePure::findCap(caps, "pcpu"));
+  std::vector<Cap> none;
+  ATF_REQUIRE(!RetunePure::composeCaps({{"cpuset", "1"}}, none).empty());
+  ATF_REQUIRE(!RetunePure::composeCaps({{"maxproc", "x"}}, none).empty());
+  ATF_REQUIRE(!RetunePure::composeCaps({{"memoryuse", "99999999999999999999"}}, none).empty());
+  ATF_REQUIRE(!RetunePure::composeCaps({{"maxproc", "1"}, {"maxproc", "2"}}, none).empty());
+  ATF_REQUIRE(none.empty());
+  ATF_REQUIRE_EQ(RetunePure::composeCaps({}, none), std::string());
+
+  using RetunePure::capRefusal;
+  ATF_REQUIRE_EQ(capRefusal(caps, "memoryuse", "4G"), std::string());
+  ATF_REQUIRE_EQ(capRefusal(caps, "memoryuse", "4096M"), std::string());
+  ATF_REQUIRE_EQ(capRefusal(caps, "memoryuse", "1.5G"), std::string());
+  ATF_REQUIRE(!capRefusal(caps, "memoryuse", "4097M").empty());
+  ATF_REQUIRE(capRefusal(caps, "memoryuse", "8G").find("rctl_umbrella.memoryuse: 4G") != std::string::npos);
+  ATF_REQUIRE(!capRefusal(caps, "maxproc", "65").empty());
+  ATF_REQUIRE(!capRefusal(caps, "maxproc", "18446744073709551680").empty());   // wraps to 64
+  ATF_REQUIRE_EQ(capRefusal(caps, "pcpu", "100000"), std::string());          // no cap on it
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(cap_rule_and_the_rules_beside_it);
+ATF_TEST_CASE_BODY(cap_rule_and_the_rules_beside_it) {
+  RetunePure::Cap mem{"memoryuse", "4G", 4ull << 30};
+  RetunePure::Cap wr{"writebps", "10M", 10ull << 20};
+  ATF_REQUIRE_EQ(RetunePure::capRule("jail:web", mem), std::string("jail:web:memoryuse:deny=4294967296"));
+  ATF_REQUIRE_EQ(RetunePure::capRule("jail:web", wr), std::string("jail:web:writebps:throttle=10485760"));
+  // a throttle rule of the tenant's stands beside the cap; one with a
+  // "/<per>", another jail's, another resource are not this one's
+  const std::string listing =
+    "jail:web:writebps:throttle=10485760\n"
+    "jail:web:writebps:throttle=1048576\n"
+    "jail:web:writebps:throttle=2097152/process\n"
+    "jail:web2:writebps:throttle=1\n"
+    "jail:web:readbps:throttle=5\n"
+    "jail:web:writebps:throttle=3145728\r\n";
+  auto drop = RetunePure::rulesBesideCap(listing, "jail:web", wr);
+  ATF_REQUIRE_EQ(drop.size(), (size_t)2);
+  ATF_REQUIRE_EQ(drop[0], std::string("jail:web:writebps:throttle=1048576"));
+  ATF_REQUIRE_EQ(drop[1], std::string("jail:web:writebps:throttle=3145728"));
+  ATF_REQUIRE(RetunePure::rulesBesideCap("jail:web:memoryuse:deny=4294967296\n", "jail:web", mem).empty());
+  ATF_REQUIRE(RetunePure::rulesBesideCap("", "jail:web", mem).empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, jail_subject_is_the_name);            // 1.1.139
+  ATF_ADD_TEST_CASE(tcs, rctl_amount_checks_overflow);         // 1.1.139
+  ATF_ADD_TEST_CASE(tcs, caps_compose_and_refuse);             // 1.1.139
+  ATF_ADD_TEST_CASE(tcs, cap_rule_and_the_rules_beside_it);    // 1.1.139
   ATF_ADD_TEST_CASE(tcs, key_all_rctl_resources);
   ATF_ADD_TEST_CASE(tcs, rctl_action_per_resource);
   ATF_ADD_TEST_CASE(tcs, key_known_accepted);

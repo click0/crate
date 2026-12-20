@@ -26,6 +26,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace RetunePure {
@@ -115,5 +116,60 @@ std::vector<std::string> buildClearArgv(int jid, const std::string &key);
 // to dump current usage before/after the change so the operator
 // sees the effect.
 std::vector<std::string> buildShowArgv(int jid);
+
+// --- 1.1.139: jails by name, and caps ---
+
+// The kernel keys a jail's rules and its usage on the jail's NAME
+// (kern_rctl.c hands the subject id to prison_racct_find, a lookup by
+// name), so `jail:<jid>` reaches a jail only when its name is its jid —
+// what crate(1)'s own jail_setv leaves it. A jail made through privops
+// has a name (<spec>_pid<N>, or a tenant's own), and a rule on
+// `jail:<jid>` held none of it. "jail:<name>", or "" for a name no rule
+// can carry: empty, longer than the kernel's (MAXHOSTNAMELEN - 1), or
+// with a character the rule grammar splits on (':' '/' '=' ',') or a
+// space / control character.
+std::string jailSubject(const std::string &kernelName);
+
+// The argv builders above, for a subject (jailSubject's).
+std::vector<std::string> buildSetArgv(const std::string &subject, const RctlPair &p);
+std::vector<std::string> buildClearArgv(const std::string &subject, const std::string &key);
+// `rctl -n <subject>:<key>:<action>`: the rules on that resource, their
+// amounts in digits.
+std::vector<std::string> buildListArgv(const std::string &subject, const std::string &key);
+
+// An amount the way rctl(8) reads one, checked for overflow: digits, a
+// fraction of up to 9 digits, a K/M/G/T suffix (1024-based). false for
+// anything else and for more than the kernel's int64 holds
+// (parseHumanSize wraps around there).
+bool rctlAmount(const std::string &raw, unsigned long long &out);
+
+// crated.conf rctl_umbrella: since 1.1.139 the cap on each jail of a
+// per-user caller (it was a loginclass rule, and no process of a
+// tenant's was in that class).
+struct Cap {
+  std::string key;
+  std::string raw;               // as crated.conf has it
+  unsigned long long amount = 0; // rctlAmount(raw)
+};
+// The caps from crated.conf's (key, value) pairs; "" or what is wrong
+// with one (a key validateRctlKey refuses, a value validateRctlValue or
+// rctlAmount does).
+std::string composeCaps(const std::vector<std::pair<std::string, std::string>> &pairs,
+                        std::vector<Cap> &out);
+const Cap *findCap(const std::vector<Cap> &caps, const std::string &key);
+// "" when `rawValue` for `key` is at most the cap on it (or there is
+// none), otherwise why not. A value rctlAmount refuses is over it.
+std::string capRefusal(const std::vector<Cap> &caps, const std::string &key,
+                       const std::string &rawValue);
+// The rule of a cap on `subject`, its amount in digits — what the kernel
+// prints back for it.
+std::string capRule(const std::string &subject, const Cap &c);
+// From what `buildListArgv(subject, c.key)` printed: the rules on that
+// resource with an amount other than the cap's, each as the filter
+// `rctl -r` removes that one rule by. A deny rule replaces one of
+// another amount (kern_rctl.c rctl_rule_add), a throttle or sigkill rule
+// stands beside it. Rules with a "/<per>" are left (crate sets none).
+std::vector<std::string> rulesBesideCap(const std::string &listing,
+                                        const std::string &subject, const Cap &c);
 
 } // namespace RetunePure
