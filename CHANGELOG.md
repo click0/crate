@@ -66,7 +66,10 @@ that comes back to the host against the host's (`if_vmove`).
   - after `crate stop`: `smokeret0` (the jail's half, as its root named
     it) and `epair0a` on the host.
 
-  With the fix, the normal run gave: FIX_RESULTS
+  With the fix, the normal run gave:
+  - `reclaim_iface_from_vnet`: 403 (`DenyVnetReclaim`);
+  - after `crate stop`: none of `smokeret0`, `epair0a`, `epair0b` on the
+    host, and `bridge78` went with its last member.
 - **TODO.**
   - The `mount_nullfs` item moves from MED to LOW. A component swapped
     between the check and the mount mounts another directory in the
