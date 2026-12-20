@@ -17,8 +17,9 @@
 #   sudo sh tests/smoke/freebsd-smoke.sh root            crate run / logs / stop as root
 #   sudo sh tests/smoke/freebsd-smoke.sh crated <user>   crated with the privops socket; <user> in its group
 #   sh tests/smoke/freebsd-smoke.sh user                 the same as <user>, in a NEW login (the group);
-#                                                        sudo -n for the host side of its exec_in_jail and
-#                                                        set_iface_mac checks; cc and libnv for privops-req
+#                                                        sudo -n for the host side of its checks
+#                                                        (exec_in_jail, quotas, MACs, vnet); cc and libnv
+#                                                        for privops-req
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
 #   sudo sh tests/smoke/freebsd-smoke.sh report          the logs (after a failure)
 #
@@ -64,7 +65,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # fix is first run on the old code, to see that it catches the bug; up to
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
-# quotas, macs, tmpfs) runs those checks the other way round: a check that sees the
+# quotas, macs, tmpfs, vnetback) runs those checks the other way round: a check that sees the
 # bug passes with "reproduced", one that sees the fix fails. A check
 # that cannot tell (it broke) fails either way. The file goes with the
 # fix; release.yml refuses a tree that has it.
@@ -362,6 +363,68 @@ tmpfs() {
   fi
 }
 
+# vnetback <jid>: 1.1.137 — what the vnet of a tenant's jail gives the
+# host. In the jail its root names the interfaces. Up to 1.1.136
+# reclaim_iface_from_vnet took from the tenant its own jail and the name
+# of its own epair half, and brought to the host whatever had that name
+# in the jail (a loopback the jail made); and when the jail went, the
+# half came back to the host under the name its root gave it, before
+# crate(1) destroyed the pair. As the tenant, through privops-req; the
+# part of the jail's root with sudo -n ifconfig -j. vnetback_after looks
+# once the jail is gone.
+vnetback() {
+  _vj=$1 _vtook= _vbad=
+  sudo -n true 2> /dev/null || fail "the vnet check needs sudo -n for the host side"
+  say "what the vnet of jail $_vj gives back to the host"
+  _vn=$(jls -j "$_vj" name)
+  _r=$(req verb=create_bridge name=bridge78)
+  [ "$(st "$_r")" = 200 ] || fail "create_bridge bridge78 from $(id -un): $_r"
+  _va=$(req verb=create_epair | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
+  [ -n "$_va" ] || fail "create_epair from $(id -un) failed"
+  _vb=${_va%a}b
+  _r=$(req verb=configure_iface jid="$_vj" ifname="$_vb" bridge=bridge78)
+  echo "configure_iface $_vb into jail $_vj ($_vn), $_va on bridge78: $_r"
+  [ "$(st "$_r")" = 200 ] || fail "configure_iface $_vb from $(id -un): $_r"
+  # the jail's root: its half under another name, a loopback under that one
+  sudo -n ifconfig -j "$_vj" "$_vb" name smokeret0 > /dev/null || fail "ifconfig -j $_vj $_vb name smokeret0"
+  _lo=$(sudo -n ifconfig -j "$_vj" lo create) || fail "ifconfig -j $_vj lo create"
+  sudo -n ifconfig -j "$_vj" "$_lo" name "$_vb" > /dev/null || fail "ifconfig -j $_vj $_lo name $_vb"
+  echo "in jail $_vj: $(sudo -n ifconfig -j "$_vj" -l)"
+  _r=$(req verb=reclaim_iface_from_vnet ifname="$_vb" jail_name="$_vn")
+  echo "reclaim_iface_from_vnet $_vb from $_vn: $_r"
+  case "$(st "$_r")" in
+  403) ;;
+  200) _vtook="$_vtook reclaim($_vb:$(ifconfig -D "$_vb" 2> /dev/null | awk '$1 == "drivername:" { print $2 }'))"
+       # back into the vnet it was made in, to go with it (its cloner is
+       # that vnet's: the host is not to destroy it after that vnet went)
+       sudo -n ifconfig "$_vb" vnet "$_vj" || _vbad="$_vbad move-back" ;;
+  *)   _vbad="$_vbad reclaim:$(st "$_r")" ;;
+  esac
+}
+
+# vnetback_after: jail $_vj is gone; what came back, and the verdict
+vnetback_after() {
+  _back=
+  for _i in smokeret0 "$_va" "$_vb"; do
+    ! ifconfig "$_i" > /dev/null 2>&1 || _back="$_back $_i"
+  done
+  echo "on the host after jail $_vj went:${_back:- none of smokeret0, $_va, $_vb}"
+  case "$_back" in
+  '') ! ifconfig bridge78 > /dev/null 2>&1 || _vbad="$_vbad bridge78-stayed" ;;
+  *smokeret0*) _vtook="$_vtook came-back(${_back# })" ;;
+  *) _vbad="$_vbad left:${_back# }" ;;
+  esac
+  for _i in smokeret0 "$_vb" "$_va" bridge78; do
+    ! ifconfig "$_i" > /dev/null 2>&1 || sudo -n ifconfig "$_i" destroy
+  done
+  [ -z "$_vbad" ] || fail "the vnet of jail $_vj answered otherwise for:$_vbad"
+  if [ -n "$_vtook" ]; then
+    vulnerable vnetback "the vnet of jail $_vj gave the host what its root named:$_vtook"
+  else
+    fixed vnetback
+  fi
+}
+
 # run_and_stop <jails dir> <console log> <run log>: one detached
 # `crate run`, its jail, its console log, `crate logs`, `crate stop`, and
 # nothing left behind
@@ -380,10 +443,12 @@ run_and_stop() {
   echo "crate logs $NAME: ok"
   [ "$(id -u)" = 0 ] || untraced "$J" "$P"
   [ "$(id -u)" = 0 ] || quotas "$J"
+  [ "$(id -u)" = 0 ] || vnetback "$J"
 
   say "crate stop $J"
   crate stop "$J"
   waitfor 120 nojail "$J" || fail "jail $J still there 120 s after crate stop"
+  [ "$(id -u)" = 0 ] || vnetback_after
   waitfor 120 gone "$_pid" || fail "crate run ($_pid) still running 120 s after the jail went"
   set +e; wait "$_pid"; _rc=$?; set -e
   echo "crate run exited with $_rc"
