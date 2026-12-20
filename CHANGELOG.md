@@ -6,6 +6,60 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.136] — 2026-12-20
+
+**A per-user caller's tmpfs mounts hold a size and a count (TODO §1 MED,
+from the privops audit of 1.1.126).** A tmpfs takes host memory and swap
+as it fills. Up to 1.1.135 `mount_tmpfs` took from a tenant any number of
+them, each of any size or of none.
+
+- **`rootless.quotas` gains `tmpfs_mounts` (16) and `tmpfs_size` (1g).**
+  - `tmpfs_size` is a size such as `1g` or `512m`, and 0 lifts it.
+    A per-user `mount_tmpfs` asked for with no size gets this one
+    (`MountsPure::perUserTmpfsSize`). A larger one gets 403
+    `quota_exceeded`.
+  - `tmpfs_mounts` counts the caller's live tmpfs mounts, in its tree
+    and its view. One past it gets 429.
+  - The count and the mount run under the quota lock of 1.1.135, so
+    requests side by side cannot pass it together.
+  - The most a tenant's tmpfs mounts can take is the two multiplied,
+    16g by default.
+- **A per-user tmpfs goes under the caller's own tree,
+  `/var/run/crate/<uid>`, not on its root.** Otherwise the request gets
+  403. That is where crate(1) puts them, and crated mirrors each into
+  the view (1.1.129). Without a `path_master_prefix` a tmpfs could go
+  anywhere, uncounted.
+- **A tmpfs size may not start with 0, for any caller.**
+  - The kernel reads the size with `strtoq(…, 0)` (`vfs_getopt_size`):
+    `010m` is octal, 8m.
+  - It cannot read `08m` at all. tmpfs then drops the size and mounts
+    with no limit.
+  - `validateTmpfsSize` used to take both. It now refuses them, and sizes
+    over 4 EiB as well. The kernel would hold to no limit there either.
+  - This covers a spec's `tmpfs:` and the privops verb.
+- **crated: no `getmntinfo(3)` in `ensurePerUserRootNosuid`.** Its
+  buffer is static, and the privops listener serves connections side by
+  side. It now uses `getfsstat(2)` into a buffer of its own:
+  `Util::Fs::mountsUnder`, which also takes a file system type now.
+- **Smoke test: `tmpfs`.** The crated.conf of the smoke test sets
+  `tmpfs_mounts: 2, tmpfs_size: 64m`. The tenant then asks, through
+  privops-req, in its tree, for:
+  - a tmpfs of `08m`;
+  - a tmpfs of `128m`;
+  - a tmpfs with no size;
+  - four tmpfs of `1m` at once.
+
+  The check reads each size with df(1). The verdict logic ran locally
+  under `dash` against stand-ins for the old and the new crated.
+- **What stays open.** In TODO §1:
+  - The loginclass umbrella caps none of a jail's processes. Nothing
+    puts them in `crate-<uid>`, and a jail's root may setloginclass(2)
+    out of any class.
+  - `clear_rctl` and `set_jail_cpuset` lift a jail's limits.
+  - `mount_nullfs` and `mount_devfs` have no count limit.
+- **Docs.** crated.8, crate.5, crated.conf.sample, trust-model.md /
+  .uk.md, TODO.
+
 ## [1.1.135] — 2026-12-19
 
 **The epair and bridge quotas of a per-user caller hold (TODO §1 MED,

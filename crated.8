@@ -520,6 +520,21 @@ and taken under one lock; and
 answers 409 for a name in use
 .Pq for any caller
 instead of leaving a new bridge behind.
+Since 1.1.136 the quotas cover such a caller's tmpfs mounts too:
+.Ar tmpfs_mounts
+.Pq 16
+of them at once, each of at most
+.Ar tmpfs_size
+.Pq a size such as Li 1g No or Li 512m , No 1g by default .
+A
+.Ar mount_tmpfs
+with no size gets that one, a larger one is refused with 403, and the
+mount goes under the caller's own tree,
+.Pa /var/run/crate/<uid> .
+Each tmpfs takes host memory and swap as it fills, so the most a caller's
+tmpfs mounts can take is the two multiplied, 16g by default.
+A tmpfs size of any caller may not start with 0: the kernel reads it as
+octal, and drops a size with an 8 or 9 in it, so that tmpfs has no limit.
 Since 1.1.125 such a caller's NAT-mode jail sends only from its own
 address and is not forwarded into another jail's epair, and its epair
 is a

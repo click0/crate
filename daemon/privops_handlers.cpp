@@ -30,6 +30,7 @@
 #include "../lib/per_user_net_pure.h"  // 1.1.121: the caller's block of network_pool
 #include "../lib/run_net.h"            // 1.1.121: the host's gateway / resolver
 #include "../lib/auto_fw_pure.h"       // 1.1.122: set_jail_pf composes the anchor
+#include "../lib/mounts_pure.h"        // 1.1.136: rootless.quotas.tmpfs_size
 #include "epair_isolation.h"           // 1.1.128
 
 #include <iostream>
@@ -765,6 +766,8 @@ void recordEpairOwner(const std::string &a, const std::string &b, uint32_t uid);
 
 namespace {
 unsigned g_quotaEpairs = 64, g_quotaBridges = 8, g_quotaFwSlots = 64;
+unsigned g_quotaTmpfsMounts = 16;                 // 1.1.136
+uint64_t g_quotaTmpfsBytes = 1ULL << 30;
 // 1.1.135: a quota's count and what it counts are one step — two requests
 // of the same tenant counted the same holdings and passed the quota
 // together (create_epair, create_bridge; the fw slots count in the
@@ -776,6 +779,11 @@ void setQuotas(unsigned epairs, unsigned bridges, unsigned fwSlots) {
   g_quotaEpairs = epairs;
   g_quotaBridges = bridges;
   g_quotaFwSlots = fwSlots;
+}
+
+void setTmpfsQuotas(unsigned mounts, uint64_t sizeBytes) {
+  g_quotaTmpfsMounts = mounts;
+  g_quotaTmpfsBytes = sizeBytes;
 }
 
 // One more of `what` past `limit` (0: no limit)? The refusal, or nothing.
@@ -974,13 +982,36 @@ DispatchResult handleAddDevfsUnhideRule(const PrivOpsPure::AddDevfsUnhideRuleReq
 
 DispatchResult handleMountTmpfs(const PrivOpsPure::MountTmpfsReq &r, uint32_t uid, bool perUser) {
   if (auto e = nonCanonicalReason(r.target, "target"); !e.empty()) return rejectNonCanonical(e);
+  // 1.1.136 (TODO §1): a per-user caller's tmpfs goes in its tree (where
+  // crate(1) puts them; crated mirrors each into the view), holds at most
+  // rootless.quotas.tmpfs_size — one asked for with no size gets that —
+  // and counts against tmpfs_mounts. A tmpfs takes host memory and swap
+  // as it fills; up to 1.1.135 a tenant could have any number of them,
+  // of any size or none.
+  std::string size = r.size;
+  std::unique_lock<std::mutex> quotaLock(g_quotaMutex, std::defer_lock);
+  if (perUser) {
+    const std::string tree = RuntimePathsPure::perUserRoot(uid);
+    if (r.target == tree || !MountsPure::isUnder(r.target, tree))
+      return {403, PrivOpsWirePure::formatHandlerError(
+                    "forbidden", "a tmpfs of a per-user caller goes under its own tree, " + tree)};
+    if (auto e = MountsPure::perUserTmpfsSize(r.size, g_quotaTmpfsBytes, size); !e.empty())
+      return {403, PrivOpsWirePure::formatHandlerError(
+                    "quota_exceeded", "uid " + std::to_string(uid) + ": " + e
+                    + " (crated.conf rootless.quotas.tmpfs_size)")};
+    quotaLock.lock();   // until the mount is there to count
+    const size_t held = Util::Fs::mountsUnder(tree, "tmpfs").size()
+                      + Util::Fs::mountsUnder(RuntimePathsPure::perUserView(uid), "tmpfs").size();
+    if (auto refused = quotaRefusal("tmpfs mounts", "tmpfs_mounts", held, g_quotaTmpfsMounts, uid))
+      return *refused;
+  }
 #ifndef __FreeBSD__
   return {500, PrivOpsWirePure::formatHandlerError(
                 "platform_unsupported",
                 "tmpfs mount only supported on FreeBSD")};
 #else
   std::vector<std::pair<std::string, std::string>> params;
-  if (!r.size.empty()) params.emplace_back("size", r.size);
+  if (!size.empty()) params.emplace_back("size", size);
   if (!r.uid.empty())  params.emplace_back("uid",  r.uid);
   if (!r.gid.empty())  params.emplace_back("gid",  r.gid);
   if (!r.mode.empty()) params.emplace_back("mode", r.mode);

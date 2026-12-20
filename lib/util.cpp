@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <algorithm>
 #include <cctype>
+#include <cstring>   // 1.1.136: strcmp
 
 #include <rang.hpp>
 
@@ -825,7 +826,7 @@ void rmdirFlat(const std::string &dir) {
   rmdir(dir);
 }
 
-std::vector<std::string> mountsUnder(const std::string &path) {
+std::vector<std::string> mountsUnder(const std::string &path, const char *fstype) {
   std::vector<std::string> out;
 #ifdef __FreeBSD__
   std::string p = path;
@@ -835,12 +836,14 @@ std::vector<std::string> mountsUnder(const std::string &path) {
   std::vector<struct statfs> buf((size_t)n + 16);
   n = ::getfsstat(buf.data(), (long)(buf.size() * sizeof(struct statfs)), MNT_NOWAIT);
   for (int i = 0; i < n; i++) {
+    if (fstype && std::strcmp(buf[(size_t)i].f_fstypename, fstype) != 0) continue;   // 1.1.136
     const std::string on = buf[(size_t)i].f_mntonname;
     if (on == p || (on.size() > p.size() && on.compare(0, p.size(), p) == 0 && on[p.size()] == '/'))
       out.push_back(on);
   }
 #else
   (void)path;
+  (void)fstype;
 #endif
   return out;
 }

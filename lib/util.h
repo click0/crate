@@ -214,7 +214,8 @@ void rmdirFlat(const std::string &dir);
 // under `dir`, and never descends into another file system.
 void rmdirHier(const std::string &dir);
 // 1.1.72: the mount points equal to or under `path` (FreeBSD; empty elsewhere).
-std::vector<std::string> mountsUnder(const std::string &path);
+// 1.1.136: of that file system type only, when one is named.
+std::vector<std::string> mountsUnder(const std::string &path, const char *fstype = nullptr);
 bool rmdirFlatExcept(const std::string &dir, const std::set<std::string> &except);
 bool rmdirHierExcept(const std::string &dir, const std::set<std::string> &except);
 bool isXzArchive(const char *file);

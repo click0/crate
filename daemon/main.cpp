@@ -378,6 +378,7 @@ int main(int argc, char **argv) {
     Crated::setInboundPortsConfig(config.rootlessInboundPorts);
     Crated::setBridgeAllowList(config.rootlessBridges);   // 1.1.123
     Crated::setQuotas(config.quotaEpairs, config.quotaBridges, config.quotaFwSlots);   // 1.1.124
+    Crated::setTmpfsQuotas(config.quotaTmpfsMounts, config.quotaTmpfsBytes);   // 1.1.136
     Crated::setDevfsRulesetAllowList(config.rootlessDevfsRulesets);   // 1.1.126
     // 1.1.126 (the privops audit): under a per-user split an operator's
     // hard link to a host file it cannot write (security.bsd.
