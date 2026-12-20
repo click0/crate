@@ -178,7 +178,7 @@ enum class Verb {
   FlushPfAnchor,
 
   // 1.1.1: first read-side verb that returns command output.
-  // `rctl -u jail:<jid>` is privileged on FreeBSD; rootless
+  // `rctl -u jail:<name>` is privileged on FreeBSD; rootless
   // `crate inspect` previously swallowed the failure via
   // try/catch and silently dropped the RCTL section. This
   // verb hands the read to crated and returns the textual
@@ -474,8 +474,8 @@ struct FlushPfAnchorReq {
 // 1.1.1: query RCTL usage for a running jail by jid.
 struct QueryJailRctlReq {
   unsigned jid = 0;          // jail id (validated 1..kMaxJid)
-  // 1.1.41: false (default) -> `rctl -u jail:<jid>` (usage counters,
-  // what inspect/top read); true -> `rctl -h jail:<jid>` (the rules
+  // 1.1.41: false (default) -> `rctl -u jail:<name>` (usage counters,
+  // what inspect/top read); true -> `rctl -h jail:<name>` (the rules
   // that apply, what `crate info` prints). Optional on the wire.
   bool     limits = false;
 };

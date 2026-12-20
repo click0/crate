@@ -12,6 +12,7 @@
 #include "commands.h"
 #include "jail_query.h"
 #include "privops_client.h"
+#include "privops_wire_pure.h"   // 1.1.141: query_jail_rctl's output
 #include "retune_pure.h"
 #include "util.h"
 #include "err.h"
@@ -61,20 +62,38 @@ bool retuneCommand(const Args &args) {
   // libnv. Otherwise the existing rctl(8) exec path runs unchanged
   // (legacy setuid mode).
   std::string privopsSocket = PrivOpsClient::detectSocketPath();
+  // 1.1.141: the jail's rules and usage are keyed on its name (jail:<jid>
+  // reached nothing of a jail made through privops)
+  const std::string subject = RetunePure::jailSubjectOf(jail->name, jail->jid);
+  // 1.1.141: its usage, through crated when it is there (query_jail_rctl,
+  // as crate inspect / top): rctl -u needs PRIV_RCTL_GET_RACCT
+  auto showUsage = [&](const char *what) {
+    if (!privopsSocket.empty()) {
+      auto resp = PrivOpsClient::sendRequest(privopsSocket,
+          PrivOpsClient::buildQueryJailRctl((unsigned)jail->jid));
+      if (!resp.transportError.empty())
+        ERR("privops query_jail_rctl: " << resp.transportError)
+      if (resp.status >= 400)
+        ERR("privops query_jail_rctl failed (status " << resp.status << "): " << resp.body)
+      std::string out;
+      if (PrivOpsWirePure::extractStringField(resp.body, "output", out) == PrivOpsWirePure::kPresent)
+        std::cout << out;
+      return;
+    }
+    std::cout << Util::execCommandGetOutput(RetunePure::buildShowArgv(subject), what);
+  };
 
   // Pre-show (so the operator can see the before-state in logs).
   if (args.retuneShow) {
     std::cerr << rang::fg::cyan << "retune: rctl usage BEFORE:" << rang::style::reset << std::endl;
-    auto out = Util::execCommandGetOutput(RetunePure::buildShowArgv(jail->jid),
-                                          "rctl -u (before)");
-    std::cout << out;
+    showUsage("rctl -u (before)");
   }
 
   // Apply --clear first so a "clear then re-set with new value"
   // sequence doesn't error out on a duplicate rule.
   for (auto &k : args.retuneClear) {
     std::cerr << rang::fg::cyan
-              << "retune: clearing " << RetunePure::rctlRuleFilter("jail:" + std::to_string(jail->jid), k)
+              << "retune: clearing " << RetunePure::rctlRuleFilter(subject, k)
               << rang::style::reset << std::endl;
     if (!privopsSocket.empty()) {
       // Delegate via libnv → crated
@@ -91,7 +110,7 @@ bool retuneCommand(const Args &args) {
       }
     } else {
       try {
-        Util::execCommand(RetunePure::buildClearArgv(jail->jid, k),
+        Util::execCommand(RetunePure::buildClearArgv(subject, k),
                           "rctl -r");
       } catch (const std::exception &e) {
         std::cerr << rang::fg::yellow
@@ -105,7 +124,7 @@ bool retuneCommand(const Args &args) {
   for (auto &p : pairs) {
     std::cerr << rang::fg::cyan
               << "retune: setting "
-              << RetunePure::rctlRule("jail:" + std::to_string(jail->jid), p.key, p.rawValue)
+              << RetunePure::rctlRule(subject, p.key, p.rawValue)
               << rang::style::reset << std::endl;
     if (!privopsSocket.empty()) {
       auto resp = PrivOpsClient::sendRequest(privopsSocket,
@@ -116,7 +135,7 @@ bool retuneCommand(const Args &args) {
         ERR("privops set_rctl failed (status " << resp.status
             << "): " << resp.body)
     } else {
-      Util::execCommand(RetunePure::buildSetArgv(jail->jid, p),
+      Util::execCommand(RetunePure::buildSetArgv(subject, p),
                         "rctl -a");
     }
   }
@@ -124,9 +143,7 @@ bool retuneCommand(const Args &args) {
   // Post-show.
   if (args.retuneShow) {
     std::cerr << rang::fg::cyan << "retune: rctl usage AFTER:" << rang::style::reset << std::endl;
-    auto out = Util::execCommandGetOutput(RetunePure::buildShowArgv(jail->jid),
-                                          "rctl -u (after)");
-    std::cout << out;
+    showUsage("rctl -u (after)");
   }
 
   std::cout << rang::fg::green

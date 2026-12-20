@@ -21,7 +21,7 @@ struct StatsInput {
   std::string name;
   int jid = 0;
   std::string ip;
-  // RCTL key=value pairs as parsed from `rctl -u jail:<jid>`.
+  // RCTL key=value pairs as parsed from `rctl -u jail:<name>`.
   // Values are emitted as JSON numbers if numeric, else as strings.
   std::vector<std::pair<std::string, std::string>> usage;
 };

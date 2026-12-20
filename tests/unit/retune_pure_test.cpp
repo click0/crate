@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "retune_pure.h"
+#include "pathnames.h"   // 1.1.141: CRATE_PATH_RCTL
 
 #include <atf-c++.hpp>
 
@@ -223,6 +224,23 @@ ATF_TEST_CASE_BODY(show_argv_shape) {
 
 // --- 1.1.139: jails by name, caps ---
 
+// 1.1.141: what crate(1) and crated read a running jail's rules and
+// usage by — its name, or its jid when the name cannot be a subject
+ATF_TEST_CASE_WITHOUT_HEAD(jail_subject_of_a_running_jail);
+ATF_TEST_CASE_BODY(jail_subject_of_a_running_jail) {
+  using RetunePure::jailSubjectOf;
+  ATF_REQUIRE_EQ(jailSubjectOf("smoke_pid4242", 5), std::string("jail:smoke_pid4242"));
+  ATF_REQUIRE_EQ(jailSubjectOf("5", 5), std::string("jail:5"));   // crate(1)'s jail_setv path
+  ATF_REQUIRE_EQ(jailSubjectOf("", 7), std::string("jail:7"));    // gone, or not known
+  ATF_REQUIRE_EQ(jailSubjectOf("a:b", 7), std::string("jail:7"));
+  ATF_REQUIRE_EQ(jailSubjectOf("a b", 7), std::string("jail:7"));
+  auto v = RetunePure::buildShowArgv(std::string("jail:web_pid9"));
+  ATF_REQUIRE_EQ(v.size(), (size_t)3);
+  ATF_REQUIRE_EQ(v[0], std::string(CRATE_PATH_RCTL));
+  ATF_REQUIRE_EQ(v[1], std::string("-u"));
+  ATF_REQUIRE_EQ(v[2], std::string("jail:web_pid9"));
+}
+
 ATF_TEST_CASE_WITHOUT_HEAD(jail_subject_is_the_name);
 ATF_TEST_CASE_BODY(jail_subject_is_the_name) {
   using RetunePure::jailSubject;
@@ -321,7 +339,8 @@ ATF_TEST_CASE_BODY(cap_rule_and_the_rules_beside_it) {
 }
 
 ATF_INIT_TEST_CASES(tcs) {
-  ATF_ADD_TEST_CASE(tcs, jail_subject_is_the_name);            // 1.1.139
+  ATF_ADD_TEST_CASE(tcs, jail_subject_is_the_name);
+  ATF_ADD_TEST_CASE(tcs, jail_subject_of_a_running_jail);   // 1.1.141            // 1.1.139
   ATF_ADD_TEST_CASE(tcs, rctl_amount_checks_overflow);         // 1.1.139
   ATF_ADD_TEST_CASE(tcs, caps_compose_and_refuse);             // 1.1.139
   ATF_ADD_TEST_CASE(tcs, cap_rule_and_the_rules_beside_it);    // 1.1.139

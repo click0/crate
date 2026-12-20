@@ -85,7 +85,7 @@ std::string formatFooter(const std::vector<Row> &rows);
 // clear-screen escape. No trailing newline.
 std::string formatFrame(const std::vector<Row> &rows, const ColWidths &cw);
 
-// Parse the `key=value` lines emitted by `rctl -u jail:<jid>` into
+// Parse the `key=value` lines emitted by `rctl -u jail:<name>` into
 // a Row's memory/write-rate/proc fields and, when a `pcpu` line is
 // present, cpuPct (+ hasPcpu). The name/jid/ip fields are left
 // untouched (callers fill those in from JailQuery). Unknown keys are

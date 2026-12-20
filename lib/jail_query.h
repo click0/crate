@@ -37,6 +37,11 @@ std::optional<JailInfo> getJailByName(const std::string &name);
 // Lookup a specific jail by JID (returns nullopt if not found).
 std::optional<JailInfo> getJailByJid(int jid);
 
+// 1.1.141: the rctl(8) subject of the running jail `jid` — jail:<its
+// name>, the key of its rules and usage in the kernel
+// (RetunePure::jailSubjectOf); jail:<jid> when it is gone.
+std::string rctlSubjectOfJid(int jid);
+
 // 1.1.70: what an operator calls a container: the kernel jail name
 // (`crate list`: "web_pid4242"), a jid, or the container name `crate run`
 // was given ("web" — RunPure::containerNameOfJail: from the kernel name,

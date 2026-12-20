@@ -122,8 +122,10 @@ bool infoCrate(const Args &args) {
           == PrivOpsWirePure::kPresent)
         rctlOutput = out;
     } else {
+      // 1.1.141: by the jail's name, which the kernel keys its rules on
+      // (jail:<jid> read nothing of a jail made through privops)
       rctlOutput = Util::execCommandGetOutput(
-        {CRATE_PATH_RCTL, "-h", STR("jail:" << jidStr)},
+        {CRATE_PATH_RCTL, "-h", JailQuery::rctlSubjectOfJid(jid)},
         "get RCTL limits");
     }
     if (rctlOutput.empty() || rctlOutput == "\n") {

@@ -82,13 +82,13 @@ The bhyve/VM track is in TODO2.
   hold (TCP's timers) lingers for a minute or so after `jail -r`. A
   tenant that creates and removes jails in a loop holds more than the
   quota for that time.
-* (LOW, left open by 1.1.139) crate info / inspect / top / lifecycle,
-  crate run's own usage readings (lib/run_jail.cpp), the control
-  socket's usage (daemon/control_socket.cpp) and the HTTP API's
-  (daemon/routes.cpp) ask rctl(8) for `jail:<jid>`. The kernel keys a
-  jail's rules and usage on its name: for a jail made through privops
-  (<spec>_pid<N>) they read nothing. crate(1)'s own jail_setv path names
-  a jail by its jid, and there they are right.
+* (LOW, left open by 1.1.141) crate stats (lib/lifecycle.cpp
+  statsCrate) and crate run's exit diagnosis (lib/run_jail.cpp
+  diagnoseExitReason) ask rctl(8) themselves: for a non-root caller the
+  kernel refuses (PRIV_RCTL_GET_RACCT, PRIV_RCTL_GET_RULES), so under
+  rootless they read nothing. query_jail_rctl answers for the caller's
+  own jails; its limits=true reply is `rctl -h` (amounts like 512M),
+  which stats' percentage does not read.
 * (LOW, left open by 1.1.139) rctl_umbrella caps each jail of a tenant,
   not its total: that is rootless.quotas.jails times the cap. A total
   keyed on something a tenant cannot leave would put its jails under a

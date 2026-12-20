@@ -13,6 +13,7 @@
 #include "pathnames.h"
 #include "privops_client.h"
 #include "privops_wire_pure.h"
+#include "retune_pure.h"   // 1.1.141: jailSubjectOf
 #include "util.h"
 #include "err.h"
 
@@ -163,8 +164,9 @@ bool topCrate(const Args &/*args*/) {
                 rctlOut = out;
             }
           } else {
+            // 1.1.141: by the jail's name, which the kernel keys its usage on
             rctlOut = Util::execCommandGetOutput(
-              {CRATE_PATH_RCTL, "-u", "jail:" + std::to_string(j.jid)},
+              {CRATE_PATH_RCTL, "-u", RetunePure::jailSubjectOf(j.name, j.jid)},
               "query RCTL usage");
           }
         } catch (...) {

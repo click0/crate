@@ -582,6 +582,9 @@ name a jail by its name, the key of its rules and usage in the kernel.
 The rules on
 .Li jail:<jid>
 held nothing of a jail made through privops, which has a name.
+Since 1.1.141 the usage the control socket and the HTTP API report
+.Pq Pa /api/v1/containers/:name/stats No and its stream
+is read by the jail's name too.
 Since 1.1.140
 .Ar rootless.cpuset ,
 a

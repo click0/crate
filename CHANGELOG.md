@@ -6,6 +6,50 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.141] — 2026-12-20
+
+**crate(1) and crated read a jail's rctl rules and usage by the jail's
+name (TODO §1 LOW, left open by 1.1.139).** The kernel keys a jail's
+rules and usage on its name. A jail made through privops has one
+(`<spec>_pid<N>`, or a tenant's own), and up to 1.1.140 several readers
+asked rctl(8) for `jail:<jid>`. That reads a jail only when its name is
+its jid, as crate(1)'s own jail_setv path leaves it, so for those jails
+they read nothing.
+
+- **Asking by the name now:**
+  - `crate info` (root's direct read of the rules);
+  - `crate stats` (usage and rules);
+  - `crate retune` (its log lines, `--clear` and `--rctl` without
+    crated, and `--show`);
+  - `crate top` and `crate inspect` without crated;
+  - crate run's own readings (applying limits without crated, the exit
+    diagnosis, the usage percentage);
+  - crated's control socket (`stats`) and its HTTP API
+    (`/api/v1/containers/:name/stats` and its stream).
+
+  The new pure helper `RetunePure::jailSubjectOf` gives `jail:<name>`,
+  or `jail:<jid>` when the name cannot be put in a filter or is not
+  known. `JailQuery::rctlSubjectOfJid` looks the name up by jid.
+  `RetunePure::buildShowArgv` also takes a subject now, and its jid
+  forms use `CRATE_PATH_RCTL`.
+- **`crate retune --show` goes through crated** (`query_jail_rctl`)
+  when the privops socket is there, as `crate inspect` and `crate top`
+  do. `rctl -u` needs PRIV_RCTL_GET_RACCT, so as a non-root caller it
+  read nothing.
+- **Smoke test: `rctlname`.** racct is off in the CI VM, so rctl(8)
+  reads nothing either way. A recorder stands in for `/usr/bin/rctl`
+  while root's `crate info` and `crate stats` look at the tenant's
+  running jail, and the check reads the subjects they asked for. The
+  verdict logic ran locally under `dash` against stand-ins for the old
+  and the new crate(1).
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - On the code of 1.1.140, with `tests/smoke/repro` naming `rctlname`,
+    the run was green and reproduced the bug. For the tenant's jail
+    `smoke_pid1954` (jid 2), `crate info` and `crate stats` asked for
+    `rctl -h jail:2`, `rctl -u jail:2` and `rctl jail:2`.
+  - On this release the same three asked for `jail:smoke_pid1942`, the
+    jail's name. Every other check passed.
+
 ## [1.1.140] — 2026-12-20
 
 **A tenant's jails can be held to a set of CPUs: crated.conf

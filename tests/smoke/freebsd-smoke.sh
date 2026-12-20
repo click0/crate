@@ -18,7 +18,7 @@
 #   sudo sh tests/smoke/freebsd-smoke.sh crated <user>   crated with the privops socket; <user> in its group
 #   sh tests/smoke/freebsd-smoke.sh user                 the same as <user>, in a NEW login (the group);
 #                                                        sudo -n for the host side of its checks
-#                                                        (exec_in_jail, quotas, MACs, vnet, CPUs; crated
+#                                                        (exec_in_jail, quotas, rctl, MACs, vnet, CPUs; crated
 #                                                        restarted with rctl_umbrella); cc and libnv
 #                                                        for privops-req
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
@@ -66,7 +66,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # fix is first run on the old code, to see that it catches the bug; up to
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
-# quotas, macs, tmpfs, vnetback, counts, cpus, caps) runs those checks the
+# quotas, rctlname, macs, tmpfs, vnetback, counts, cpus, caps) runs those checks the
 # other way round: a check that sees the bug passes with "reproduced",
 # one that sees the fix fails. A check that cannot tell (it broke) fails
 # either way. The file goes with the fix; release.yml refuses a tree that
@@ -365,6 +365,48 @@ tmpfs() {
   fi
 }
 
+# rctlname <jid>: 1.1.141 — crate(1) and crated read a jail's rctl rules
+# and usage by the jail's name, the key the kernel keeps them on. Up to
+# 1.1.140 crate info / stats / retune, crate run's own readings, the
+# control socket and the HTTP API (and crate top / inspect without
+# crated) asked rctl(8) for jail:<jid>, which reads nothing of a jail made
+# through privops (<spec>_pid<N>). racct is off in this VM, so rctl(8)
+# reads nothing either way: a recorder stands in for /usr/bin/rctl while
+# root's crate info and crate stats look at the tenant's running jail,
+# and the check looks at the subjects they asked for.
+rctlname() {
+  _rn=$(jls -j "$1" name)
+  _rlog=$D/user/rctl.argv
+  say "the rctl subjects of crate info / stats for jail $1 ($_rn)"
+  [ "$_rn" != "$1" ] || fail "jail $1 is named by its jid: the check cannot tell"
+  rm -f "$_rlog"
+  sudo -n mv /usr/bin/rctl /usr/bin/rctl.smoke
+  printf '#!/bin/sh\necho "$*" >> %s\nexec /usr/bin/rctl.smoke "$@"\n' "$_rlog" |
+    sudo -n tee /usr/bin/rctl > /dev/null
+  sudo -n chmod 0555 /usr/bin/rctl
+  sudo -n /usr/local/bin/crate info "$_rn" > "$D/user/info.out" 2>&1 || true
+  sudo -n /usr/local/bin/crate stats "$_rn" > "$D/user/stats.out" 2>&1 || true
+  sudo -n mv /usr/bin/rctl.smoke /usr/bin/rctl
+  sed 's/^/  rctl /' "$_rlog" 2> /dev/null || true
+  _subj=$(grep -o 'jail:[^ :]*' "$_rlog" 2> /dev/null | sort -u | tr '\n' ' ')
+  echo "subjects asked for: ${_subj:-none}"
+  [ -n "$_subj" ] || { cat "$D/user/info.out" "$D/user/stats.out"; fail "crate info / stats asked rctl(8) for nothing"; }
+  _rbad= _rtook=
+  for _s in $_subj; do
+    case "$_s" in
+    "jail:$_rn") ;;
+    "jail:$1")   _rtook="$_rtook $_s" ;;
+    *)           _rbad="$_rbad $_s" ;;
+    esac
+  done
+  [ -z "$_rbad" ] || fail "crate info / stats asked rctl(8) for another jail:$_rbad"
+  if [ -n "$_rtook" ]; then
+    vulnerable rctlname "crate info / stats read jail $_rn by its jid:$_rtook"
+  else
+    fixed rctlname
+  fi
+}
+
 # counts: 1.1.138 — a tenant's jails, nullfs mounts and devfs mounts hold
 # a count (the crated.conf of the smoke test: jails 2, nullfs_mounts 2,
 # devfs_mounts 2). Each is kernel memory, and up to 1.1.137 a tenant had
@@ -616,6 +658,7 @@ run_and_stop() {
   echo "crate logs $NAME: ok"
   [ "$(id -u)" = 0 ] || untraced "$J" "$P"
   [ "$(id -u)" = 0 ] || quotas "$J"
+  [ "$(id -u)" = 0 ] || rctlname "$J"   # 1.1.141
   [ "$(id -u)" = 0 ] || vnetback "$J"
 
   say "crate stop $J"
