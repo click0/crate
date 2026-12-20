@@ -618,9 +618,9 @@ ATF_TEST_CASE_BODY(destroy_numeric_name_is_gated_as_jid) {
   ATF_REQUIRE(authorize(Verb::DestroyJail, reqName("17"), e, foreign) == Decision::DenyForeignJid);
   // unregistered jid (root's CLI jails are never recorded) -> denied
   ATF_REQUIRE(authorize(Verb::DestroyJail, reqName("23"), e, mine) == Decision::DenyUnownedJid);
-  // reclaim_iface_from_vnet the same (its iface gate comes after)
+  // reclaim_iface_from_vnet: 1.1.137, not a per-user verb (below)
   Request rq; rq.jailName = "17"; rq.ifname = "epair3a";
-  ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, rq, e, foreign) == Decision::DenyForeignJid);
+  ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, rq, e, foreign) == Decision::DenyVnetReclaim);
   // names keep the name gate, including names that merely contain digits
   ATF_REQUIRE(authorize(Verb::DestroyJail, reqName("web_pid42"), e, mine) == Decision::Allow);
   ATF_REQUIRE(authorize(Verb::DestroyJail, reqName("db_pid43"), e, foreign) == Decision::DenyForeignJailName);
@@ -650,15 +650,24 @@ ATF_TEST_CASE_BODY(configure_iface_jid_scoped) {
               == Decision::DenyUnownedJid);                     // 1.1.86: unknown -> deny (per-user)
 }
 
-ATF_TEST_CASE_WITHOUT_HEAD(reclaim_iface_name_scoped);
-ATF_TEST_CASE_BODY(reclaim_iface_name_scoped) {
+// 1.1.137: reclaim_iface_from_vnet is root's (a passthrough NIC). The
+// jail's root names what is in its vnet: its own jail and its own epair
+// name were what let a loopback / gif / bridge it made out to the host.
+ATF_TEST_CASE_WITHOUT_HEAD(reclaim_iface_not_per_user);
+ATF_TEST_CASE_BODY(reclaim_iface_not_per_user) {
   auto e = env1000();
-  ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqName("web"), e, fixedOwner(77,"web",1000))
-              == Decision::Allow);                              // own jail
+  auto own = fixedOwner(77, "web", 1000);
+  own.byIface = [](const std::string &n) -> Owner { Owner o; if (n == "epair5b") { o.known = true; o.uid = 1000; } return o; };
+  Request rq; rq.ifname = "epair5b"; rq.jailName = "web";
+  ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, rq, e, own)
+              == Decision::DenyVnetReclaim);                    // own jail, own epair
   ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqName("web"), e, fixedOwner(77,"web",1001))
-              == Decision::DenyForeignJailName);                // foreign jail
+              == Decision::DenyVnetReclaim);                    // foreign jail
   ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqName("other"), e, fixedOwner(77,"web",1000))
-              == Decision::DenyForeignJailName);                // 1.1.86: unknown -> deny (per-user)
+              == Decision::DenyVnetReclaim);                    // unknown jail
+  const std::string why = decisionReason(Decision::DenyVnetReclaim);
+  ATF_REQUIRE(why.find("passthrough") != std::string::npos);
+  ATF_REQUIRE(why.find("destroy_jail") != std::string::npos);
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(host_global_verbs_still_allowed);
@@ -829,13 +838,12 @@ ATF_TEST_CASE_BODY(configure_and_reclaim_gate_both_ends) {
   auto foreignJid = l;
   foreignJid.byJid = [](unsigned jid) -> Owner { Owner o; if (jid == 77) { o.known = true; o.uid = 1001; } return o; };
   ATF_REQUIRE(authorize(Verb::ConfigureIface, reqIface("epair5b", 77), e, foreignJid) == Decision::DenyForeignJid);
-  // reclaim_iface_from_vnet: own jail name + own epair -> Allow; own
-  // jail + foreign epair -> DenyForeignIface
+  // reclaim_iface_from_vnet: 1.1.137, denied to a per-user caller
+  // whatever it names (reclaim_iface_not_per_user)
   auto r = ifaceOwner("epair5b", 1001);
   r.byName = [](const std::string &n) -> Owner { Owner o; if (n == "web") { o.known = true; o.uid = 1000; } return o; };
-  ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqIface("epair5b", 0, "web"), e, r) == Decision::DenyForeignIface);
-  // 1.1.86: an unregistered epair is a deny under a per-user split (was Allow).
-  ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqIface("epair6a", 0, "web"), e, r) == Decision::DenyForeignIface);
+  ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqIface("epair5b", 0, "web"), e, r) == Decision::DenyVnetReclaim);
+  ATF_REQUIRE(authorize(Verb::ReclaimIfaceFromVnet, reqIface("epair6a", 0, "web"), e, r) == Decision::DenyVnetReclaim);
   ATF_REQUIRE(!std::string(decisionReason(Decision::DenyForeignIface)).empty());
   ATF_REQUIRE(!std::string(decisionReason(Decision::DenyHostIface)).empty());
 }
@@ -1055,7 +1063,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, mount_source_unconfigured_allows);
   ATF_ADD_TEST_CASE(tcs, destroy_numeric_name_is_gated_as_jid);
   ATF_ADD_TEST_CASE(tcs, configure_iface_jid_scoped);
-  ATF_ADD_TEST_CASE(tcs, reclaim_iface_name_scoped);
+  ATF_ADD_TEST_CASE(tcs, reclaim_iface_not_per_user);   // 1.1.137
   ATF_ADD_TEST_CASE(tcs, host_global_verbs_still_allowed);
   ATF_ADD_TEST_CASE(tcs, decision_reason_non_empty);
   ATF_ADD_TEST_CASE(tcs, authorize_path_unknown_target_confined_to_caller_prefix);

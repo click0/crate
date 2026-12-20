@@ -362,13 +362,16 @@ Decision authorize(PrivOpsPure::Verb v,
     case V::DestroyJail:
       return checkOwnedJailNameOrJid(req.jailName, env, lookup);   // 1.1.72
 
-    // 1.1.43: reclaim gates the jail name (1.1.17) AND the interface
+    // 1.1.43: reclaim gated the jail name (1.1.17) AND the interface
     // being pulled out of it.
-    case V::ReclaimIfaceFromVnet: {
-      Decision d = checkOwnedJailNameOrJid(req.jailName, env, lookup);   // 1.1.72
-      if (d != Decision::Allow) return d;
-      return checkOwnedIface(req.ifname, env, lookup);
-    }
+    // 1.1.137 (TODO §1): not a per-user verb at all. crate(1) sends it for
+    // a passthrough NIC only, which is root's. The interface is found by
+    // its name in the jail's vnet, and the jail's root names what is
+    // there: it renamed its epair half and gave the name to a loopback, a
+    // gif or a bridge it made, and that came to the host, as many as it
+    // liked. The caller's epairs go with the jail (destroy_jail).
+    case V::ReclaimIfaceFromVnet:
+      return Decision::DenyVnetReclaim;
 
     // 1.1.15: create_jail's brand-new path must fall inside the
     // caller's per-user path prefix (cfg.pathMasterPrefix/<uid>). When
@@ -512,6 +515,9 @@ const char *decisionReason(Decision d) {
     case Decision::DenyHostFirewall:
       return "free-form ipfw / pf rules reach the host's whole ruleset; a per-user caller gets its jail's "
              "rules through set_jail_fw (ipfw) and set_jail_pf (pf)";   // 1.1.122: pf too
+    case Decision::DenyVnetReclaim:   // 1.1.137
+      return "reclaim_iface_from_vnet is for a passthrough NIC (root's); in a per-user caller's jail an "
+             "interface's name is the jail's root's to give, and its epairs go with the jail (destroy_jail)";
   }
   return "deny";
 }

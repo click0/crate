@@ -156,7 +156,11 @@ differs by transport:
   jail rather than shared host state — `configure_iface` (it `jexec`s
   into the named `jid` and moves an iface into its vnet → gated by
   `jid`) and `reclaim_iface_from_vnet` (pulls an iface out of a named
-  jail → gated by `jail_name`).
+  jail → gated by `jail_name`; *1.1.137:* refused to a per-user caller
+  outright, `DenyVnetReclaim` — in its jail the jail's root names the
+  interfaces, so the tenant's jail and the name of its own epair half
+  brought to the host a loopback, a gif or a bridge the jail made;
+  crate(1) sends it for root's passthrough NICs only).
 
 - *1.1.36:* `add_pf_rule` / `remove_pf_rule` / `flush_pf_anchor` — the
   `anchor` is crate's per-jail `crate/<kernel jail name>`, so it is
@@ -172,7 +176,17 @@ differs by transport:
   the dataset. The jid→owner registry is **reconciled** against the
   live kernel at startup and on every lookup hit (a jid that is gone or
   now carries a different name drops its row), and `destroy_jail`
-  forgets by the jid resolved before removal.
+  forgets by the jid resolved before removal. *1.1.137:* from a
+  per-user caller `destroy_jail` first destroys the epairs that caller
+  moved into that jail (`configure_iface`), by the half left on the
+  host — the pair goes wherever its other half is and whatever the
+  jail's root named it — and a bridge the caller made when that pair
+  was its last member. A vnet gives back what the host moved into it
+  under the name it has then, which the kernel does not check against
+  the host's names: the jail's half came back as the jail's root chose,
+  before crate(1) tore the pair down. crated keeps which pair went into
+  which jail in memory, so after a crated restart such a pair comes
+  back as before (TODO §1, LOW).
 
 The remaining verbs still pass the gate: **genuinely host-global**
 verbs (`set_iface_up`, `create_epair`) act on shared host state with no
@@ -185,7 +199,7 @@ instead (see 3 below); *1.1.122:* likewise `add_pf_rule` /
 `remove_pf_rule`, replaced by `set_jail_pf`.
 The **interface-named** verbs (`configure_iface`'s `ifname`,
 `teardown_iface`, `bridge_add_member` / `bridge_del_member`'s `member`,
-the iface of `reclaim_iface_from_vnet`, `set_iface_up`,
+the iface of `reclaim_iface_from_vnet` until 1.1.137, `set_iface_up`,
 `disable_iface_offload`, `set_iface_inet_addr`, `set_iface_mac`) carry a
 tenant signal too — an epair half belongs to whoever's `create_epair`
 made it — and since 1.1.43 the daemon resolves it through an
