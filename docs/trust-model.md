@@ -336,6 +336,11 @@ remain uid-blind; the gate runs ahead of them.
 > tmpfs takes host memory and swap as it fills. A size with a leading 0
 > is refused for every caller: the kernel reads it as octal, and with an
 > 8 or 9 in it drops it, so the tmpfs had no limit.
+> Since 1.1.138 a tenant's live jails, nullfs mounts and devfs mounts
+> hold a count too (`rootless.quotas.jails`, 64, children of its jails
+> included; `nullfs_mounts`, 1024; `devfs_mounts`, 64). Each is kernel
+> memory, a vnet jail a whole network stack, and before a tenant had as
+> many as it asked for.
 > 1.1.125 put the data plane between tenants in place: a NAT-mode jail
 > sends only from its own address and is not forwarded into another
 > jail's epair, and its epair is a `private` member of the shared

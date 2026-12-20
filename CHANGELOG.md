@@ -6,6 +6,54 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.138] — 2026-12-20
+
+**A per-user caller's jails, nullfs mounts and devfs mounts hold a count
+(TODO §1 MED, from the privops audit of 1.1.126).** Each is kernel
+memory, and a vnet jail is a whole network stack. Up to 1.1.137 a tenant
+had as many as it asked for.
+
+- **`rootless.quotas` gains `jails` (64), `nullfs_mounts` (1024) and
+  `devfs_mounts` (64).** 0 lifts a limit. One past a limit gets 429.
+  - `jails` counts the caller's live jails by their path, in its view
+    or its tree. Children of its jails count too. A dying jail does not.
+  - `nullfs_mounts` counts the caller's nullfs mounts in its tree. A
+    crate thin jail takes 13, and each share one. The view holds
+    crated's mirror of each nullfs and tmpfs the caller mounts in the
+    tree (1.1.129), so the view does not count for nullfs.
+  - `devfs_mounts` counts the devfs mounts in its view and its tree:
+    one for each jail's /dev.
+  - The nosuid mounts crated keeps on the tree and on the view are
+    crated's and do not count.
+  - The count and the jail or mount happen under the quota lock of
+    1.1.135, so requests side by side cannot pass a quota together.
+  - The pure part is `RuntimePathsPure::perUserMountsHeld` and
+    `perUserJailsHeld`. The tmpfs count of 1.1.136 goes through it too.
+- **A per-user nullfs or devfs mount goes strictly under the caller's
+  tree.** Otherwise it gets 403. On the tree itself a mount would sit on
+  crated's nosuid mount there, where no one's mounts are counted.
+- **Smoke test: `counts`.** The crated.conf of the smoke test sets
+  `jails`, `nullfs_mounts` and `devfs_mounts` to 2. Once its `crate run`
+  is gone, the tenant asks through privops-req, in its tree, for four of
+  each at once. Two may pass. The verdict logic ran locally under `dash`
+  against stand-ins for the old and the new crated.
+- **Verified in CI (FreeBSD 14.4 smoke).** On the code of 1.1.137,
+  with `tests/smoke/repro` naming `counts` (and the crated.conf without
+  the new keys), the run was green and reproduced it: four of four
+  `mount_nullfs`, four of four `mount_devfs` and four of four
+  `create_jail` answered 200.
+
+  With the fix, the normal run gave: FIX_RESULTS
+- **What stays open.** In TODO §1:
+  - The loginclass umbrella caps none of a jail's processes. Nothing
+    puts them in `crate-<uid>`, and a jail's root may setloginclass(2)
+    out of any class.
+  - `clear_rctl` and `set_jail_cpuset` lift a jail's limits.
+  - A new LOW item: a dying jail no longer counts against `jails`, and
+    its sockets can keep it for a minute or so.
+- **Docs.** crated.8, crate.5, crated.conf.sample, trust-model.md /
+  .uk.md, TODO.
+
 ## [1.1.137] — 2026-12-20
 
 **A per-user caller's jail gives the host back nothing its root named

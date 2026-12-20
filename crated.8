@@ -533,6 +533,15 @@ mount goes under the caller's own tree,
 .Pa /var/run/crate/<uid> .
 Each tmpfs takes host memory and swap as it fills, so the most a caller's
 tmpfs mounts can take is the two multiplied, 16g by default.
+Since 1.1.138 they also count its live jails
+.Pq Ar jails , No 64 ,
+children of its jails included, its nullfs mounts
+.Pq Ar nullfs_mounts , No 1024 ,
+of which a crate thin jail takes 13, and its devfs mounts
+.Pq Ar devfs_mounts , No 64 ,
+one for each jail's /dev.
+Each is kernel memory, and a vnet jail is a whole network stack.
+Such a caller's nullfs and devfs mounts go strictly under its own tree.
 A tmpfs size of any caller may not start with 0: the kernel reads it as
 octal, and drops a size with an 8 or 9 in it, so that tmpfs has no limit.
 Since 1.1.125 such a caller's NAT-mode jail sends only from its own
