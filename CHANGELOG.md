@@ -43,7 +43,9 @@ had as many as it asked for.
   `mount_nullfs`, four of four `mount_devfs` and four of four
   `create_jail` answered 200.
 
-  With the fix, the normal run gave: FIX_RESULTS
+  With the fix, the normal run gave two 200s and two 429s for each
+  (`uid 1001 holds 2 jails (crated.conf rootless.quotas.jails: 2)`),
+  and the tenant's own `crate run` ran within the quotas of 2.
 - **What stays open.** In TODO §1:
   - The loginclass umbrella caps none of a jail's processes. Nothing
     puts them in `crate-<uid>`, and a jail's root may setloginclass(2)
