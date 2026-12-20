@@ -64,7 +64,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # fix is first run on the old code, to see that it catches the bug; up to
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
-# quotas, macs) runs those checks the other way round: a check that sees the
+# quotas, macs, tmpfs) runs those checks the other way round: a check that sees the
 # bug passes with "reproduced", one that sees the fix fails. A check
 # that cannot tell (it broke) fails either way. The file goes with the
 # fix; release.yml refuses a tree that has it.
@@ -303,6 +303,65 @@ macs() {
   fi
 }
 
+# tmpfs: 1.1.136 — a tenant's tmpfs mounts hold a size and a count (the
+# crated.conf of the smoke test: tmpfs_size 64m, tmpfs_mounts 2). Up to
+# 1.1.135 mount_tmpfs took any size or none (as much of the host's memory
+# as the tenant fills), any number of mounts, and a size the kernel cannot
+# read: a leading 0 is octal to it, and "08m" it drops — that tmpfs had no
+# limit either. As the tenant, in its tree; the size is what df(1) sees.
+tmpfs() {
+  _t=/var/run/crate/$(id -u)/tmpfs-smoke _took= _bad=
+  say "rootless.quotas for $(id -un): tmpfs_size 64m, tmpfs_mounts 2"
+  kib() { df -k "$1" | awk 'NR == 2 { print $2 }'; }
+  um() {
+    _u=$(req verb=unmount_nullfs target="$1")
+    [ "$(st "$_u")" = 200 ] || fail "unmount_nullfs $1 from $(id -un): $_u"
+  }
+  # one [size]: a tmpfs on $_t.1 and away again; _s its status, _k its
+  # size in KiB (- when nothing was mounted)
+  one() {
+    _r=$(req verb=mount_tmpfs target="$_t.1" ${1:+size=$1})
+    _s=$(st "$_r") _k=-
+    if [ "$_s" = 200 ]; then _k=$(kib "$_t.1"); um "$_t.1"; fi
+    echo "mount_tmpfs ${1:-with no size}: $_r ($_k KiB)"
+  }
+  mkdir -p "$_t.1" "$_t.2" "$_t.3" "$_t.4"
+
+  one 08m
+  case "$_s" in 400) ;; 200) _took="$_took 08m($_k KiB)" ;; *) _bad="$_bad 08m:$_s" ;; esac
+  one 128m
+  case "$_s" in 403) ;; 200) _took="$_took 128m($_k KiB)" ;; *) _bad="$_bad 128m:$_s" ;; esac
+  one
+  case "$_s:$_k" in
+  200:65536) ;;
+  200:*) _took="$_took no-size($_k KiB)" ;;
+  *) _bad="$_bad no-size:$_s" ;;
+  esac
+
+  # four at once, none held: two may pass
+  _pids=
+  for _i in 1 2 3 4; do
+    req verb=mount_tmpfs target="$_t.$_i" size=1m > "$D/user/tmpfs.$_i" &
+    _pids="$_pids $!"
+  done
+  wait $_pids
+  _n=0
+  for _i in 1 2 3 4; do
+    echo "mount_tmpfs $_t.$_i size=1m: $(cat "$D/user/tmpfs.$_i")"
+    if [ "$(st "$(cat "$D/user/tmpfs.$_i")")" = 200 ]; then _n=$((_n + 1)); um "$_t.$_i"; fi
+  done
+  echo "four mount_tmpfs at once: $_n answered 200"
+  if [ "$_n" -gt 2 ]; then _took="$_took four-at-once($_n)"; elif [ "$_n" -ne 2 ]; then _bad="$_bad four-at-once:$_n"; fi
+  rmdir "$_t.1" "$_t.2" "$_t.3" "$_t.4"
+
+  [ -z "$_bad" ] || fail "mount_tmpfs answered otherwise for:$_bad"
+  if [ -n "$_took" ]; then
+    vulnerable tmpfs "mount_tmpfs let $(id -un) past rootless.quotas:$_took"
+  else
+    fixed tmpfs
+  fi
+}
+
 # run_and_stop <jails dir> <console log> <run log>: one detached
 # `crate run`, its jail, its console log, `crate logs`, `crate stop`, and
 # nothing left behind
@@ -412,6 +471,11 @@ crated)
   pw groupmod "$GROUP" -m "$U"
   pw groupshow "$GROUP"
   mkdir -p "$D/user"; chown "$U" "$D/user"
+  # 1.1.136: the tmpfs quotas; a crated before it refuses keys it does
+  # not know, and the repro of the tmpfs check runs one
+  _tq="        tmpfs_mounts: 2
+        tmpfs_size: 64m"
+  ! reproing tmpfs || _tq=
   cat > "$CONF" <<EOF
 listen:
     unix: /var/run/crate/crated.sock
@@ -429,6 +493,7 @@ rootless:
     quotas:
         epairs: 2
         bridges: 1
+$_tq
 EOF
   crated -c "$CONF"
   waitfor 30 test -S /var/run/crate/crated-privops.sock || { cat "$D/crated.log" 2> /dev/null; fail "no privops socket"; }
@@ -442,6 +507,7 @@ user)
   [ ! -f "$REPRO" ] || echo "::notice::smoke: $REPRO — reproducing on the code before the fix: $(sed 's/#.*//' "$REPRO" | awk '{ print $1 }' | tr '\n' ' ')"
   run_and_stop "/var/run/crate/$(id -u)" "/var/run/crate/$(id -u)/logs/$NAME/console.log" "$D/user/run.log"
   macs
+  tmpfs
   ;;
 
 clean)
