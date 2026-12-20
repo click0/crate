@@ -47,6 +47,14 @@ of them. crated.conf had no CPU set to hold a tenant's jails to.
 
   The verdict logic ran locally under `dash` against stand-ins for the
   old and the new crated.
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - On the code of 1.1.139, with `tests/smoke/repro` naming `cpus`, the
+    run was green and reproduced the bug. The tenant's new jail ran on
+    CPUs 0,1,2, and `set_jail_cpuset` onto CPU 0 answered 200.
+  - On this release the jail ran on CPUs 1,2 as made. The request for
+    CPU 0 got 403, and the request for CPU 2 was taken. Every other
+    check passed, the user's `crate run` among them with its jail
+    pinned.
 
 ## [1.1.139] — 2026-12-20
 
