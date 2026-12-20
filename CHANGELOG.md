@@ -72,6 +72,12 @@ loginclass `crate-<uid>`. Neither held a jail made through privops.
   reproduced it. With `kern.racct.enable=0`, `create_jail` answered 200
   both with `children.max=1` and without, so the tenant's jail ran
   without its cap.
+
+  With the fix, the normal run gave 403 for `children.max=1` (`a process
+  in a child jail is held by none of its parent's rctl rules`) and 409
+  for the jail without children (`kern.racct.enable is 0`). crated
+  logged a warning about racct at startup. The tenant's own `crate run`
+  ran as before, with no umbrella set.
 - **What stays open.** In TODO §1:
   - MED: `set_jail_cpuset` pins a tenant's jail to any CPUs.
     crated.conf has no CPU set to hold tenants to.
