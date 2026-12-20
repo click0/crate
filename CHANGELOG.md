@@ -51,6 +51,20 @@ them, each of any size or of none.
 
   The check reads each size with df(1). The verdict logic ran locally
   under `dash` against stand-ins for the old and the new crated.
+- **Verified in CI (FreeBSD 14.4 smoke).** On the code of 1.1.135,
+  with `tests/smoke/repro` naming `tmpfs`, the run was green and
+  reproduced all four:
+  - `08m`: 200, a tmpfs of 5784740 KiB (all of the VM's free memory:
+    the kernel dropped the size);
+  - `128m`: 200;
+  - no size: 200, again 5784744 KiB;
+  - four at once: 4 passed.
+
+  With the fix, the normal run gave:
+  - `08m`: 400;
+  - `128m`: 403;
+  - no size: 200, a tmpfs of 65536 KiB;
+  - four at once: 2 passed, and 429 for the other two.
 - **What stays open.** In TODO §1:
   - The loginclass umbrella caps none of a jail's processes. Nothing
     puts them in `crate-<uid>`, and a jail's root may setloginclass(2)
