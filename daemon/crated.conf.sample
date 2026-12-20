@@ -271,6 +271,16 @@ log:
 # devfs_rulesets: [4]
 
 ##
+## 1.1.140: the CPUs a per-user caller's jails run on, a cpuset(1) list.
+## crated sets each such jail's root set to it before the caller owns the
+## jail (a jail's root cannot widen it), and refuses the caller's
+## set_jail_cpuset with a CPU outside it (403). Unset (the default): a
+## jail runs on every CPU of the host. A CPU the host's jails cannot take
+## is a warning at startup, and the caller's create_jail then fails.
+#
+# cpuset: "2-7"
+
+##
 ## Equivalent nested form. Useful if you want to keep all rootless
 ## knobs grouped:
 #
@@ -287,6 +297,7 @@ log:
 #     quotas: {epairs: 64, bridges: 8, fw_slots: 64, tmpfs_mounts: 16, tmpfs_size: 1g,
 #              jails: 64, nullfs_mounts: 1024, devfs_mounts: 64}
 #     devfs_rulesets: [4]
+#     cpuset: "2-7"
 
 ##
 ## --- 0.9.14: privops Unix-socket listener (libnv transport) ---

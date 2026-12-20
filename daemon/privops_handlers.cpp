@@ -38,6 +38,7 @@
 #include <map>                         // 1.1.70: devfs ruleset claims
 #include <mutex>
 #include <optional>                    // 1.1.122
+#include <set>                         // 1.1.140: rootless.cpuset
 #include <thread>                      // 1.1.42: registerSpawnedJailOwner
 #include <sys/wait.h>
 
@@ -68,6 +69,7 @@ extern "C" {
 #include <net/if_types.h>   // 1.1.135: IFT_BRIDGE
 #include <ifaddrs.h>
 #include <sys/sysctl.h>     // 1.1.139: kern.racct.enable
+#include <sys/cpuset.h>     // 1.1.140: rootless.cpuset against the host's CPUs
 #endif
 #include <cstdio>
 #include <fstream>    // 1.1.98: devfs claims file
@@ -2022,6 +2024,12 @@ void maybeWritePerUserAudit(bool rootlessPerUser, uint32_t uid,
 // was in that class).
 std::vector<RetunePure::Cap> g_jailCaps;
 
+// 1.1.140: crated.conf rootless.cpuset — the CPUs a per-user caller's
+// jails run on (empty: no CPU set), and the list cpuset(1) is given. Set
+// once at startup via setCpusetConfig().
+std::set<unsigned> g_jailCpus;
+std::string g_jailCpuList;
+
 // 1.1.12: process-global per-user namespacing config, set once at
 // startup via setPerUserAuthzConfig(). Read by dispatchPrivOpFromMap's
 // authorize-before-dispatch gate to derive the caller's per-user env
@@ -2303,6 +2311,24 @@ std::string capNewJail(const std::string &name) {
     } catch (const std::exception &e) {
       return std::string("rctl_umbrella.") + c.key + ": " + e.what();
     }
+  }
+  return "";
+}
+
+// 1.1.140: crated.conf rootless.cpuset on a per-user caller's new jail
+// `name`, before the caller owns it: the jail's root set, which every
+// process that enters the jail and every child jail's root set is held
+// to, and which the jail's own root cannot widen (kern_cpuset.c
+// cpuset_modify refuses a jailed process its own jail's root set). ""
+// or what failed.
+std::string pinNewJail(const std::string &name) {
+  auto j = JailQuery::getJailByName(name);
+  if (!j) return "jail '" + name + "' is gone";
+  try {
+    Util::execCommand({CRATE_PATH_CPUSET, "-l", g_jailCpuList, "-j", std::to_string(j->jid)},
+                      "privops rootless.cpuset");
+  } catch (const std::exception &e) {
+    return "rootless.cpuset " + g_jailCpuList + ": " + e.what();
   }
   return "";
 }
@@ -3042,18 +3068,22 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       // 1.1.139: the name's old rules go, the caps come, before the
       // caller owns the jail (the jid registry records it after the
       // dispatch). No cap, no jail.
+      // 1.1.140: and crated.conf rootless.cpuset pins it. No pin, no jail.
       if (rootlessPerUser && operatorUid > 0 && created.status >= 200 && created.status < 300) {
-        if (!capped) {
-          dropJailNameRules(r.name);
-        } else if (auto e = capNewJail(r.name); !e.empty()) {
+        std::string code, why;
+        if (!capped) dropJailNameRules(r.name);
+        else if (auto e = capNewJail(r.name); !e.empty()) code = "cap_failed", why = e;
+        if (code.empty() && !g_jailCpus.empty())
+          if (auto e = pinNewJail(r.name); !e.empty()) code = "cpuset_failed", why = e;
+        if (!code.empty()) {
           PrivOpsPure::DestroyJailReq gone;
           gone.name = r.name;
           gone.force = true;
           DispatchResult d = handleDestroyJail(gone);
           if (d.status < 200 || d.status >= 300)
-            std::cerr << "privops: uid " << operatorUid << " jail " << r.name
-                      << " has no rctl_umbrella cap and stayed: " << d.body << std::endl;
-          return {500, PrivOpsWirePure::formatHandlerError("cap_failed", e)};
+            std::cerr << "privops: uid " << operatorUid << " jail " << r.name << " ("
+                      << code << ") stayed: " << d.body << std::endl;
+          return {500, PrivOpsWirePure::formatHandlerError(code, why)};
         }
       }
       return created;
@@ -3193,6 +3223,18 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateSetJailCpuset(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      // 1.1.140: crated.conf rootless.cpuset — a per-user caller's jail
+      // stays on those CPUs. Its list is read here, and cpuset(1) gets it
+      // as read (cpuset(1) takes lists this does not, and an empty entry
+      // or a range that runs down means other CPUs to it).
+      if (rootlessPerUser && operatorUid > 0 && !g_jailCpus.empty()) {
+        std::set<unsigned> asked;
+        if (auto e = PrivOpsPure::parseCpuList(r.cpuset, asked); !e.empty())
+          return {400, PrivOpsWirePure::formatValidateError(e)};
+        if (auto e = PrivOpsPure::cpusetRefusal(asked, g_jailCpus); !e.empty())
+          return {403, PrivOpsWirePure::formatHandlerError("forbidden", e)};
+        r.cpuset = PrivOpsPure::formatCpuList(asked);
+      }
       return handleSetJailCpuset(r);
     }
     case Verb::ApplyDevfsRuleset: {
@@ -3376,6 +3418,39 @@ std::string setUmbrellaConfig(const std::vector<std::pair<std::string, std::stri
     return "warning: rctl_umbrella is set and kern.racct.enable is 0: a per-user "
            "caller's create_jail is refused until racct is on (a boot-time tunable)";
   return "";
+}
+
+// 1.1.140: crated.conf rootless.cpuset (config.cpp has read it once
+// already: an error here is a bug). A CPU the host's jails cannot take —
+// absent, or outside cpuset 1, the set a top-level jail's root set is
+// made from (kern_cpuset.c cpuset_create_root) — is a warning: pinning a
+// jail to it fails, and the jail is not made.
+std::string setCpusetConfig(const std::string &list) {
+  g_jailCpus.clear();
+  g_jailCpuList.clear();
+  if (list.empty()) return "";
+  std::set<unsigned> cpus;
+  if (auto e = PrivOpsPure::parseCpuList(list, cpus); !e.empty()) return e;
+  g_jailCpus = cpus;
+  g_jailCpuList = PrivOpsPure::formatCpuList(cpus);
+  std::set<unsigned> host;
+#ifdef __FreeBSD__
+  cpuset_t mask;
+  CPU_ZERO(&mask);
+  if (::cpuset_getaffinity(CPU_LEVEL_CPUSET, CPU_WHICH_CPUSET, 1, sizeof(mask), &mask) != 0)
+    return "";   // nothing to say it against
+  for (unsigned c = 0; c < PrivOpsPure::kCpuIdLimit && c < CPU_SETSIZE; c++)
+    if (CPU_ISSET(c, &mask)) host.insert(c);
+#else
+  return "";
+#endif
+  std::set<unsigned> missing;
+  for (unsigned c : cpus)
+    if (!host.count(c)) missing.insert(c);
+  if (missing.empty()) return "";
+  return "warning: " + g_jailCpuList + " names CPU(s) " + PrivOpsPure::formatCpuList(missing) +
+         " the host's jails cannot run on (cpuset 1: " + PrivOpsPure::formatCpuList(host) +
+         "): a per-user caller's create_jail fails until it is changed";
 }
 
 void setPerUserAuthzConfig(const PerUserEnvPure::Config &cfg) {

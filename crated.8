@@ -582,6 +582,20 @@ name a jail by its name, the key of its rules and usage in the kernel.
 The rules on
 .Li jail:<jid>
 held nothing of a jail made through privops, which has a name.
+Since 1.1.140
+.Ar rootless.cpuset ,
+a
+.Xr cpuset 1
+list such as
+.Li 2-7 ,
+holds each jail of such a caller to those CPUs:
+.Nm
+sets the jail's root set to them before the caller owns it, and refuses
+the caller's
+.Ar set_jail_cpuset
+with a CPU outside them with 403.
+A jail's root cannot widen its own jail's root set.
+Unset, the default, a jail runs on every CPU of the host.
 Since 1.1.125 such a caller's NAT-mode jail sends only from its own
 address and is not forwarded into another jail's epair, and its epair
 is a

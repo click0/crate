@@ -315,7 +315,8 @@ remain uid-blind; the gate runs ahead of them.
 > address with the host's `ifconfig -j` instead of the jail's own
 > binary; a tenant can no longer create a bridge under the pool's name,
 > and root's jails do not join a tenant's bridge. The audit's HIGH
-> findings are all closed; its MED findings are open in TODO §1.
+> findings are all closed, and since 1.1.140 its MED findings too; what
+> is left of it is LOW, in TODO §1. The group is still root-equivalent.
 > Since 1.1.132 a child crated forks into a tenant's jail
 > (`exec_in_jail`, `signal_jail`, the address read for the container
 > list) cannot be traced there: from `jail_attach` to `execve` the
@@ -351,6 +352,12 @@ remain uid-blind; the gate runs ahead of them.
 > class). And `set_rctl` / `clear_rctl` / `query_jail_rctl` named a jail
 > `jail:<jid>`; the kernel keys a jail's rules on its name, so a jail
 > made through privops held none of its limits.
+> Since 1.1.140 crated.conf `rootless.cpuset` (a cpuset(1) list, unset
+> by default) holds each jail of a tenant to those CPUs: crated sets the
+> jail's root set before the tenant owns it, and refuses a
+> `set_jail_cpuset` with a CPU outside it. A jail's root cannot widen
+> its own jail's root set. Before, a tenant's jail ran on every CPU of
+> the host, and `set_jail_cpuset` put it on any of them.
 > 1.1.125 put the data plane between tenants in place: a NAT-mode jail
 > sends only from its own address and is not forwarded into another
 > jail's epair, and its epair is a `private` member of the shared

@@ -8,9 +8,11 @@
 #include "../lib/ipfw_jail_pure.h"   // 1.1.121: rootless.inbound_ports
 #include "../lib/bridge_pure.h"      // 1.1.123: rootless.bridges
 #include "../lib/mounts_pure.h"      // 1.1.136: rootless.quotas.tmpfs_size
+#include "../lib/privops_pure.h"     // 1.1.140: rootless.cpuset
 
 #include <yaml-cpp/yaml.h>
 #include <iostream>   // 1.1.43: override warning
+#include <set>        // 1.1.140: rootless.cpuset
 #include <stdexcept>
 
 namespace Crated {
@@ -273,6 +275,14 @@ Config Config::load(const std::string &path) {
                                       "nullfs_mounts, devfs_mounts)");
     }
   };
+  // 1.1.140: the CPUs a per-user caller's jails run on
+  auto readCpuset = [&cfg](const YAML::Node &n) {
+    if (!n["cpuset"]) return;
+    std::set<unsigned> cpus;
+    if (auto e = PrivOpsPure::parseCpuList(n["cpuset"].as<std::string>(), cpus); !e.empty())
+      throw std::runtime_error("cpuset: " + e);
+    cfg.rootlessCpuset = PrivOpsPure::formatCpuList(cpus);
+  };
   if (auto rl = root["rootless"]) {
     if (rl["per_user"])
       cfg.rootlessPerUser = rl["per_user"].as<bool>();
@@ -296,6 +306,7 @@ Config Config::load(const std::string &path) {
     readBridges(rl);        // 1.1.123
     readQuotas(rl);         // 1.1.124
     readDevfsRulesets(rl);  // 1.1.126
+    readCpuset(rl);         // 1.1.140
   }
   // Top-level shorthand (avoids the `rootless:` block for operators
   // who only flip the toggle without changing pools).
@@ -305,7 +316,8 @@ Config Config::load(const std::string &path) {
                           "network_master_cidr_v4", "network_sub_prefix_len_v4",
                           "network_master_cidr_v6", "network_sub_prefix_len_v6",
                           "share_source_prefixes", "inbound_ports",   // 1.1.121
-                          "bridges", "quotas", "devfs_rulesets"})     // 1.1.123..1.1.126
+                          "bridges", "quotas", "devfs_rulesets",      // 1.1.123..1.1.126
+                          "cpuset"})                                  // 1.1.140
       if (rl[k] && root[k])
         std::cerr << "crated.conf: both rootless." << k << " and top-level " << k
                   << " are set — the top-level value wins" << std::endl;
@@ -327,6 +339,7 @@ Config Config::load(const std::string &path) {
   readBridges(root);         // 1.1.123
   readQuotas(root);          // 1.1.124
   readDevfsRulesets(root);   // 1.1.126
+  readCpuset(root);          // 1.1.140
 
   // 0.9.14: privops Unix-socket listener (libnv transport).
   // Top-level form `privops_socket: ...` and nested form
