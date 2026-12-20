@@ -18,7 +18,8 @@
 #   sudo sh tests/smoke/freebsd-smoke.sh crated <user>   crated with the privops socket; <user> in its group
 #   sh tests/smoke/freebsd-smoke.sh user                 the same as <user>, in a NEW login (the group);
 #                                                        sudo -n for the host side of its checks
-#                                                        (exec_in_jail, quotas, MACs, vnet); cc and libnv
+#                                                        (exec_in_jail, quotas, MACs, vnet; crated
+#                                                        restarted with rctl_umbrella); cc and libnv
 #                                                        for privops-req
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
 #   sudo sh tests/smoke/freebsd-smoke.sh report          the logs (after a failure)
@@ -65,10 +66,11 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # fix is first run on the old code, to see that it catches the bug; up to
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
-# quotas, macs, tmpfs, vnetback, counts) runs those checks the other way round: a check that sees the
-# bug passes with "reproduced", one that sees the fix fails. A check
-# that cannot tell (it broke) fails either way. The file goes with the
-# fix; release.yml refuses a tree that has it.
+# quotas, macs, tmpfs, vnetback, counts, caps) runs those checks the
+# other way round: a check that sees the bug passes with "reproduced",
+# one that sees the fix fails. A check that cannot tell (it broke) fails
+# either way. The file goes with the fix; release.yml refuses a tree that
+# has it.
 REPRO=tests/smoke/repro
 reproing() { [ -f "$REPRO" ] && sed 's/#.*//' "$REPRO" | awk '{ print $1 }' | grep -qx "$1"; }
 # vulnerable <check> <what>: the check saw the bug
@@ -420,6 +422,72 @@ counts() {
   fi
 }
 
+# caps: 1.1.139 — crated.conf rctl_umbrella caps each jail of a tenant,
+# keyed on the jail (the kernel keys a jail's rules on its name). Up to
+# 1.1.138 it went to loginclass crate-<uid>, a class no process of the
+# tenant's is in, so the tenant's jail ran without it — and where racct
+# is off (kern.racct.enable, a boot-time tunable; 0 in this VM) the rule
+# failed in crated's log and create_jail answered 200 all the same. A
+# jail with children is capped by nothing its child's processes are held
+# by (the kernel links a process to its own jail's rules). For this
+# check, the last of the user phase, crated comes back with an umbrella
+# (maxproc: 64). As the tenant, through privops-req, in its tree: a jail
+# with children.max=1, then one without; with racct on, a set_rctl above
+# the cap too.
+caps() {
+  _t=/var/run/crate/$(id -u)/caps-smoke _ctook= _cbad=
+  sudo -n true 2> /dev/null || fail "the caps check needs sudo -n to restart crated"
+  _racct=$(sysctl -n kern.racct.enable 2> /dev/null) || _racct=0
+  say "rctl_umbrella (maxproc: 64) on the jails of $(id -un); kern.racct.enable=$_racct"
+  _old=$(cat /var/run/crate/crated.pid)
+  sudo -n kill "$_old"
+  waitfor 30 sh -c "! sudo -n kill -0 $_old 2> /dev/null" || fail "crated $_old did not stop"
+  waitfor 10 test ! -S /var/run/crate/crated-privops.sock || fail "crated $_old left its privops socket"
+  printf 'rctl_umbrella:\n    maxproc: 64\n' | sudo -n tee -a "$CONF" > /dev/null
+  sudo -n /usr/local/sbin/crated -c "$CONF"
+  waitfor 30 test -S /var/run/crate/crated-privops.sock ||
+    { sudo -n tail -n 20 "$D/crated.log"; fail "crated did not come back with rctl_umbrella"; }
+  sudo -n grep 'rctl_umbrella' "$D/crated.log" || true
+  mkdir -p "$_t/j1" "$_t/j2"
+
+  _r=$(req verb=create_jail name=smokecap1 path="$_t/j1" parameters=children.max=1)
+  echo "create_jail smokecap1 with children.max=1: $_r"
+  case "$(st "$_r")" in
+  403) ;;
+  200) _ctook="$_ctook children"
+       _d=$(req verb=destroy_jail name=smokecap1)
+       [ "$(st "$_d")" = 200 ] || _cbad="$_cbad destroy-smokecap1:$(st "$_d")" ;;
+  *)   _cbad="$_cbad children:$(st "$_r")" ;;
+  esac
+
+  _r=$(req verb=create_jail name=smokecap2 path="$_t/j2")
+  echo "create_jail smokecap2: $_r"
+  if [ "$(st "$_r")" = 200 ]; then
+    if [ "$_racct" = 1 ]; then
+      _rules=$(sudo -n rctl -n jail:smokecap2 2>&1 || true)
+      echo "rules on jail:smokecap2: ${_rules:-none}"
+      echo "$_rules" | grep -qx 'jail:smokecap2:maxproc:deny=64' || _ctook="$_ctook uncapped"
+      _s=$(req verb=set_rctl jid="$(jls -j smokecap2 jid)" key=maxproc value=100)
+      echo "set_rctl maxproc=100 on smokecap2: $_s"
+      [ "$(st "$_s")" = 403 ] || _ctook="$_ctook above-cap($(st "$_s"))"
+    else
+      _ctook="$_ctook uncapped(racct-off)"
+    fi
+    _d=$(req verb=destroy_jail name=smokecap2)
+    [ "$(st "$_d")" = 200 ] || _cbad="$_cbad destroy-smokecap2:$(st "$_d")"
+  elif [ "$_racct:$(st "$_r")" != 0:409 ]; then
+    _cbad="$_cbad create:$(st "$_r")"
+  fi
+  rm -r "$_t"
+
+  [ -z "$_cbad" ] || fail "rctl_umbrella answered otherwise for:$_cbad"
+  if [ -n "$_ctook" ]; then
+    vulnerable caps "a jail of $(id -un) went without crated.conf rctl_umbrella:$_ctook"
+  else
+    fixed caps
+  fi
+}
+
 # vnetback <jid>: 1.1.137 — what the vnet of a tenant's jail gives the
 # host. In the jail its root names the interfaces. Up to 1.1.136
 # reclaim_iface_from_vnet took from the tenant its own jail and the name
@@ -637,6 +705,7 @@ user)
   macs
   tmpfs
   counts
+  caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
   ;;
 
 clean)
