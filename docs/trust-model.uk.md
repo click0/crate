@@ -155,7 +155,11 @@ privileged operations to crated(8)»*).
   host-станом — `configure_iface` (`jexec`-иться в названий `jid` і
   переносить iface у його vnet → гейт за `jid`) та
   `reclaim_iface_from_vnet` (виштовхує iface з названого jail → гейт за
-  `jail_name`).
+  `jail_name`; *1.1.137:* per-user викликачу відмовлено зовсім,
+  `DenyVnetReclaim` — у його jail інтерфейси називає root jail-у, тож
+  jail тенанта й ім'я його власної epair-половинки виводили на хост
+  loopback, gif чи bridge, створені в jail; crate(1) шле цей верб лише
+  для passthrough-NIC root-а).
 
 - *1.1.36:* `add_pf_rule` / `remove_pf_rule` / `flush_pf_anchor` —
   `anchor` це per-jail `crate/<kernel-ім'я jail-у>`, тож гейтується як
@@ -170,7 +174,17 @@ privileged operations to crated(8)»*).
   `detach_zfs` гейтують і `jid`, не лише датасет. jid→owner-реєстр **звіряється** з живим ядром на старті та
   при кожному влучанні лукапу (jid, якого вже нема або який носить
   інше ім'я, скидає свій рядок), а `destroy_jail` забуває за jid,
-  розв'язаним до видалення.
+  розв'язаним до видалення. *1.1.137:* від per-user викликача
+  `destroy_jail` спершу знищує epair-и, які цей викликач переніс у той
+  jail (`configure_iface`), — за половинкою, що лишилась на хості: пара
+  зникає, хоч де її друга половинка і хоч як її назвав root jail-у, — а
+  також bridge, створений викликачем, коли ця пара була його останнім
+  членом. vnet віддає те, що хост переніс у нього, під тим ім'ям, яке
+  воно має на ту мить, і ядро не звіряє його з іменами хоста: половинка
+  з jail-у поверталась під іменем, яке обрав root jail-у, ще до того, як
+  crate(1) прибирав пару. Яка пара в який jail пішла, crated тримає в
+  пам'яті, тож після перезапуску crated така пара повертається, як і
+  раніше (TODO §1, LOW).
 
 Решта вербів проходить гейт: **справді host-global** верби
 (`set_iface_up`, `create_epair`) діють на спільний host-стан без
@@ -183,7 +197,7 @@ privileged operations to crated(8)»*).
 `set_jail_pf`. **Інтерфейсно-іменовані**
 верби (`ifname` у `configure_iface`, `teardown_iface`, `member` у
 `bridge_add_member` / `bridge_del_member`, iface у
-`reclaim_iface_from_vnet`, `set_iface_up`, `disable_iface_offload`,
+`reclaim_iface_from_vnet` до 1.1.137, `set_iface_up`, `disable_iface_offload`,
 `set_iface_inet_addr`, `set_iface_mac`) теж несуть тенант-сигнал —
 epair-половинка належить тому, чий `create_epair` її створив, — і з
 1.1.43 демон розв'язує його через **iface→owner-реєстр**

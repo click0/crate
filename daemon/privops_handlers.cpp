@@ -392,6 +392,29 @@ std::string computeEpairPair(const std::string &ifname) {
   return out;
 }
 
+// 1.1.137 (TODO §1): the jail each per-user caller's epair went into
+// (configure_iface), by the half that stays on the host. destroy_jail
+// destroys those pairs before the jail goes: a jail's vnet gives back
+// what the host moved into it under the name its root gave it — the
+// kernel checks none (if_vmove), so a host interface's name came back
+// twice — and crate(1) destroyed the pair only after that. In memory:
+// a crated restart forgets it, and such a pair comes back as before.
+struct EpairInJail {
+  uint32_t    uid = 0;
+  unsigned    jid = 0;
+  std::string jail;   // its name then: a jid used again is another jail
+};
+std::mutex g_epairJailsMu;
+std::map<std::string, EpairInJail> g_epairJails;
+
+void forgetEpairJail(const std::string &ifname) {
+  std::lock_guard<std::mutex> g(g_epairJailsMu);
+  g_epairJails.erase(ifname);
+  if (auto peer = computeEpairPair(ifname); !peer.empty()) g_epairJails.erase(peer);
+}
+
+bool hostBridgeNames(std::vector<std::string> &out);   // 1.1.135: defined with create_bridge
+
 } // anon
 
 bool ifaceOwnedBy(const std::string &ifname, uint32_t uid);   // 1.1.130: defined with the registry
@@ -447,6 +470,11 @@ DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r, uin
   try {
     // 1. Move iface into the jail's vnet.
     IfconfigOps::moveToVnet(r.ifname, (int)r.jid);
+    if (perUser)   // 1.1.137: its pair goes before the jail does
+      if (auto host = computeEpairPair(r.ifname); !host.empty()) {
+        std::lock_guard<std::mutex> g(g_epairJailsMu);
+        g_epairJails[host] = EpairInJail{uid, (unsigned)r.jid, jail->name};
+      }
 
     // 2. Host-side: attach the pair-A half to the bridge (shape
     //    already checked above).
@@ -524,8 +552,70 @@ DispatchResult handleTeardownIface(const PrivOpsPure::TeardownIfaceReq &r) {
                                                      e.what())};
   }
   EpairIsolation::releaseEpair(r.ifname);   // 1.1.128: no-op for a non-epair
+  forgetEpairJail(r.ifname);                // 1.1.137
   return {200, PrivOpsWirePure::formatTeardownIfaceSuccess(r.ifname)};
 }
+
+namespace {
+
+// 1.1.137: see g_epairJails. The pairs `uid` moved into jail `jid` (still
+// that jail, by its name, and still the caller's), destroyed by the half
+// on the host — the other half goes with it, wherever its jail's root
+// put it and whatever it named it. A bridge crate made goes with its last
+// member, as on bridge_del_member. Best effort: what is not destroyed
+// here comes back with the jail, as before.
+size_t destroyEpairsInJail(unsigned jid, uint32_t uid) {
+  auto jail = JailQuery::getJailByJid((int)jid);
+  if (!jail) return 0;
+  std::vector<std::string> hosts;
+  {
+    std::lock_guard<std::mutex> g(g_epairJailsMu);
+    for (auto it = g_epairJails.begin(); it != g_epairJails.end();) {
+      if (it->second.jid == jid && it->second.jail == jail->name && it->second.uid == uid) {
+        hosts.push_back(it->first);
+        it = g_epairJails.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  size_t n = 0;
+  for (const auto &host : hosts) {
+    if (!EpairIsolation::onHost(host) || !ifaceOwnedBy(host, uid)) continue;
+    std::string bridge;   // the bridge it is a member of, if any
+    std::vector<std::string> bridges;
+    if (hostBridgeNames(bridges))
+      for (const auto &b : bridges) {
+        std::string out;
+        try { out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, b}, "query the bridge"); }
+        catch (const std::exception &) { continue; }
+        for (const auto &m : BridgePure::members(out))
+          if (m == host) bridge = b;
+        if (!bridge.empty()) break;
+      }
+    try {
+      IfconfigOps::destroyInterface(host);
+    } catch (const std::exception &e) {
+      std::cerr << "privops: destroy_jail " << jid << ": " << host << " not destroyed: " << e.what() << std::endl;
+      continue;
+    }
+    n++;
+    EpairIsolation::releaseEpair(host);
+    if (bridge.empty()) continue;
+    try {
+      auto out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, bridge}, "query the bridge");
+      if (BridgePure::isUnusedAutoBridge(out)) {
+        IfconfigOps::destroyInterface(bridge);
+        EpairIsolation::releaseBridge(bridge);
+      }
+    } catch (const std::exception &e) {
+      std::cerr << "privops: destroy_jail " << jid << ": " << bridge << " not removed: " << e.what() << std::endl;
+    }
+  }
+  return n;
+}
+
+} // anon
 
 // --- handleAddPfRule / handleRemovePfRule ---
 
@@ -705,8 +795,8 @@ DispatchResult handleBridgeDelMember(const PrivOpsPure::BridgeDelMemberReq &r, b
         && !EpairIsolation::isBridgeMember(r.member)) {
       if (!EpairIsolation::available()) {
         // nothing to isolate it with: no routed epair. crate tears the
-        // pair down next anyway (its teardown_iface then finds no such
-        // interface: a warning, TODO §1 LOW)
+        // pair down next anyway (1.1.137: and finds it gone, which it
+        // skips; teardown_iface answered 403, a warning)
         try { IfconfigOps::destroyInterface(r.member); } catch (...) {}
       } else if (auto e = EpairIsolation::isolateEpair(r.member); !e.empty()) {
         try { IfconfigOps::destroyInterface(r.member); } catch (...) {}   // fail closed: no routed epair without it
@@ -2818,6 +2908,19 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
         return {400, PrivOpsWirePure::formatParseError(e)};
       if (auto e = PrivOpsPure::validateDestroyJail(r); !e.empty())
         return {400, PrivOpsWirePure::formatValidateError(e)};
+      // 1.1.137: a per-user caller's epairs in that jail go first. A
+      // numeric name is the jid (the gate reads it so, 1.1.72, and the
+      // kernel lets no jail have another number for a name): crate(1)'s
+      // own teardown sends one (removeJail), which preDestroyJid, a
+      // lookup by name, does not resolve.
+      if (rootlessPerUser && operatorUid > 0) {
+        unsigned long long jid = preDestroyJid;
+        if (jid == 0 && PrivOpsPure::allDigitsName(r.name))
+          for (char c : r.name)
+            if (jid <= 0x7fffffffull) jid = jid * 10 + (unsigned)(c - '0');
+        if (jid > 0 && jid <= 0x7fffffffull)
+          destroyEpairsInJail((unsigned)jid, operatorUid);
+      }
       return handleDestroyJail(r);
     }
     case Verb::SetIfaceUp: {

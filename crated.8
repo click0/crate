@@ -612,6 +612,18 @@ gives it
 and answers 409 for a MAC another interface of the host has or a bridge
 has learned on another member: a member with the router's MAC took the
 router's frames off a shared bridge.
+Since 1.1.137 such a caller does not get
+.Ar reclaim_iface_from_vnet
+\(em it is for root's passthrough NICs, and in the caller's jail the
+jail's root names the interfaces \(em and its
+.Ar destroy_jail
+first destroys the epairs it moved into that jail, by the half left on
+the host, and a bridge it made when that pair was the last member: a
+jail's vnet gives back what was moved into it under the name the jail's
+root gave it, which the kernel does not check against the host's.
+.Nm
+keeps which pair went into which jail in memory; after a restart such a
+pair comes back as before.
 The privops audit of 1.1.126 lists what is still open in TODO \(sc1.
 .El
 .Sh SEE ALSO

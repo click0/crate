@@ -71,15 +71,19 @@ The bhyve/VM track is in TODO2.
       lift the jail's limits. mount_nullfs / mount_devfs have no count
       limit (each mount is kernel memory). (The epair and bridge quotas
       hold since 1.1.135, the tmpfs ones since 1.1.136.)
-    - reclaim_iface_from_vnet and destroy_jail return interfaces under
-      names the jail's root chose (an epair<next>a squats the cloner;
-      lo0 / tun / gif made in the vnet come back to the host). A bridge
-      made there comes back with whatever mark its root wrote, and then
-      counts against that tenant's bridge quota (1.1.135 counts the
-      host's real bridges only, and this is one).
-    - mount_nullfs passes the source to nmount by its path: a component
-      swapped between the check and the mount mounts another directory
-      until the post-check unmounts it.
+* (LOW, the privops audit of 1.1.126; MED until 1.1.137) mount_nullfs
+  passes the source to nmount by its path: a component swapped between
+  the check and the mount mounts another directory on the target, in the
+  tenant's tree, until the post-check unmounts it. Since 1.1.129 the
+  jail runs from the view, which mirrors a mount only after that check,
+  so the jail never sees it; on the host it shows under the directory's
+  own permissions, nosuid. The mounting child could chroot to the held
+  source and name it "/" (the mount point stays its working directory).
+* (LOW, left open by 1.1.137) the table of which jail a per-user
+  caller's epair went into is in crated's memory: after a crated restart
+  such a pair comes back from its jail's vnet as before — under the name
+  the jail's root gave its half, which the kernel does not check against
+  the host's (if_vmove) — until crate(1) tears it down.
 * (LOW, the privops audit of 1.1.126) the HTTP privops path skips the
   libnv path's post-dispatch hooks (devfs ruleset reservation, the
   registries); the fw lease live probe ignores the jail's name (a lease
@@ -110,8 +114,10 @@ The bhyve/VM track is in TODO2.
 * (LOW, left open by 1.1.124) the epair pairs of a `crate run` that was
   killed (-9) stay on the host and count toward the owner's
   rootless.quotas.epairs until it tears them down (teardown_iface);
-  `crate clean` does not remove them. A reconcile of pairs no jail and
-  no bridge holds would free them.
+  `crate clean` does not remove them. Since 1.1.137 a pair that went into
+  a jail goes when destroy_jail removes that jail, while crated remembers
+  it (not across a crated restart); one killed before that stays. A
+  reconcile of pairs no jail and no bridge holds would free them.
 * (LOW, left open by 1.1.122) the `firewall:` policy that set_jail_pf
   composes passes a jail's allow-tcp / allow-udp ports with `pass in
   quick on epair<N>a` under `default: block`: that traffic of the
@@ -314,11 +320,6 @@ The bhyve/VM track is in TODO2.
   reloaded under running jails (the instance gone), a tenant's jail got
   no `nat 50000`. Probing `ipfw nat 50000 show config` before skipping
   the bring-up would cover it.
-* (LOW, left open by 1.1.128) on a host with neither ipfw nor pf,
-  bridge_del_member of a per-user caller's epair whose other half is in
-  a jail destroys the pair (it cannot be isolated, and would be routed);
-  the rootless `crate run` that stops a bridge jail there then warns that
-  its teardown_iface found no such interface (403).
 * (LOW, found by 1.1.130) crated's HTTP `POST /containers/:name/stop`
   sends the signals through `jexec <jid> /bin/kill` — the jail's own
   binary, which its root may have replaced and which holds the request as

@@ -104,6 +104,11 @@ enum class Decision {
                            // set_jail_fw for its jail's rules instead.
                            // 1.1.122: add_pf_rule / remove_pf_rule too —
                            // set_jail_pf for the jail's anchor
+  DenyVnetReclaim,         // 1.1.137: reclaim_iface_from_vnet brings a
+                           // passthrough NIC back (root's). In a per-user
+                           // caller's jail the name is the jail's root's
+                           // to give: what came out under it was whatever
+                           // that root made (a loopback, a gif, a bridge)
 };
 
 // 1.1.70: the private devfs ruleset numbers crate(1) hands out

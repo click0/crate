@@ -367,6 +367,11 @@ EpairInfo createEpair(int jid, const std::string &jidStr,
 // to ifconfig directly and EACCES'd under rootless, leaking one epair
 // pair per run.
 void teardownIface(const std::string &ifname) {
+  // 1.1.137: gone already — crated destroys a per-user caller's pairs with
+  // its jail (destroy_jail), and a jail's root can destroy its half, which
+  // takes the pair. teardown_iface would answer 403 there (no pair of the
+  // caller's by that name): a warning on every rootless stop.
+  if (!Util::interfaceExists(ifname)) return;
   std::string sock = PrivOpsClient::detectSocketPath();
   if (!sock.empty()) {
     auto resp = PrivOpsClient::sendRequest(sock,
@@ -951,6 +956,9 @@ void destroyBridgeEpair(const BridgeInfo &info) {
   // remove from bridge first, then destroy.
   // 1.1.82: the epair goes whatever the bridge says — with the bridge
   // already gone the `deletem` threw and the epair pair stayed.
+  // 1.1.137: nothing to do when the pair went with the jail (crated, a
+  // per-user caller's) — and a bridge crate made went with it
+  if (!Util::interfaceExists(info.ifaceA)) return;
   try {
     bridgeDelMemberPrivopsOrLocal(info.bridgeIface, info.ifaceA);
   } catch (const std::exception &e) {

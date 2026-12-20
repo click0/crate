@@ -6,6 +6,78 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.137] — 2026-12-20
+
+**A per-user caller's jail gives the host back nothing its root named
+(TODO §1 MED, from the privops audit of 1.1.126).** In a vnet jail the
+jail's root names the interfaces, and the kernel does not check a name
+that comes back to the host against the host's (`if_vmove`).
+
+- **`reclaim_iface_from_vnet` is refused to a per-user caller
+  (`DenyVnetReclaim`, 403).**
+  - It took the caller's own jail and the name of the caller's own
+    epair half, and brought out whatever had that name in the jail.
+  - The jail's root renamed its half and gave the name to a loopback, a
+    gif or a bridge made in the jail. That came to the host, as many
+    times as the jail liked.
+  - crate(1) sends the verb for root's passthrough NICs only, so a
+    tenant loses nothing by it.
+- **`destroy_jail` from a per-user caller first destroys the epairs it
+  moved into that jail.**
+  - When a jail went, its vnet gave the epair half back to the host
+    under the name its root gave it. crate(1) destroyed the pair only
+    after that.
+  - crated now remembers each pair a per-user caller moves into a jail
+    with `configure_iface`, by the half left on the host. `destroy_jail`
+    destroys those pairs before the jail goes: still that jail by its
+    name, still the caller's pair, the half still on the host.
+    Destroying that half takes the other with it, wherever it is and
+    whatever it is named.
+  - A bridge the caller made goes with it when the pair was its last
+    member, as on `bridge_del_member`.
+  - A numeric name in `destroy_jail` is read as the jid for this, as
+    the gate reads it (1.1.72). crate(1)'s own teardown sends the jid,
+    and a lookup by name found no jail by it.
+  - The table is in memory. After a crated restart such a pair comes
+    back as before (a new LOW item in TODO §1).
+- **crate(1) skips an epair that is gone.** `teardownIface` and
+  `destroyBridgeEpair` return when the host half is no longer there:
+  crated destroyed it with the jail, or a jail's root destroyed its own
+  half. Otherwise `teardown_iface` would answer 403 (no such pair of the
+  caller's) on every rootless stop now. This also closes the LOW item of
+  1.1.128: on a host with neither ipfw nor pf, `bridge_del_member`
+  destroyed such a pair, and the stop warned.
+- **Smoke test: `vnetback`.** As the tenant, through privops-req:
+  - a bridge and an epair; the b half goes into its jail
+    (`configure_iface`, with the bridge);
+  - as the jail's root (`sudo -n ifconfig -j`), the half is renamed
+    `smokeret0`, and a loopback made in the jail takes its old name;
+  - `reclaim_iface_from_vnet` with that name and the jail's name;
+  - `crate stop`, and what came back to the host.
+
+  The verdict logic ran locally under `dash` against stand-ins for the
+  old and the new crated.
+- **Verified in CI (FreeBSD 14.4 smoke).** On the code of 1.1.136,
+  with `tests/smoke/repro` naming `vnetback`, the run was green and
+  reproduced both:
+  - `reclaim_iface_from_vnet epair0b` from the tenant's jail
+    `smoke_pid1938`: 200, and a loopback (`lo1`, named `epair0b`) was
+    on the host;
+  - after `crate stop`: `smokeret0` (the jail's half, as its root named
+    it) and `epair0a` on the host.
+
+  With the fix, the normal run gave: FIX_RESULTS
+- **TODO.**
+  - The `mount_nullfs` item moves from MED to LOW. A component swapped
+    between the check and the mount mounts another directory in the
+    tenant's tree on the host, nosuid, under that directory's own
+    permissions. The jail runs from the view (1.1.129), which mirrors a
+    mount only after the check, so the jail never sees it.
+  - Left in the MED list: the limits that do not hold (the loginclass
+    umbrella, `clear_rctl` / `set_jail_cpuset`, the count of nullfs and
+    devfs mounts).
+- **Docs.** crated.8, trust-model.md / .uk.md, TODO.
+
 ## [1.1.136] — 2026-12-20
 
 **A per-user caller's tmpfs mounts hold a size and a count (TODO §1 MED,
