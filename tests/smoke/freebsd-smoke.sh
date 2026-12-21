@@ -20,9 +20,11 @@
 #                                                        sudo -n for the host side of its checks
 #                                                        (exec_in_jail, quotas, rctl, MACs, vnet, CPUs,
 #                                                        HTTP privops, leases, epair owners;
-#                                                        crated restarted with
-#                                                        rctl_umbrella); cc and libnv
-#                                                        for privops-req, privops-raw
+#                                                        crated restarted with a
+#                                                        network_pool, ipfw loaded, then
+#                                                        with rctl_umbrella); cc and
+#                                                        libnv for privops-req,
+#                                                        privops-raw
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
 #   sudo sh tests/smoke/freebsd-smoke.sh report          the logs (after a failure)
 #
@@ -69,7 +71,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
-# vnetback, counts, cpus, wire, caps) runs those checks the other way round: a check that
+# vnetback, counts, cpus, wire, caps, dataplane) runs those checks the other way round: a check that
 # sees the bug passes with "reproduced", one that sees the fix fails. A
 # check that cannot tell (it broke) fails either way. The file goes with
 # the fix; release.yml refuses a tree that has it.
@@ -831,6 +833,113 @@ caps() {
   fi
 }
 
+# dataplane: 1.1.147 — jails of per-user callers do not reach one another
+# through the host's forwarding. Their members of the network_pool bridge
+# are private, so nothing passes at layer 2; but up to 1.1.146 the host
+# forwarded what a pool jail sent to its gateway back out the bridge, to
+# another pool jail, and passed packets between a routed epair (a NAT-mode
+# jail) and the pool bridge both ways. crated and crate(1) take the pool
+# from crate.yml, so crated comes back with one, and with ipfw loaded
+# (accepting: this VM has no firewall of its own). As the tenant, through privops-req: jails a and b on the
+# pool, c on a routed epair; their addresses and routes with sudo -n, as
+# each jail's root would set them. One datagram each way; the host's own
+# has to arrive at every listener.
+dataplane() {
+  _t=/var/run/crate/$(id -u)/dp-smoke _y=/usr/local/etc/crate.yml _dtook= _dbad=
+  _ra=10.66.77.10 _rb=10.66.77.11 _gw=10.66.77.1
+  say "jails of $(id -un) through the host: pool to pool, NAT to pool, pool to NAT"
+  sudo -n true 2> /dev/null || fail "the dataplane check needs sudo -n for the host side"
+  [ ! -e "$_y" ] || fail "$_y exists: this check writes its own"
+  if ! kldstat -q -m ipfw; then
+    sudo -n kenv net.inet.ip.fw.default_to_accept=1 > /dev/null
+    sudo -n sh -c 'kldload ipfw && ipfw -q add 65000 allow ip from any to any'
+  fi
+  _fwd=$(sysctl -n net.inet.ip.forwarding)
+  sudo -n sysctl net.inet.ip.forwarding=1 > /dev/null
+  printf 'network_pool: 10.66.77.0/24\nnetwork_pool_user_bits: 0\n' | sudo -n tee "$_y" > /dev/null
+  _old=$(cat /var/run/crate/crated.pid)
+  sudo -n kill "$_old"
+  waitfor 30 sh -c "! sudo -n kill -0 $_old 2> /dev/null" || fail "crated $_old did not stop"
+  waitfor 10 test ! -S /var/run/crate/crated-privops.sock || fail "crated $_old left its privops socket"
+  sudo -n sed -i '' -e 's/^        epairs: 2$/        epairs: 3/' -e 's/^        jails: 2$/        jails: 3/' "$CONF"
+  sudo -n /usr/local/sbin/crated -c "$CONF"
+  waitfor 30 test -S /var/run/crate/crated-privops.sock ||
+    { sudo -n tail -n 20 "$D/crated.log"; fail "crated did not come back with a network_pool"; }
+
+  # dreq <key=value...>: a request that has to be answered 200, its reply in _dr
+  dreq() { _dr=$(req "$@"); [ "$(st "$_dr")" = 200 ] || fail "$* from $(id -un): $_dr"; }
+  # djail <name> [bridge]: jail smokedp<name>, an epair's b half in it, the
+  # a half on the bridge or the host; _dj and _da
+  djail() {
+    mkdir -p "$_t/$1"
+    cp /rescue/nc "$_t/$1/nc"; ln "$_t/$1/nc" "$_t/$1/route"   # one binary, by its name
+    dreq verb=create_jail "name=smokedp$1" "path=$_t/$1" vnet=true
+    _dj=$(jls -j "smokedp$1" jid)
+    dreq verb=create_epair
+    _da=$(echo "$_dr" | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
+    dreq verb=configure_iface "jid=$_dj" "ifname=${_da%a}b" ${2:+"bridge=$2"}
+    dreq verb=set_iface_up "ifname=$_da"
+  }
+  dreq verb=create_bridge name=crate0 pool_gateway=true
+  djail a crate0; _ja=$_dj _aa=$_da
+  sudo -n ifconfig -j "$_ja" "${_aa%a}b" inet "$_ra/24" up
+  djail b crate0; _jb=$_dj _ab=$_da
+  sudo -n ifconfig -j "$_jb" "${_ab%a}b" inet "$_rb/24" up
+  djail c; _jc=$_dj _ac=$_da
+  _u=${_ac#epair}; _u=$((100 + 2 * ${_u%a}))   # RunPure::epairIp4
+  _hc=10.0.$((_u / 256)).$((_u % 256)) _rc4=10.0.$((_u / 256)).$((_u % 256 + 1))
+  sudo -n ifconfig "$_ac" inet "$_hc/31" up
+  sudo -n ifconfig -j "$_jc" "${_ac%a}b" inet "$_rc4/31" up
+  # what the jail's root would add: the way to the other through the host
+  sudo -n jexec "$_ja" /route -q add -host "$_rb" "$_gw"
+  sudo -n jexec "$_ja" /route -q add default "$_gw"
+  sudo -n jexec "$_jc" /route -q add default "$_hc"
+  echo "a $_ra ($_aa on crate0), b $_rb ($_ab on crate0), c $_rc4 ($_ac, $_hc on the host)"
+  ifconfig crate0
+  sudo -n ipfw list
+
+  # dsend <what> <from jid> <to jid> <address>: one line by UDP; what
+  # arrived, or — nothing did — the host's own line has to
+  dsend() {
+    _df=$D/user/dp.$1
+    sudo -n jexec "$3" /nc -d -u -l -n "$4" 5000 < /dev/null > "$_df" 2> /dev/null &
+    sleep 1
+    for _i in 1 2 3; do
+      echo "from-$1" | sudo -n jexec "$2" /nc -u -n -w 1 "$4" 5000 > /dev/null 2>&1 || true
+    done
+    if grep -q "from-$1" "$_df"; then
+      echo "$1: arrived"
+      _dtook="$_dtook $1"
+    else
+      echo from-host | nc -u -n -w 1 "$4" 5000 > /dev/null 2>&1 || true
+      sleep 1
+      echo "$1: did not arrive; from the host: $(tr '\n' ' ' < "$_df")"
+      grep -q from-host "$_df" || _dbad="$_dbad $1:host-not-heard"
+    fi
+    sudo -n pkill -j "$3" nc || true
+  }
+  dsend pool-to-pool "$_ja" "$_jb" "$_rb"
+  dsend nat-to-pool "$_jc" "$_jb" "$_rb"
+  dsend pool-to-nat "$_ja" "$_jc" "$_rc4"
+
+  # with its epair pair (1.1.137), and crate0 with its last member
+  for _i in a b c; do dreq verb=destroy_jail "name=smokedp$_i"; done
+  for _i in "$_aa" "$_ab" "$_ac" crate0; do
+    ! ifconfig "$_i" > /dev/null 2>&1 || sudo -n ifconfig "$_i" destroy
+  done
+  rm -r "$_t"
+  sudo -n rm "$_y"
+  sudo -n sysctl "net.inet.ip.forwarding=$_fwd" > /dev/null
+
+  [ -z "$_dbad" ] || fail "the dataplane check could not tell:$_dbad"
+  case "$_dtook" in
+  '') fixed dataplane ;;
+  ' pool-to-pool nat-to-pool pool-to-nat')
+      vulnerable dataplane "a jail of $(id -un) reached another through the host:$_dtook" ;;
+  *)  fail "a jail of $(id -un) reached another through the host:$_dtook" ;;
+  esac
+}
+
 # vnetback <jid>: 1.1.137 — what the vnet of a tenant's jail gives the
 # host. In the jail its root names the interfaces. Up to 1.1.136
 # reclaim_iface_from_vnet took from the tenant its own jail and the name
@@ -1056,6 +1165,7 @@ user)
   counts
   cpus      # 1.1.140
   wire      # 1.1.145
+  dataplane # 1.1.147: restarts crated with a network_pool, ipfw loaded
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
   ;;
 
