@@ -6,6 +6,36 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.142] — 2026-12-21
+
+**Removing a jail reads no /etc/jail.conf, and an interface name may not
+start with '-' (TODO §1 LOW, from the privops audit of 1.1.126).**
+`destroy_jail` without force ran `jail -r NAME`, and jail(8) loads
+/etc/jail.conf for `-r`. A running jail named like an entry there was
+stopped as that entry, and a tenant names its jails.
+
+- **`destroy_jail`, `crate stop` and the HTTP API's forced stop run
+  `jail -f /dev/null -r`** (or `-R`), so jail(8) reads no config.
+  - Before, jail(8) took the running jail for the entry of its name
+    (usr.sbin/jail/state.c `start_state`, `find_jail`) and ran the
+    entry's stop sequence. Its `exec.prestop` and `exec.poststop` ran
+    on the host as root. Its mounts were unmounted, and its `ip4.addr`
+    / `ip6.addr` were taken off the host's interfaces.
+  - A tenant could so have the host run an operator's teardown at a
+    time of its choosing. crate keeps nothing in jail.conf.
+  - `RunPure::jailRemoveArgv` builds the argv for all three callers.
+- **`validateIfaceName` refuses a name that starts with '-'.** The
+  name is the first argument of ifconfig(8), which reads it as an
+  option (`-a`, `-j`). A per-user caller could not get here already,
+  since authz takes only epair names from it. For root and the admin
+  token it is hygiene, as `validateJailName` has had since 1.1.72.
+- **Smoke test: `jailconf`.** Root puts an entry `smokejc` with two
+  marking hooks (`exec.prestop`, `exec.poststop`) in /etc/jail.conf,
+  and puts the file back after the check. Through privops-req, in its
+  tree, the tenant creates a jail `smokejc` and destroys it. The
+  verdict logic ran locally under `dash` against stand-ins for the old
+  and the new crated.
+
 ## [1.1.141] — 2026-12-20
 
 **crate(1) and crated read a jail's rctl rules and usage by the jail's

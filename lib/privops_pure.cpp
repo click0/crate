@@ -271,6 +271,9 @@ std::string validateZfsDataset(const std::string &ds) {
 std::string validateIfaceName(const std::string &name) {
   if (name.empty()) return "interface name is empty";
   if (name.size() > 15) return "interface name longer than 15 chars";
+  // 1.1.142: the name is the first argument of ifconfig(8) (and of
+  // `ifconfig -j`); a leading '-' is read as an option ("-a", "-j").
+  if (name[0] == '-') return "interface name must not start with '-'";
   for (char c : name) {
     bool ok = isAlnum(c) || c == '.' || c == '_' || c == '-';
     if (!ok) {

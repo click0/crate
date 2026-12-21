@@ -446,7 +446,8 @@ static void handleContainerStop(const httplib::Request &req, httplib::Response &
     ::sleep(1);
     auto still = JailQuery::getJailByJid(jail->jid);
     if (still) {
-      Util::execCommand({CRATE_PATH_JAIL, "-r", std::to_string(jail->jid)},
+      // 1.1.142: reading no /etc/jail.conf (RunPure::jailRemoveArgv)
+      Util::execCommand(RunPure::jailRemoveArgv(std::to_string(jail->jid), /*force=*/false),
         "force remove jail");
     }
   } catch (...) {}

@@ -237,6 +237,20 @@ ATF_TEST_CASE_BODY(iface_rejects_edges) {
   ATF_REQUIRE(!validateIfaceName("0123456789abcdef").empty());
   // 15 chars is the limit
   ATF_REQUIRE_EQ(validateIfaceName("0123456789abcde"), std::string());
+  // 1.1.142: ifconfig(8) would read these as options
+  ATF_REQUIRE(!validateIfaceName("-a").empty());
+  ATF_REQUIRE(!validateIfaceName("-j").empty());
+  ATF_REQUIRE(!validateIfaceName("-").empty());
+  ATF_REQUIRE_EQ(validateIfaceName("lagg0-x"), std::string());   // not leading
+  // and so do the verbs that take one
+  ConfigureIfaceReq ci;
+  ci.ifname = "-j";
+  ci.jid = 5;
+  ATF_REQUIRE(!validateConfigureIface(ci).empty());
+  BridgeAddMemberReq bm;
+  bm.bridge = "bridge0";
+  bm.member = "-a";
+  ATF_REQUIRE(!validateBridgeAddMember(bm).empty());
 }
 
 // --- validateMacAddress ---

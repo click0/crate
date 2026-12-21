@@ -104,10 +104,7 @@ The bhyve/VM track is in TODO2.
   libnv path's post-dispatch hooks (devfs ruleset reservation, the
   registries); the fw lease live probe ignores the jail's name (a lease
   can stick to a reused jid after a reboot); libnv nvlist_destroy
-  recursion on a deeply nested request (crated's stack); destroy_jail
-  without force runs `jail -r NAME`, which reads /etc/jail.conf (a
-  tenant jail named like a stopped jail.conf entry runs its exec.*
-  hooks); validateIfaceName lets a name start with '-'.
+  recursion on a deeply nested request (crated's stack).
 * (LOW, left open by 1.1.133) set_iface_mac refuses a MAC another
   interface of the host has or a bridge has learned on another port, at
   the time of the call: a station that has not sent anything yet (or

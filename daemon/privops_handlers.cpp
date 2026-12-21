@@ -744,9 +744,11 @@ DispatchResult handleCreateJail(const PrivOpsPure::CreateJailReq &r) {
 
 DispatchResult handleDestroyJail(const PrivOpsPure::DestroyJailReq &r) {
   // `jail -r NAME` is graceful; `jail -R NAME` is force-kill.
-  std::vector<std::string> argv = {
-    CRATE_PATH_JAIL, r.force ? "-R" : "-r", r.name,
-  };
+  // 1.1.142: with -f /dev/null — jail(8) -r read /etc/jail.conf, and a
+  // tenant's jail named like an entry there was stopped as that entry
+  // (its exec.prestop / poststop on the host, its addresses taken off
+  // the host's interfaces).
+  std::vector<std::string> argv = RunPure::jailRemoveArgv(r.name, r.force);
   try {
     Util::execCommand(argv, "privops destroy_jail");
   } catch (const std::exception &e) {

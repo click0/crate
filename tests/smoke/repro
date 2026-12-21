@@ -1,1 +1,0 @@
-jailconf   # 1.1.142: destroy_jail reads no /etc/jail.conf — on the code before the fix

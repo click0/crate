@@ -186,7 +186,11 @@ differs by transport:
   the host's names: the jail's half came back as the jail's root chose,
   before crate(1) tore the pair down. crated keeps which pair went into
   which jail in memory, so after a crated restart such a pair comes
-  back as before (TODO §1, LOW).
+  back as before (TODO §1, LOW). *1.1.142:* `destroy_jail` removes the
+  jail with `jail -f /dev/null -r`. `jail -r` read `/etc/jail.conf`,
+  and a tenant's jail named like an entry there was stopped as that
+  entry: the entry's `exec.prestop` / `exec.poststop` ran on the host
+  and its addresses came off the host's interfaces.
 
 The remaining verbs still pass the gate: **genuinely host-global**
 verbs (`set_iface_up`, `create_epair`) act on shared host state with no
