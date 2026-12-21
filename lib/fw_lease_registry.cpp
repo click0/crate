@@ -44,7 +44,8 @@ FwLeaseRegistry::FwLeaseRegistry(std::string path, SysctlIo io)
 std::string FwLeaseRegistry::acquire(unsigned jid, bool wantSlot, bool want4, bool want6,
                                      Result &out, bool wantPfil,
                                      const std::function<bool(unsigned)> &sameOwner,
-                                     unsigned slotQuota, bool *quotaHit) {
+                                     unsigned slotQuota, bool *quotaHit,
+                                     const std::string &jail) {
   std::lock_guard<std::mutex> g(m_);
   // 1.1.87: drop the leases of jails that died without a clean stop
   // (no release_fw_lease) before taking a new one. Until now that only
@@ -71,7 +72,8 @@ std::string FwLeaseRegistry::acquire(unsigned jid, bool wantSlot, bool want4, bo
   FwLeasePure::Entry e;
   FwLeasePure::Transition t;
   std::string err;
-  if (!FwLeasePure::acquire(state_, jid, wantSlot, want4, want6, e, t, err, wantPfil, firstSlot_))
+  if (!FwLeasePure::acquire(state_, jid, wantSlot, want4, want6, e, t, err, wantPfil, firstSlot_,
+                            jail))
     return err;
   applyTransitionLocked_(t);
   persistLocked_();
@@ -108,7 +110,7 @@ FwLeaseRegistry::Result FwLeaseRegistry::release(unsigned jid) {
   return r;
 }
 
-void FwLeaseRegistry::setLiveProbe(std::function<bool(unsigned)> probe) {
+void FwLeaseRegistry::setLiveProbe(FwLeasePure::LiveProbe probe) {
   std::lock_guard<std::mutex> g(m_);
   probe_ = std::move(probe);
 }
@@ -182,6 +184,9 @@ std::string FwLeaseRegistry::installFw(
                                     FwInstall &)> &compose,
     int &status) {
   std::lock_guard<std::mutex> g(m_);
+  // 1.1.144: a lease left by a jail that had this jid before is not
+  // this jail's to install rules in
+  reconcileLocked_();
   status = 409;
   auto it = state_.leases.find(jid);
   if (it == state_.leases.end() || it->second.slot < 0)
@@ -264,6 +269,7 @@ std::string FwLeaseRegistry::installPf(
                                     PfInstall &)> &compose,
     int &status) {
   std::lock_guard<std::mutex> g(m_);
+  reconcileLocked_();   // 1.1.144: as installFw
   status = 409;
   auto it = state_.leases.find(jid);
   if (it == state_.leases.end())
@@ -459,7 +465,10 @@ FwLeasePure::State loadReconciled(const LockedFile &f, const std::string &path,
   }
   if (isLive) {
     size_t dropped = 0;
-    auto t = FwLeasePure::reconcile(st, isLive, dropped);
+    // 1.1.144: root's book keeps no names — its probe is the jid's
+    auto t = FwLeasePure::reconcile(st, [&](unsigned jid, const std::string &) {
+      return isLive(jid);
+    }, dropped);
     sparedByOthers(st, t, others);   // 1.1.127
     if (dropped) FwLeaseRegistry::applyTransition(st, t, io);
   }

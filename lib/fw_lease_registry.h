@@ -46,15 +46,20 @@ class FwLeaseRegistry {
   // 1.1.124: slotQuota > 0 — the slots the leases of `sameOwner`'s jids
   // hold (this jid's excepted) must stay below it for a new slot; a
   // refusal sets *quotaHit.
+  // 1.1.144: jail — the name of the jail at `jid`, kept with the lease
+  // for the live probe (FwLeasePure::LiveProbe).
   std::string acquire(unsigned jid, bool wantSlot, bool want4, bool want6, Result &out,
                       bool wantPfil = false,
                       const std::function<bool(unsigned jid)> &sameOwner = {},
-                      unsigned slotQuota = 0, bool *quotaHit = nullptr);
+                      unsigned slotQuota = 0, bool *quotaHit = nullptr,
+                      const std::string &jail = "");
   Result release(unsigned jid);
 
   // Drop leases of dead jails (and restore the sysctls if that empties
   // a refcount). Returns the number dropped.
-  void   setLiveProbe(std::function<bool(unsigned jid)> probe);
+  // 1.1.144: the probe sees the name the lease was taken for too, so a
+  // lease of a jid that a later jail reuses is dropped as well.
+  void   setLiveProbe(FwLeasePure::LiveProbe probe);
   size_t reconcile();
 
   // 1.1.121: the ipfw rules of a lease, installed and removed by crated.
@@ -150,7 +155,7 @@ class FwLeaseRegistry {
 
   std::string                        path_;
   SysctlIo                           io_;
-  std::function<bool(unsigned)>      probe_;
+  FwLeasePure::LiveProbe             probe_;
   mutable std::mutex                 m_;
   FwLeasePure::State                 state_;
 };

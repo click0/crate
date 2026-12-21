@@ -6,6 +6,43 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.144] — 2026-12-21
+
+**A firewall lease is its jail's by name as well as by jid (TODO §1
+LOW, from the privops audit of 1.1.126).** crated's live probe for a
+lease asked only whether a jail ran at the lease's jid. The kernel gives
+a jid out again — after a reboot, or to a jail made with `jid=N` — and
+the next jail of that number took over a lease that had been another
+jail's: its ipfw slot, the numbers of its rules, and its pf anchor,
+which that jail's release or `set_jail_pf` then flushed.
+
+- **A lease keeps the jail's name** (`FwLeasePure::Entry::jail`).
+  `acquire_fw_lease` records the name of the jail at the jid, and
+  `fw_leases.tsv` keeps it on a `jail\t<jid>\t<name>` line.
+- **The live probe sees it** (`FwLeasePure::LiveProbe`, `sameJail`).
+  crated's probe holds a lease live only while the jail at its jid has
+  the name it recorded. A lease that recorded none (one written before
+  1.1.144) is the jid's, as before; root's book (`ctx-forwarding`)
+  records no names.
+- **The reconcile runs before a jail uses a lease.** `set_jail_fw` and
+  `set_jail_pf` reconcile first, as `acquire_fw_lease` has since
+  1.1.87. A lease left by an earlier jail at that jid goes, with its
+  rules and its anchor, and the call finds no lease of its own (409).
+- A `crated` older than 1.1.144 does not read a `fw_leases.tsv` with
+  `jail` lines and refuses to start; remove those lines (or the file,
+  with no jails running) before going back to one.
+- Unit test `lease_is_its_jails_by_name`. Smoke check `leasename`: a
+  tenant's lease for a jail, the jail removed by root and a jail of
+  another name made with the same jid, then another `acquire_fw_lease`
+  must drop the old lease.
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - On the code of 1.1.143, with `tests/smoke/repro` naming
+    `leasename`, the run was green and reproduced it. The lease of the
+    tenant's `smokeln1` at jid 5 (slot 750) stayed with root's
+    `smokelnr` at that jid, and the tenant's next jail got slot 751.
+  - On the fix, that acquire dropped jid 5's lease, and the next jail
+    got slot 750 back.
+
 ## [1.1.143] — 2026-12-21
 
 **The admin's HTTP privops does what the privops socket does around a

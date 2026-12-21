@@ -19,7 +19,7 @@
 #   sh tests/smoke/freebsd-smoke.sh user                 the same as <user>, in a NEW login (the group);
 #                                                        sudo -n for the host side of its checks
 #                                                        (exec_in_jail, quotas, rctl, MACs, vnet, CPUs,
-#                                                        HTTP privops; crated restarted with
+#                                                        HTTP privops, leases; crated restarted with
 #                                                        rctl_umbrella); cc and libnv
 #                                                        for privops-req
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
@@ -67,11 +67,11 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # fix is first run on the old code, to see that it catches the bug; up to
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
-# quotas, rctlname, macs, tmpfs, jailconf, admin, vnetback, counts, cpus,
-# caps) runs those checks the other way round: a check that sees the bug
-# passes with "reproduced", one that sees the fix fails. A check that
-# cannot tell (it broke) fails either way. The file goes with the fix;
-# release.yml refuses a tree that has it.
+# quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, vnetback,
+# counts, cpus, caps) runs those checks the other way round: a check that
+# sees the bug passes with "reproduced", one that sees the fix fails. A
+# check that cannot tell (it broke) fails either way. The file goes with
+# the fix; release.yml refuses a tree that has it.
 REPRO=tests/smoke/repro
 reproing() { [ -f "$REPRO" ] && sed 's/#.*//' "$REPRO" | awk '{ print $1 }' | grep -qx "$1"; }
 # vulnerable <check> <what>: the check saw the bug
@@ -529,6 +529,50 @@ admin() {
   fi
 }
 
+# leasename: 1.1.144 — a firewall lease is its jail's by name as well as
+# by jid. Up to 1.1.143 crated held a lease live while any jail had its
+# jid: a jail that went outside crated (a crash, root's jail -r, a
+# reboot) left its lease to the next jail of that number — its slot, the
+# numbers of its rules, its pf anchor. As the tenant through privops-req;
+# root (sudo -n) removes the tenant's jail and makes one of its own with
+# that jid, and the tenant's next acquire_fw_lease reconciles the book.
+nojaild() { ! jls -d -j "$1" > /dev/null 2>&1; }
+leasename() {
+  _t=/var/run/crate/$(id -u)/leasename-smoke
+  say "the firewall lease of $(id -un)'s jail, once its jid is root's jail's"
+  sudo -n true 2> /dev/null || fail "the leasename check needs sudo -n for the host side"
+  mkdir -p "$_t/j1" "$_t/j2"
+  _c=$(req verb=create_jail name=smokeln1 path="$_t/j1")
+  [ "$(st "$_c")" = 200 ] || fail "create_jail smokeln1 from $(id -un): $_c"
+  _lj=$(jls -j smokeln1 jid)
+  _l=$(req verb=acquire_fw_lease jid="$_lj" slot=true)
+  echo "acquire_fw_lease $_lj (smokeln1): $_l"
+  [ "$(st "$_l")" = 200 ] || { req verb=destroy_jail name=smokeln1 > /dev/null; fail "acquire_fw_lease $_lj from $(id -un): $_l"; }
+  sudo -n jail -f /dev/null -r smokeln1
+  waitfor 30 nojaild "$_lj" || fail "jid $_lj is still held after jail -r smokeln1"
+  sudo -n jail -c jid="$_lj" name=smokelnr path=/ persist
+  echo "jid $_lj is now $(jls -j "$_lj" name)"
+  _c=$(req verb=create_jail name=smokeln2 path="$_t/j2")
+  [ "$(st "$_c")" = 200 ] || { sudo -n jail -f /dev/null -r smokelnr; fail "create_jail smokeln2 from $(id -un): $_c"; }
+  _lk=$(jls -j smokeln2 jid)
+  _l=$(req verb=acquire_fw_lease jid="$_lk" slot=true)
+  echo "acquire_fw_lease $_lk (smokeln2): $_l"
+  _ls=$(sudo -n awk -F '\t' -v j="$_lj" '$1 == j' /var/db/crate/fw_leases.tsv || true)
+  echo "fw_leases.tsv for $_lj: ${_ls:-none}"
+  _r=$(req verb=release_fw_lease jid="$_lk")
+  _d=$(req verb=destroy_jail name=smokeln2)
+  sudo -n jail -f /dev/null -r smokelnr
+  rm -r "$_t"
+  [ "$(st "$_l")" = 200 ] || fail "acquire_fw_lease $_lk from $(id -un): $_l"
+  [ "$(st "$_r")" = 200 ] || fail "release_fw_lease $_lk from $(id -un): $_r"
+  [ "$(st "$_d")" = 200 ] || fail "destroy_jail smokeln2 from $(id -un): $_d"
+  if [ -n "$_ls" ]; then
+    vulnerable leasename "the lease of $(id -un)'s smokeln1 stayed with root's jail smokelnr at jid $_lj: $_ls"
+  else
+    fixed leasename
+  fi
+}
+
 # counts: 1.1.138 — a tenant's jails, nullfs mounts and devfs mounts hold
 # a count (the crated.conf of the smoke test: jails 2, nullfs_mounts 2,
 # devfs_mounts 2). Each is kernel memory, and up to 1.1.137 a tenant had
@@ -920,6 +964,7 @@ user)
   tmpfs
   jailconf  # 1.1.142
   admin     # 1.1.143
+  leasename # 1.1.144
   counts
   cpus      # 1.1.140
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella

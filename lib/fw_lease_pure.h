@@ -52,7 +52,27 @@ struct Entry {
   bool pfil = false;    // 1.1.85: holds a reference on the two bridge pfil sysctls
   Fw   fw;              // 1.1.121
   Pf   pf;              // 1.1.122
+  // 1.1.144: the name of the jail the lease was taken for ("" = not
+  // known: a lease from before 1.1.144, or root's book, which records
+  // none). A jid is the kernel's to give again — after a reboot, or to a
+  // jail made with jid=N — and up to 1.1.143 the next jail of that
+  // number held a lease that was gone, with its slot, the numbers of its
+  // rules and its pf anchor.
+  std::string jail;
 };
+
+// 1.1.144: whether a lease's jail is still there, given the jid and the
+// name it recorded (Entry::jail). crated's: a live jail at that jid,
+// named so when a name was recorded (sameJail).
+using LiveProbe = std::function<bool(unsigned jid, const std::string &jail)>;
+
+// 1.1.144: is the live jail named `live` the one a lease recorded as
+// `recorded`? A lease with no name is taken by its jid alone.
+bool sameJail(const std::string &recorded, const std::string &live);
+
+// 1.1.144: a name the book keeps: 1..255 bytes, no control byte (the
+// file is tab-separated lines). Another is not recorded.
+bool storableJailName(const std::string &name);
 
 struct State {
   std::map<unsigned, Entry> leases;   // jid -> lease
@@ -121,9 +141,13 @@ int lowestFreeSlot(const State &s, int maxSlots = kMaxSlots, int minSlot = 0);
 // its slot and gains any newly requested references). `out` is the lease
 // after the call. Returns false with `err` set only when a slot was
 // requested and none is free.
+// 1.1.144: `jail` — the name of the jail at `jid`, recorded when the
+// lease has none and the name is storable. A lease of another jail at
+// that jid is the reconcile's to drop first (FwLeaseRegistry::acquire).
 bool acquire(State &s, unsigned jid, bool wantSlot, bool want4, bool want6,
              Entry &out, Transition &t, std::string &err, bool wantPfil = false,
-             int minSlot = 0);   // 1.1.127: crated's book starts at kCratedFirstSlot
+             int minSlot = 0,   // 1.1.127: crated's book starts at kCratedFirstSlot
+             const std::string &jail = "");
 
 // Release everything held by `jid`. `found` tells whether a lease
 // existed. The transition reports last4/last6 when the counts hit zero.
@@ -133,7 +157,8 @@ Transition release(State &s, unsigned jid, bool &found);
 // count; the transition reports last4/last6 when the counts hit zero.
 // 1.1.121: `droppedEntries`, when given, receives what was dropped (its
 // firewall rules are still to be removed).
-Transition reconcile(State &s, const std::function<bool(unsigned jid)> &isLive,
+// 1.1.144: `isLive` gets the name the lease recorded too.
+Transition reconcile(State &s, const LiveProbe &isLive,
                      size_t &dropped,
                      std::vector<std::pair<unsigned, Entry>> *droppedEntries = nullptr);
 
@@ -176,6 +201,8 @@ bool tenantAnchor(const std::string &rest, std::string &jail, unsigned long &uid
 //   fw\t<jid>\t<shared 0|1>\t<rules csv|->\t<nats csv|->\t<inbound port maps|->
 // 1.1.122, likewise:
 //   pf\t<jid>\t<anchor>\t<rdr6 port maps|->
+// 1.1.144, for a lease that recorded its jail:
+//   jail\t<jid>\t<name>
 std::string serialize(const State &s);
 bool parse(const std::string &text, State &out, std::string &err);
 

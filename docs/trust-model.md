@@ -276,7 +276,13 @@ remain uid-blind; the gate runs ahead of them.
 >    look at the host, an rdr6 host port goes through
 >    `rootless.inbound_ports` like an ipfw forward, and the anchor
 >    belongs to the lease (flushed at release, `destroy_jail` and the
->    reconcile of a dead jail). Nothing of the request reaches pf as
+>    reconcile of a dead jail). *1.1.144:* a lease keeps the name of the
+>    jail it was taken for, and a jail that gets its jid later (after a
+>    reboot, or one made with `jid=N`) is not that jail: the reconcile
+>    drops the old lease, its rules and its anchor before that jail's
+>    `acquire_fw_lease`, `set_jail_fw` or `set_jail_pf`. Up to 1.1.143
+>    it took the lease over — its slot, and an anchor its release then
+>    flushed. Nothing of the request reaches pf as
 >    text, and no hostname reaches pfctl. `create_epair` and
 >    `create_bridge` add host interfaces. (`create_bridge` takes a name
 >    of the form `bridge<N>` or, since 1.1.82, `crate<N>`; with

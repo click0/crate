@@ -316,9 +316,12 @@ int main(int argc, char **argv) {
     sysctlIo.set = [](const char *n, int v) { Util::setSysctlInt(n, v); };
     static FwLeaseRegistry fwLeaseRegistry(Locations::cratedFwLeasesFilePath, sysctlIo);   // 1.1.127: shared name
     fwLeaseRegistry.setFirstSlot(FwLeasePure::kCratedFirstSlot);   // 1.1.127: root's are below
-    fwLeaseRegistry.setLiveProbe([](unsigned jid) {
+    // 1.1.144: and still the jail the lease was taken for — after a
+    // reboot (or a jail made with jid=N) the next jail of that number
+    // would otherwise inherit its slot, its rules and its pf anchor
+    fwLeaseRegistry.setLiveProbe([](unsigned jid, const std::string &jail) {
       auto j = JailQuery::getJailByJid((int)jid);
-      return j && !j->dying;
+      return j && !j->dying && FwLeasePure::sameJail(jail, j->name);
     });
     // 1.1.121: the lease's ipfw rules (set_jail_fw) are crated's to add
     // and remove: release, destroy_jail and the reconcile below take them
