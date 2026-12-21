@@ -555,7 +555,7 @@ leasename() {
   _c=$(req verb=create_jail name=smokeln2 path="$_t/j2")
   [ "$(st "$_c")" = 200 ] || { sudo -n jail -f /dev/null -r smokelnr; fail "create_jail smokeln2 from $(id -un): $_c"; }
   _lk=$(jls -j smokeln2 jid)
-  _l=$(req verb=acquire_fw_lease jid="$_lk")
+  _l=$(req verb=acquire_fw_lease jid="$_lk" slot=true)
   echo "acquire_fw_lease $_lk (smokeln2): $_l"
   _ls=$(sudo -n awk -F '\t' -v j="$_lj" '$1 == j' /var/db/crate/fw_leases.tsv || true)
   echo "fw_leases.tsv for $_lj: ${_ls:-none}"
