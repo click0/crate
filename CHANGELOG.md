@@ -35,6 +35,13 @@ stopped as that entry, and a tenant names its jails.
   tree, the tenant creates a jail `smokejc` and destroys it. The
   verdict logic ran locally under `dash` against stand-ins for the old
   and the new crated.
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - On the code of 1.1.141, with `tests/smoke/repro` naming `jailconf`,
+    the run was green and reproduced the bug. `destroy_jail smokejc`
+    answered 200, and both hooks of the jail.conf entry ran on the host.
+  - On this release `destroy_jail` answered 200, the jail was gone,
+    and no hook ran. `crate stop` as root and as the tenant stopped
+    their jails as before. Every other check passed.
 
 ## [1.1.141] — 2026-12-20
 
