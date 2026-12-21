@@ -6,6 +6,46 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.143] — 2026-12-21
+
+**The admin's HTTP privops does what the privops socket does around a
+verb (TODO §1 LOW, from the privops audit of 1.1.126).**
+`POST /api/v1/privops/<verb>` ran the verb's handler alone. The steps
+the libnv transport takes before and after it were skipped there: the
+devfs ruleset claim, the owner registries and the firewall lease.
+
+- **One set of steps for both transports** (`AroundVerb` in
+  daemon/privops_handlers.cpp: `readDevfsTarget`, `reserveUngated`,
+  `destroyJidOf`, `afterVerb`).
+  - Over HTTP, `apply_devfs_rules` now claims its ruleset as root's
+    does on the socket, and a ruleset another uid's live jail runs with
+    is refused (403). Before, the admin could delete and refill the
+    ruleset of a tenant's running jail, and the set it filled was
+    claimed by no one.
+  - Over HTTP, `destroy_jail` gives back the jail's firewall lease (its
+    slot and its ipfw rules) and drops the jail's owner entry. Before,
+    the lease stayed until the next `acquire_fw_lease` found the jail
+    dead.
+  - `PrivOpsWirePure::fieldsAroundVerb` reads the fields those steps
+    use (name, path, ifname, mount_path, ruleset) out of the JSON body
+    in the libnv transport's form.
+- **The owner registries forget a removed jail or epair whoever removed
+  it.** Root's `destroy_jail` and `teardown_iface` (over HTTP, or as
+  uid 0 on the socket) left the tenant's entry. The interface registry
+  holds an entry live while an interface of that name exists, so an
+  epair made again under that number, root's, was the tenant's to
+  configure. Creating still records an owner only for a caller with a
+  uid.
+- **Smoke test: `admin`.** Through privops-req, the tenant makes an
+  epair, a devfs mount with a ruleset of its own, and a jail with a
+  firewall lease. Root, over HTTP on crated's unix socket (nc(1)),
+  tears the epair down and makes one of that number, refills the
+  ruleset, and removes the jail. The verdict logic ran locally under
+  `dash` against stand-ins for the old and the new crated.
+- TODO: a new LOW item. An epair destroyed outside crated keeps its
+  owner entry until a lookup finds the name gone. An epair made again
+  under that number before then is the old owner's.
+
 ## [1.1.142] — 2026-12-21
 
 **Removing a jail reads no /etc/jail.conf, and an interface name may not

@@ -250,6 +250,18 @@ A privileged operation, as on the privops socket but with no peer uid.
 Since 1.1.131 only with an
 .Cm admin
 token not scoped to pools, or from the unix socket.
+Since 1.1.143 what the privops socket does around a verb is done here
+too:
+.Ar apply_devfs_rules
+claims its ruleset, and one another user's live jail runs with is
+refused;
+.Ar destroy_jail
+gives back the jail's firewall lease and drops its owner entry;
+.Ar teardown_iface
+drops the epair's.
+Up to 1.1.142 the admin could refill a tenant's ruleset here, and an
+epair made again under the number of one torn down here was its old
+owner's to configure.
 .It GET Pa /api/v1/containers/:name/console
 .Pq WebSocket
 Interactive
@@ -709,6 +721,13 @@ An interface name may not start with
 which
 .Xr ifconfig 8
 reads as an option.
+Since 1.1.143 a jail or an epair removed through
+.Nm
+leaves the owner registries whoever removed it; up to 1.1.142 root's
+.Ar destroy_jail
+and
+.Ar teardown_iface
+left the tenant's entry behind.
 The privops audit of 1.1.126 lists what is still open in TODO \(sc1.
 .El
 .Sh SEE ALSO
