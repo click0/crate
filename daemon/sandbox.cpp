@@ -38,10 +38,11 @@ bool applyListenerRights(int fd) {
 
 bool applyConnectionRights(int fd) {
   // Accepted-connection fd: bidirectional bytes, shutdown, sockopt
-  // queries, fstat. No accept (it's a connected socket), no
+  // queries, fstat. 1.1.145: and poll(2) — without CAP_EVENT the privops
+  // listener could not wait for a request. No accept (it's a connected socket), no
   // bind, no listen.
   return apply(fd, CAP_RECV, CAP_SEND, CAP_SHUTDOWN,
-                   CAP_GETSOCKOPT, CAP_FSTAT);
+                   CAP_GETSOCKOPT, CAP_FSTAT, CAP_EVENT);
 }
 
 bool applyLogWriteRights(int fd) {

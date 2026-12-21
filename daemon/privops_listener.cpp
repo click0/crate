@@ -19,13 +19,13 @@
 #include <cstring>
 #include <iostream>
 #include <thread>
+#include <vector>
 
-#include <fcntl.h>      // 1.1.40: FD_CLOEXEC on received descriptors
 #include <poll.h>      // 1.1.74
-#include <sys/ioctl.h> // 1.1.74: FIONREAD
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/uio.h>   // 1.1.145: iovec
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -55,38 +55,62 @@ std::map<uint32_t, int> g_perUidConns;
 
 #ifdef __FreeBSD__
 
-// Walk an nvlist into a flat string-keyed FieldMap. Mirrors what
-// PrivOpsNvPure tests express directly. nvlist values become:
-//   string -> as-is
-//   number -> std::to_string
-//   bool   -> "true"/"false"
-// Other types (binary, nested nvlist, descriptors) are skipped —
-// privops requests don't use them. A future verb that needs nested
-// nvlist would extend this walker.
-PrivOpsNvPure::FieldMap nvlistToMap(const nvlist_t *nvl) {
-  PrivOpsNvPure::FieldMap out;
-  if (nvl == nullptr) return out;
-  void *cookie = nullptr;
-  const char *name = nullptr;
-  int type = 0;
-  while ((name = nvlist_next(nvl, &type, &cookie)) != nullptr) {
-    switch (type) {
-      case NV_TYPE_STRING:
-        out[name] = nvlist_get_string(nvl, name);
-        break;
-      case NV_TYPE_NUMBER:
-        out[name] = std::to_string(nvlist_get_number(nvl, name));
-        break;
-      case NV_TYPE_BOOL:
-        out[name] = nvlist_get_bool(nvl, name) ? "true" : "false";
-        break;
-      default:
-        // Unknown type — skip silently (validators will catch the
-        // missing field).
-        break;
+// 1.1.145: descriptors that came with a request; closed when it is done
+struct FdSet {
+  std::vector<int> fds;
+  ~FdSet() { for (int fd : fds) ::close(fd); }
+};
+
+enum class ReadResult { Ok, Gone, TimedOut };
+using Deadline = std::chrono::steady_clock::time_point;
+
+// 1.1.145: n bytes of the request, by the deadline. Up to 1.1.144 the
+// listener waited until all of it was queued on the socket; how much a
+// socket queues is up to the sender's SO_SNDBUF (8 KiB by default, twice
+// that at most), and a larger request was never read. With `fds`, the
+// descriptors sent along with these bytes (CLOEXEC) are added to it;
+// without, the kernel drops any.
+ReadResult readRequest(int fd, unsigned char *buf, size_t n, Deadline deadline, FdSet *fds = nullptr) {
+  size_t got = 0;
+  while (got < n) {
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        deadline - std::chrono::steady_clock::now()).count();
+    if (left <= 0) return ReadResult::TimedOut;
+    struct pollfd p{fd, POLLIN, 0};
+    (void)::poll(&p, 1, (int)left);
+    ssize_t r;
+    if (!fds) {
+      r = ::recv(fd, buf + got, n - got, MSG_DONTWAIT);
+    } else {
+      // more than the kernel lets one message carry (MCLBYTES of control),
+      // so none is cut off
+      alignas(struct cmsghdr) char control[8192];
+      struct iovec io{buf + got, n - got};
+      struct msghdr m{};
+      m.msg_iov = &io;
+      m.msg_iovlen = 1;
+      m.msg_control = control;
+      m.msg_controllen = sizeof control;
+      r = ::recvmsg(fd, &m, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+      if (r >= 0)
+        for (auto *c = CMSG_FIRSTHDR(&m); c != nullptr; c = CMSG_NXTHDR(&m, c)) {
+          if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+          const size_t cnt = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+          for (size_t i = 0; i < cnt; i++) {
+            int f;
+            std::memcpy(&f, (const char *)CMSG_DATA(c) + i * sizeof f, sizeof f);
+            fds->fds.push_back(f);
+          }
+        }
     }
+    if (r > 0) { got += (size_t)r; continue; }
+    if (r == 0) return ReadResult::Gone;
+    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return ReadResult::Gone;
+    // poll() may answer at once for what recv() does not take (a message
+    // of descriptors alone); do not spin on it
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  return out;
+  return ReadResult::Ok;
 }
 
 void writeErrorResponse(int fd, int status, const std::string &body) {
@@ -176,93 +200,71 @@ void handleConnection(int connFd, bool rootlessPerUser) {
     return;
   }
 
-  // 1.1.43: refuse oversized requests BEFORE libnv allocates for them.
-  // nvlist_recv() trusts the size in the peer's header; peek the header
-  // and apply PrivOpsNvPure's limits first (1 MiB, 3 descriptors).
-  {
-    unsigned char hdr[PrivOpsNvPure::kNvlistHeaderSize];
-    ssize_t n = ::recv(connFd, hdr, sizeof hdr, MSG_PEEK | MSG_WAITALL);
-    PrivOpsNvPure::NvlistHeader h;
-    std::string why;
-    if (n != (ssize_t)sizeof hdr)
-      why = n < 0 ? std::string("recv: ") + std::strerror(errno) : "short header";
-    else if (why = PrivOpsNvPure::parseNvlistHeader(hdr, sizeof hdr, h); why.empty())
-      why = PrivOpsNvPure::checkNvlistHeaderLimits(h);
-    if (!why.empty()) {
-      std::cerr << "privops_listener: refusing request from uid " << peerUid
-                << ": " << why << std::endl;
-      writeErrorResponse(connFd, 413, "{\"error\":\"" + why + "\"}");
-      ::close(connFd);
-      return;
-    }
-    // 1.1.74: the whole request must be here before nvlist_recv runs.
-    // libnv waits in select() without a timeout, so SO_RCVTIMEO did not
-    // bound it: a client that sent a valid header and then nothing held
-    // its slot (and thread) forever. Wait for header + data with a
-    // deadline instead, by the bytes queued on the socket. 1.1.95: and
-    // for the descriptor message's carrier byte when the header announces
-    // descriptors — fd_recv waited for that one without a deadline too.
-    const size_t want = PrivOpsNvPure::requestStreamBytes(h);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kConnIoTimeoutSec);
-    for (;;) {
-      int avail = 0;
-      if (::ioctl(connFd, FIONREAD, &avail) == 0 && avail >= 0 && (size_t)avail >= want) break;
-      auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    deadline - std::chrono::steady_clock::now()).count();
-      if (left <= 0) {
-        std::cerr << "privops_listener: refusing request from uid " << peerUid
-                  << ": incomplete request after " << kConnIoTimeoutSec << " s" << std::endl;
-        writeErrorResponse(connFd, 408, "{\"error\":\"request incomplete: timed out\"}");
-        ::close(connFd);
-        return;
-      }
-      struct pollfd p{connFd, POLLIN, 0};
-      (void)::poll(&p, 1, 0);
-      if (p.revents & (POLLHUP | POLLERR)) {   // the peer is gone before sending it all
-        int a2 = 0;
-        if (::ioctl(connFd, FIONREAD, &a2) != 0 || a2 < 0 || (size_t)a2 < want) {
-          ::close(connFd);
-          return;
-        }
-      }
-      // poll() would report readable at once while a partial request
-      // sits in the buffer; sleep instead of spinning.
-      std::this_thread::sleep_for(std::chrono::milliseconds(left < 50 ? left : 50));
-    }
-  }
-
-  nvlist_t *req = nvlist_recv(connFd, 0);
-  if (!req) {
-    writeErrorResponse(connFd, 400,
-        "{\"error\":\"nvlist_recv failed (malformed request or closed)\"}");
+  // 1.1.145: crated reads the request itself (PrivOpsNvPure::
+  // parseNvlistRequest says why not nvlist_recv), all of it by one
+  // deadline (1.1.74: a client that sends half a request does not keep
+  // its slot and thread).
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kConnIoTimeoutSec);
+  auto refuse = [&](int status, const std::string &why) {
+    std::cerr << "privops_listener: refusing request from uid " << peerUid
+              << ": " << why << std::endl;
+    writeErrorResponse(connFd, status, "{\"error\":\"" + why + "\"}");
     ::close(connFd);
-    return;
-  }
+  };
+  auto received = [&](ReadResult r) {
+    if (r == ReadResult::Ok) return true;
+    if (r == ReadResult::TimedOut)
+      refuse(408, "request incomplete: timed out");
+    else
+      ::close(connFd);   // the peer is gone before sending it all
+    return false;
+  };
 
-  PrivOpsNvPure::FieldMap m = nvlistToMap(req);
+  // 1.1.43: the header first, and its limits (1 MiB, 3 descriptors)
+  // before anything is allocated for the rest.
+  unsigned char hdr[PrivOpsNvPure::kNvlistHeaderSize];
+  if (!received(readRequest(connFd, hdr, sizeof hdr, deadline))) return;
+  PrivOpsNvPure::NvlistHeader h;
+  if (auto e = PrivOpsNvPure::parseNvlistHeader(hdr, sizeof hdr, h); !e.empty())
+    return refuse(400, e);
+  if (auto e = PrivOpsNvPure::checkNvlistHeaderLimits(h); !e.empty())
+    return refuse(413, e);
+
+  PrivOpsNvPure::NvlistRequest req;
+  {
+    std::vector<unsigned char> body((size_t)h.size);
+    if (!received(readRequest(connFd, body.data(), body.size(), deadline))) return;
+    if (auto e = PrivOpsNvPure::parseNvlistRequest(body.data(), body.size(), h, req); !e.empty())
+      return refuse(400, "malformed request: " + e);
+  }
 
   // 1.1.40: exec_in_jail carries the caller's stdio as descriptors.
-  // Take them out before nvlist_destroy (which would close them) and
-  // mark them CLOEXEC right away so a concurrent fork+exec on another
-  // daemon thread cannot inherit a tenant's terminal.
+  // libnv (msgio.c fd_send) sends them after the data, up to
+  // kMaxNvlistRequestDescriptors in one message with one byte of its own.
+  FdSet sent;
+  if (h.descriptors > 0) {
+    unsigned char carrier;
+    if (!received(readRequest(connFd, &carrier, 1, deadline, &sent))) return;
+    if (sent.fds.size() != h.descriptors)
+      return refuse(400, "malformed request: " + std::to_string(sent.fds.size())
+                         + " descriptors came, " + std::to_string(h.descriptors) + " announced");
+  }
+  const PrivOpsNvPure::FieldMap &m = req.fields;
   ExecIo io;
-  auto takeFd = [&](const char *name) -> int {
-    if (!nvlist_exists_descriptor(req, name)) return -1;
-    int fd = nvlist_take_descriptor(req, name);
-    if (fd >= 0) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
-    return fd;
+  auto fdOf = [&](const char *name) {
+    auto it = req.descriptors.find(name);
+    return it == req.descriptors.end() ? -1 : sent.fds[it->second];
   };
-  io.stdinFd  = takeFd("stdin");
-  io.stdoutFd = takeFd("stdout");
-  io.stderrFd = takeFd("stderr");
-  nvlist_destroy(req);
+  io.stdinFd  = fdOf("stdin");
+  io.stdoutFd = fdOf("stdout");
+  io.stderrFd = fdOf("stderr");
 
   int procDesc = -1;
   auto result = dispatchPrivOpFromMap(m, rootlessPerUser, peerUid, &io, &procDesc);
 
   // The child (if any) holds its own dup2()ed copies; ours go now.
-  for (int fd : {io.stdinFd, io.stdoutFd, io.stderrFd})
-    if (fd >= 0) ::close(fd);
+  for (int fd : sent.fds) ::close(fd);
+  sent.fds.clear();
 
   nvlist_t *resp = nvlist_create(0);
   nvlist_add_number(resp, "status", (uint64_t)result.status);

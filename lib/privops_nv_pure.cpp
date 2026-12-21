@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 
 namespace PrivOpsNvPure {
 
@@ -458,6 +459,7 @@ std::string parseNvlistHeader(const unsigned char *buf, size_t len, NvlistHeader
   if (buf[0] != 0x6c) return "bad nvlist magic";
   if (buf[1] != 0x00) return "unsupported nvlist version";
   const unsigned char flags = buf[2];
+  if ((flags & 0x7f) != 0) return "unsupported nvlist flags";   // 1.1.145: as nvlist_recv(fd, 0)
   out.bigEndian = (flags & 0x80) != 0;
   auto rd64 = [&](size_t off) -> uint64_t {
     uint64_t v = 0;
@@ -474,15 +476,6 @@ std::string parseNvlistHeader(const unsigned char *buf, size_t len, NvlistHeader
   return "";
 }
 
-uint64_t requestStreamBytes(const NvlistHeader &h) {
-  // One SCM_RIGHTS package (one carrier byte) holds every descriptor a
-  // request may announce; see the header. More than that is refused by
-  // checkNvlistHeaderLimits before this is used.
-  static_assert(kMaxNvlistRequestDescriptors <= 32,
-                "more than one libnv fd package: count the carrier bytes per package");
-  return (uint64_t)kNvlistHeaderSize + h.size + (h.descriptors > 0 ? 1u : 0u);
-}
-
 std::string checkNvlistHeaderLimits(const NvlistHeader &h) {
   if (h.size > kMaxNvlistRequestBytes)
     return "request too large (" + std::to_string(h.size) + " bytes, limit " +
@@ -490,6 +483,69 @@ std::string checkNvlistHeaderLimits(const NvlistHeader &h) {
   if (h.descriptors > kMaxNvlistRequestDescriptors)
     return "too many descriptors (" + std::to_string(h.descriptors) + ", limit " +
            std::to_string(kMaxNvlistRequestDescriptors) + ")";
+  return "";
+}
+
+// --- 1.1.145: the request itself ---
+
+std::string parseNvlistRequest(const unsigned char *buf, size_t len,
+                               const NvlistHeader &h, NvlistRequest &out) {
+  // sys/nv.h; not included, for the unit tests on Linux
+  constexpr unsigned kBool = 2, kNumber = 3, kString = 4, kDescriptor = 6;
+  constexpr size_t kPairHeader = 19, kNameMax = 2048;   // NV_NAME_MAX, with the NUL
+  out = NvlistRequest{};
+  if (len != h.size || (buf == nullptr && len > 0)) return "request size mismatch";
+  auto rd = [&](size_t off, size_t n) -> uint64_t {
+    uint64_t v = 0;
+    for (size_t i = 0; i < n; i++)
+      v = (v << 8) | (uint64_t)buf[h.bigEndian ? off + i : off + n - 1 - i];
+    return v;
+  };
+  std::set<std::string> names;
+  std::set<uint64_t> referred;
+  size_t off = 0;
+  while (off < len) {
+    const std::string where = "field " + std::to_string(names.size() + 1) + ": ";
+    if (len - off < kPairHeader) return where + "truncated";
+    const unsigned type     = buf[off];
+    const size_t   nameSize = (size_t)rd(off + 1, 2);
+    const uint64_t dataSize = rd(off + 3, 8);
+    off += kPairHeader;
+    if (nameSize < 2 || nameSize > kNameMax || nameSize > len - off) return where + "bad name size";
+    // the NUL is the name's last byte and its only one
+    if (std::memchr(buf + off, 0, nameSize) != buf + off + nameSize - 1) return where + "bad name";
+    const std::string name((const char *)buf + off, nameSize - 1);
+    off += nameSize;
+    if (dataSize > len - off) return where + "truncated";
+    if (!names.insert(name).second) return where + "repeated name";
+    const size_t n = (size_t)dataSize;
+    switch (type) {
+      case kString:
+        if (n == 0 || std::memchr(buf + off, 0, n) != buf + off + n - 1) return where + "bad string";
+        out.fields[name].assign((const char *)buf + off, n - 1);
+        break;
+      case kNumber:
+        if (n != 8) return where + "bad number";
+        out.fields[name] = std::to_string(rd(off, 8));
+        break;
+      case kBool:
+        if (n != 1 || buf[off] > 1) return where + "bad bool";
+        out.fields[name] = buf[off] ? "true" : "false";
+        break;
+      case kDescriptor: {
+        if (n != 8) return where + "bad descriptor";
+        const uint64_t idx = rd(off, 8);
+        if (idx >= h.descriptors) return where + "refers to a descriptor the request does not carry";
+        if (!referred.insert(idx).second) return where + "refers to another field's descriptor";
+        out.descriptors[name] = (unsigned)idx;
+        break;
+      }
+      default:   // nested nvlists, arrays, binary: no request has one
+        return where + "unsupported type " + std::to_string(type);
+    }
+    off += n;
+  }
+  if (referred.size() != h.descriptors) return "a descriptor no field refers to";
   return "";
 }
 

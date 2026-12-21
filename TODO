@@ -100,8 +100,6 @@ The bhyve/VM track is in TODO2.
   such a pair comes back from its jail's vnet as before — under the name
   the jail's root gave its half, which the kernel does not check against
   the host's (if_vmove) — until crate(1) tears it down.
-* (LOW, the privops audit of 1.1.126) libnv nvlist_destroy recursion
-  on a deeply nested request (crated's stack).
 * (LOW, left open by 1.1.143) the interface owner registry knows an
   epair by its name and holds it live while an interface of that name
   is there (lib/iface_owner_registry.cpp dropIfStaleLocked_): one

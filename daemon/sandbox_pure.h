@@ -48,8 +48,8 @@ const char *labelFor(FdRole r);
 //
 // Mapping (matches daemon/sandbox.cpp):
 //   Listener    -> 3   (CAP_ACCEPT, CAP_GETSOCKOPT, CAP_FSTAT)
-//   Connection  -> 5   (CAP_RECV, CAP_SEND, CAP_SHUTDOWN,
-//                       CAP_GETSOCKOPT, CAP_FSTAT)
+//   Connection  -> 6   (CAP_RECV, CAP_SEND, CAP_SHUTDOWN,
+//                       CAP_GETSOCKOPT, CAP_FSTAT, CAP_EVENT)
 //   LogWrite    -> 3   (CAP_WRITE, CAP_FSYNC, CAP_FSTAT)
 //   ConfigRead  -> 2   (CAP_READ, CAP_FSTAT)
 unsigned rightCountFor(FdRole r);

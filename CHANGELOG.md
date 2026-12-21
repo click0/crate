@@ -6,6 +6,47 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.145] — 2026-12-21
+
+**crated reads a privops request itself, not through libnv (TODO §1 LOW,
+from the privops audit of 1.1.126).** The audit's item was libnv's
+recursion on nvlists nested deep in a request. Looking at how the
+request is read turned up two faults that do bite: a large request from
+an ordinary client was never read, and a client could leave descriptors
+open in crated until it had none left.
+
+- **A flat parser in place of `nvlist_recv`**
+  (`PrivOpsNvPure::parseNvlistRequest`). A request is strings, numbers,
+  bools and up to three descriptors, each name once. Nested nvlists,
+  arrays, binary and null are refused (400); libnv took them and crated
+  ignored them. libnv still packs the replies.
+- **A large request is read** (`readRequest` in
+  daemon/privops_listener.cpp). Since 1.1.74 the listener waited until
+  the whole request was queued on the socket. How much is queued is up
+  to the sender's buffer (8 KiB by default on 14.x), so a request much
+  above that, such as an `exec_in_jail` with long arguments, got 408
+  after 30 s. crated now reads it as it comes, by the same 30 s
+  deadline.
+- **Descriptors do not stay behind.** Each descriptor a request
+  announces must be one field's. One no field referred to stayed open in
+  crated for good.
+- **Descriptors are not closed twice.** libnv closed one two fields
+  referred to twice, and so all of a request that failed to unpack; by
+  the second time the number may be another connection's. Seen in
+  libnv's source, not reproduced.
+- **The recursion itself did not end crated**: 26000 nvlists in one
+  another, about all that 1 MiB holds, were freed on FreeBSD
+  14.4/amd64. That was by the size of the compiler's stack frames only;
+  such a request is now refused at its first field.
+- A header with a bad magic, version or flags is answered 400, not 413.
+- With `HAVE_CAPSICUM` (off by default) the rights of a connection
+  lacked `CAP_EVENT`, and `FIONREAD` needed one it never had; the
+  privops listener could not wait for a request. It has `CAP_EVENT` now.
+  Not run: CI has no such build.
+- Unit tests `nvlist_request_parse`, `nvlist_request_rejects`. Smoke
+  check `wire`, with `tests/smoke/privops-raw.c` for the requests
+  `nvlist_send` does not make.
+
 ## [1.1.144] — 2026-12-21
 
 **A firewall lease is its jail's by name as well as by jid (TODO §1

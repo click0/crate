@@ -46,12 +46,12 @@ ATF_TEST_CASE_BODY(right_counts_match_runtime) {
   // bumping the count here, this test fails — surfacing the drift.
   //
   //   Listener   -> 3   (CAP_ACCEPT, CAP_GETSOCKOPT, CAP_FSTAT)
-  //   Connection -> 5   (CAP_RECV, CAP_SEND, CAP_SHUTDOWN,
-  //                      CAP_GETSOCKOPT, CAP_FSTAT)
+  //   Connection -> 6   (CAP_RECV, CAP_SEND, CAP_SHUTDOWN,
+  //                      CAP_GETSOCKOPT, CAP_FSTAT, CAP_EVENT)
   //   LogWrite   -> 3   (CAP_WRITE, CAP_FSYNC, CAP_FSTAT)
   //   ConfigRead -> 2   (CAP_READ, CAP_FSTAT)
   ATF_REQUIRE_EQ(rightCountFor(FdRole::Listener),    3u);
-  ATF_REQUIRE_EQ(rightCountFor(FdRole::Connection),  5u);
+  ATF_REQUIRE_EQ(rightCountFor(FdRole::Connection),  6u);
   ATF_REQUIRE_EQ(rightCountFor(FdRole::LogWrite),    3u);
   ATF_REQUIRE_EQ(rightCountFor(FdRole::ConfigRead),  2u);
 }

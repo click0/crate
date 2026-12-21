@@ -684,7 +684,7 @@ cpus() {
 # the default 8 KiB a request of 100 KiB never was, and crated answered
 # 408 after 30 s; with a large one, a tenant had 1 MiB of nvlists in one
 # another unpacked, which nvlist_destroy frees by recursion on a thread
-# stack of 2 MiB. Descriptors that came with a request and that no field
+# stack of 2 MiB (on 14.4/amd64 26000 of them fit). Descriptors that came with a request and that no field
 # referred to stayed open in crated. As the tenant, through privops-req
 # and privops-raw; the host side counts crated's descriptors. If crated
 # is gone after the nested request, it is started again for what follows.

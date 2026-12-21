@@ -187,10 +187,8 @@ std::string parseMountDevfs(const FieldMap &m,
 
 // --- 1.1.43: request size cap (nvlist header pre-check) ---
 //
-// libnv's nvlist_recv() reads a fixed 19-byte header and then
-// allocates and reads whatever `size` the untrusted peer announced —
-// there is no cap API. The listener therefore peeks the header
-// (MSG_PEEK) and refuses the request before libnv allocates. Layout
+// A request starts with a fixed 19-byte header that announces its size;
+// the listener refuses one over the limits before it allocates. Layout
 // (sys/contrib/libnv/nvlist_impl.h, __packed):
 //
 //     uint8_t  magic   = 0x6c ('l')
@@ -214,26 +212,47 @@ struct NvlistHeader {
 };
 
 // Returns "" and fills `out` on a well-formed header (magic + version
-// recognised); otherwise a one-line reason. `len` must be at least
+// recognised, and since 1.1.145 no flag but the byte order's);
+// otherwise a one-line reason. `len` must be at least
 // kNvlistHeaderSize (shorter -> "short header").
 std::string parseNvlistHeader(const unsigned char *buf, size_t len, NvlistHeader &out);
 
 // Policy on top of the parsed header: "" when the request may proceed
-// to nvlist_recv, otherwise the refusal reason (used in the 413 body).
+// to be read, otherwise the refusal reason (used in the 413 body).
 std::string checkNvlistHeaderLimits(const NvlistHeader &h);
 
-// 1.1.74: bytes of a request on the stream — header + data. The
-// listener waits, with a deadline, until this much is queued before
-// handing the socket to nvlist_recv, which itself waits without one.
-// 1.1.95: plus the descriptor part. libnv (msgio.c fd_send) sends the
-// descriptors after the data as SCM_RIGHTS messages of up to
-// PKG_MAX_SIZE descriptors each (dozens), every one carrying ONE dummy
-// data byte; FIONREAD counts that byte. Without it, a request whose
-// header announced descriptors and that never sent them passed the wait
-// and then hung in nvlist_recv -> fd_recv, whose select() has no
-// timeout. kMaxNvlistRequestDescriptors (3) fits one package, so a
-// request with descriptors adds exactly one byte.
-uint64_t requestStreamBytes(const NvlistHeader &h);
+// --- 1.1.145: the request itself ---
+//
+// Up to 1.1.144 nvlist_recv(3) read and unpacked the request. It takes
+// more than a privops request is, and is not safe on a hostile one:
+//   - nvlists in one another, 26000 deep in 1 MiB, which nvlist_destroy
+//     frees by recursion on the stack of the connection's thread (2 MiB;
+//     enough on 14.4/amd64, by the size of the frames only);
+//   - two fields that refer to one descriptor, which is then closed
+//     twice — as is every descriptor of a request that fails to unpack —
+//     and by the second time its number may be another connection's;
+//   - descriptors no field refers to, which nobody closes.
+// A request is flat, so crated reads it here. Fields (bsd_nvpair.c):
+//
+//     uint8_t  type
+//     uint16_t namesize   (with the NUL)
+//     uint64_t datasize
+//     uint64_t nitems     (arrays only)
+//     name, data
+//
+// Integers are in the sender's byte order (NvlistHeader::bigEndian).
+struct NvlistRequest {
+  FieldMap fields;                              // strings, numbers, bools
+  std::map<std::string, unsigned> descriptors;  // field -> index of the descriptor
+};
+
+// `buf` is the `h.size` bytes after the header. Returns "" and fills
+// `out` when they are fields of type string, number, bool or descriptor,
+// each name once, and each of the h.descriptors announced ones is
+// referred to by exactly one field; otherwise the reason (it holds
+// nothing of the peer's text).
+std::string parseNvlistRequest(const unsigned char *buf, size_t len,
+                               const NvlistHeader &h, NvlistRequest &out);
 
 // --- Verb routing ---
 
