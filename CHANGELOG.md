@@ -46,6 +46,15 @@ open in crated until it had none left.
 - Unit tests `nvlist_request_parse`, `nvlist_request_rejects`. Smoke
   check `wire`, with `tests/smoke/privops-raw.c` for the requests
   `nvlist_send` does not make.
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - On the code of 1.1.144, with `tests/smoke/repro` naming `wire`, the
+    run was green and reproduced two faults. A tenant's 100 KiB request
+    got no answer to its verb in 30 s, and ten requests with three stray
+    descriptors each took crated's open descriptors from 14 to 44. The
+    26000 nested nvlists were freed, and crated ran on.
+  - On the fix, the 100 KiB request was answered at once (404, no such
+    verb), crated's descriptors stayed at 14, and the nested request got
+    400. `crate console` (descriptors over the same socket) still works.
 
 ## [1.1.144] — 2026-12-21
 
