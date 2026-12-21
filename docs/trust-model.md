@@ -226,7 +226,11 @@ made it — and since 1.1.43 the daemon resolves it through an
 **iface→owner registry** (`lib/iface_owner_registry.*`, persisted at
 `/var/db/crate/iface_owners.tsv`): both halves are recorded at
 `create_epair` for the peer uid, forgotten at `teardown_iface`, and
-reconciled against the host's live interface list. A per-user caller
+reconciled against the host's live interface list. *1.1.146:* an entry
+is for one epair, not for any of its name: it keeps the boot and the
+uptime at which the kernel attached the pair, and one made again under
+the number of a pair destroyed outside crated is not its old owner's.
+A per-user caller
 may name only epair halves: another operator's half is `403`
 (`DenyForeignIface`), a host interface by name (`em0`, `bridge0`,
 `vlan…`) is `403` (`DenyHostIface`) — the "move any host NIC into my

@@ -100,13 +100,6 @@ The bhyve/VM track is in TODO2.
   such a pair comes back from its jail's vnet as before — under the name
   the jail's root gave its half, which the kernel does not check against
   the host's (if_vmove) — until crate(1) tears it down.
-* (LOW, left open by 1.1.143) the interface owner registry knows an
-  epair by its name and holds it live while an interface of that name
-  is there (lib/iface_owner_registry.cpp dropIfStaleLocked_): one
-  destroyed outside crated (root's `ifconfig ... destroy`) keeps its
-  owner until a lookup or a create_epair finds the name gone, and an
-  epair made again under that number before then is the old owner's to
-  configure. The kernel reuses both the name and the interface index.
 * (LOW, left open by 1.1.133) set_iface_mac refuses a MAC another
   interface of the host has or a bridge has learned on another port, at
   the time of the call: a station that has not sent anything yet (or

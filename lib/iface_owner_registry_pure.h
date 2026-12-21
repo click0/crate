@@ -14,9 +14,10 @@
 // Pure: in-memory map + stable on-disk text form. The side-effectful
 // wrapper (file I/O, mutex, live probe) is lib/iface_owner_registry.{h,cpp}.
 //
-// On-disk format: one entry per line, two tab-separated columns:
+// On-disk format: one entry per line, two or (1.1.146) three
+// tab-separated columns:
 //
-//     <ifname>\t<uid>\n
+//     <ifname>\t<uid>[\t<stamp>]\n
 //
 // Blank lines and lines starting with `#` are ignored; any other
 // malformed line fails the whole parse (fail closed, like the jid file).
@@ -30,8 +31,21 @@
 
 namespace IfaceOwnerRegistryPure {
 
-// ifname -> operator uid. std::map keeps the serialized form stable.
-using EntryMap = std::map<std::string, uint32_t>;
+// 1.1.146: `stamp` tells the epair from another of its name (the kernel
+// gives a freed unit, and its interface index, to the next epair). It is
+// what the probe said of the host half when the pair was recorded; ""
+// when not known, as in a file from before 1.1.146.
+struct Entry {
+  uint32_t    uid = 0;
+  std::string stamp;
+  bool operator==(const Entry &o) const { return uid == o.uid && stamp == o.stamp; }
+};
+
+// ifname -> entry. std::map keeps the serialized form stable.
+using EntryMap = std::map<std::string, Entry>;
+
+// 1.1.146: a stamp as the file keeps it: 1..64 of [0-9a-z.-].
+bool isStamp(const std::string &s);
 
 std::string serialize(const EntryMap &entries);
 bool parse(const std::string &text, EntryMap &out, std::string &err);
@@ -52,12 +66,20 @@ std::string peerHalf(const std::string &name);
 // so its liveness is that of the pair.
 std::string hostHalf(const std::string &name);
 
-// Drop every entry whose pair is gone. `isLive(ifname)` is the daemon's
-// probe (true iff the interface exists on the host); it is asked about
-// hostHalf(entry) so both halves share one answer. Returns the number
-// of entries erased.
-using LiveProbe = std::function<bool(const std::string &ifname)>;
-size_t reconcile(EntryMap &entries, const LiveProbe &isLive);
+// The daemon's probe: the stamp of the host's interface of that name, ""
+// when there is none (1.1.146; up to 1.1.145 a bool, whether it exists).
+// It is asked about hostHalf(entry), so both halves share one answer.
+using LiveProbe = std::function<std::string(const std::string &ifname)>;
+
+// 1.1.146: is the interface stamped `live` the one the entry is for? One
+// with no stamp goes by its name, and takes the stamp found now, so that
+// the next epair of that name is told apart.
+bool holds(Entry &e, const std::string &live);
+
+// Drop every entry whose pair is gone. Returns the number of entries
+// erased; `stamped`, when given, whether an entry took a stamp (the file
+// is to be written).
+size_t reconcile(EntryMap &entries, const LiveProbe &probe, bool *stamped = nullptr);
 
 // 1.1.124: the epair pairs `uid` holds (counted by their host half).
 size_t pairsOwnedBy(const EntryMap &entries, uint32_t uid);
