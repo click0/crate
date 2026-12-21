@@ -688,6 +688,27 @@ root gave it, which the kernel does not check against the host's.
 .Nm
 keeps which pair went into which jail in memory; after a restart such a
 pair comes back as before.
+Since 1.1.142
+.Ar destroy_jail
+runs
+.Li jail -f /dev/null -r
+.Pq or Fl R :
+.Xr jail 8
+read
+.Pa /etc/jail.conf
+for
+.Fl r ,
+and a jail named like an entry there was stopped as that entry \(em the
+entry's
+.Cm exec.prestop
+and
+.Cm exec.poststop
+ran on the host, its addresses came off the host's interfaces.
+An interface name may not start with
+.Ql - ,
+which
+.Xr ifconfig 8
+reads as an option.
 The privops audit of 1.1.126 lists what is still open in TODO \(sc1.
 .El
 .Sh SEE ALSO

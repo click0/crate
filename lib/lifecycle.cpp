@@ -513,7 +513,8 @@ bool stopCrate(const Args &args) {
       }
     } else {
       try {
-        Util::execCommand({CRATE_PATH_JAIL, "-r", std::to_string(jail->jid)},
+        // 1.1.142: reading no /etc/jail.conf (RunPure::jailRemoveArgv)
+        Util::execCommand(RunPure::jailRemoveArgv(std::to_string(jail->jid), /*force=*/false),
           "force remove jail");
       } catch (...) {}
     }

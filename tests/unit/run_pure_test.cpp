@@ -5,6 +5,7 @@
 #include <string>
 
 #include "run_pure.h"
+#include "pathnames.h"   // 1.1.142: CRATE_PATH_JAIL
 
 ATF_TEST_CASE_WITHOUT_HEAD(argsToString_empty);
 ATF_TEST_CASE_BODY(argsToString_empty)
@@ -602,8 +603,27 @@ ATF_TEST_CASE_BODY(healthcheck_probe_and_verdict)
   ATF_REQUIRE_EQ(RunPure::healthcheckFailureLimit(0), 1u);
 }
 
+// 1.1.142: jail(8) -r reads /etc/jail.conf unless told another file; a
+// jail named like an entry there was stopped as that entry
+ATF_TEST_CASE_WITHOUT_HEAD(jail_remove_reads_no_jail_conf);
+ATF_TEST_CASE_BODY(jail_remove_reads_no_jail_conf) {
+	auto v = RunPure::jailRemoveArgv("smoke_pid42", false);
+	ATF_REQUIRE_EQ(v.size(), (size_t)5);
+	ATF_REQUIRE_EQ(v[0], std::string(CRATE_PATH_JAIL));
+	ATF_REQUIRE_EQ(v[1], std::string("-f"));
+	ATF_REQUIRE_EQ(v[2], std::string("/dev/null"));
+	ATF_REQUIRE_EQ(v[3], std::string("-r"));
+	ATF_REQUIRE_EQ(v[4], std::string("smoke_pid42"));
+	auto f = RunPure::jailRemoveArgv("7", true);
+	ATF_REQUIRE_EQ(f[1], std::string("-f"));
+	ATF_REQUIRE_EQ(f[2], std::string("/dev/null"));
+	ATF_REQUIRE_EQ(f[3], std::string("-R"));
+	ATF_REQUIRE_EQ(f[4], std::string("7"));
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+	ATF_ADD_TEST_CASE(tcs, jail_remove_reads_no_jail_conf);   // 1.1.142
   ATF_ADD_TEST_CASE(tcs, healthcheck_probe_and_verdict);
 	ATF_ADD_TEST_CASE(tcs, jail_is_container);
 	ATF_ADD_TEST_CASE(tcs, console_argv);

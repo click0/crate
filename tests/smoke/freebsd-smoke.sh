@@ -66,11 +66,11 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # fix is first run on the old code, to see that it catches the bug; up to
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
-# quotas, rctlname, macs, tmpfs, vnetback, counts, cpus, caps) runs those checks the
-# other way round: a check that sees the bug passes with "reproduced",
-# one that sees the fix fails. A check that cannot tell (it broke) fails
-# either way. The file goes with the fix; release.yml refuses a tree that
-# has it.
+# quotas, rctlname, macs, tmpfs, jailconf, vnetback, counts, cpus, caps)
+# runs those checks the other way round: a check that sees the bug passes
+# with "reproduced", one that sees the fix fails. A check that cannot tell
+# (it broke) fails either way. The file goes with the fix; release.yml
+# refuses a tree that has it.
 REPRO=tests/smoke/repro
 reproing() { [ -f "$REPRO" ] && sed 's/#.*//' "$REPRO" | awk '{ print $1 }' | grep -qx "$1"; }
 # vulnerable <check> <what>: the check saw the bug
@@ -404,6 +404,42 @@ rctlname() {
     vulnerable rctlname "crate info / stats read jail $_rn by its jid:$_rtook"
   else
     fixed rctlname
+  fi
+}
+
+# jailconf: 1.1.142 — removing a tenant's jail reads no /etc/jail.conf.
+# Up to 1.1.141 destroy_jail without force ran `jail -r NAME`, and jail(8)
+# loads /etc/jail.conf for -r: a running jail named like an entry there
+# was stopped as that entry — its exec.prestop and exec.poststop ran on
+# the host, its mounts were unmounted, its addresses taken off the host's
+# interfaces. A tenant names its jails. For the check root puts an entry
+# smokejc with two marking hooks in /etc/jail.conf; as the tenant, through
+# privops-req, in its tree: create_jail smokejc, then destroy_jail.
+jailconf() {
+  _t=/var/run/crate/$(id -u)/jailconf-smoke _jc=/etc/jail.conf _jm=$D/user/jailconf
+  say "destroy_jail of $(id -un)'s jail smokejc, with an entry smokejc in $_jc"
+  rm -f "$_jm.prestop" "$_jm.poststop"
+  _jkeep=
+  if sudo -n test -e "$_jc"; then _jkeep=$D/jail.conf.smoke; sudo -n cp -p "$_jc" "$_jkeep"; fi
+  printf 'smokejc {\n    exec.prestop = "touch %s.prestop";\n    exec.poststop = "touch %s.poststop";\n}\n' \
+    "$_jm" "$_jm" | sudo -n tee -a "$_jc" > /dev/null
+  mkdir -p "$_t/j"
+  _r=$(req verb=create_jail name=smokejc path="$_t/j")
+  echo "create_jail smokejc: $_r"
+  _d=
+  [ "$(st "$_r")" != 200 ] || { _d=$(req verb=destroy_jail name=smokejc); echo "destroy_jail smokejc: $_d"; }
+  if [ -n "$_jkeep" ]; then sudo -n mv "$_jkeep" "$_jc"; else sudo -n rm -f "$_jc"; fi
+  rm -r "$_t"
+  [ "$(st "$_r")" = 200 ] || fail "create_jail smokejc from $(id -un): $_r"
+  [ "$(st "$_d")" = 200 ] || fail "destroy_jail smokejc from $(id -un): $_d"
+  ! jls -j smokejc > /dev/null 2>&1 || fail "smokejc is still there after destroy_jail"
+  _jran=
+  for _h in prestop poststop; do [ ! -e "$_jm.$_h" ] || _jran="$_jran exec.$_h"; done
+  rm -f "$_jm.prestop" "$_jm.poststop"
+  if [ -n "$_jran" ]; then
+    vulnerable jailconf "removing $(id -un)'s jail smokejc ran $_jc's entry smokejc:$_jran"
+  else
+    fixed jailconf
   fi
 }
 
@@ -796,6 +832,7 @@ user)
   run_and_stop "/var/run/crate/$(id -u)" "/var/run/crate/$(id -u)/logs/$NAME/console.log" "$D/user/run.log"
   macs
   tmpfs
+  jailconf  # 1.1.142
   counts
   cpus      # 1.1.140
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella

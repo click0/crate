@@ -50,6 +50,16 @@ std::string validateCrateFileJailName(const std::string &crateFile);
 std::string jailXnamePidSuffix(long pid);
 bool jailXnameHasPid(const std::string &jailName, long pid);
 
+// 1.1.142: `jail -f /dev/null -r|-R <target>` — remove a running jail by
+// name or jid without reading /etc/jail.conf. Without -f, jail(8) -r
+// loads it and stops a jail its name matches an entry of as that entry
+// (usr.sbin/jail/state.c start_state, find_jail): the entry's
+// exec.prestop / exec.poststop on the host, its mounts unmounted, its
+// ip4.addr / ip6.addr taken off the host's interface. A tenant names its
+// jails, so it could have the host run an operator's teardown. crate
+// keeps nothing in jail.conf. `force`: -R (no stop.timeout grace).
+std::vector<std::string> jailRemoveArgv(const std::string &target, bool force);
+
 // 1.1.70: the container name a kernel jail name was composed from —
 // "web_pid4242" -> "web". The spec registry, /var/run/crate/<name>.crate
 // and the control socket's start all speak container names, while the

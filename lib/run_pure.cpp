@@ -5,6 +5,9 @@
 #include "util.h"   // Util::shellQuote, Util::toUInt, Util::filePathToBareName
 #include "name_limits.h"
 #include "warm_pure.h"
+#include "pathnames.h"   // 1.1.142: CRATE_PATH_JAIL (jailRemoveArgv)
+
+#include <paths.h>       // 1.1.142: _PATH_DEVNULL
 
 #include <cctype>
 #include <cstdlib>
@@ -58,6 +61,10 @@ std::string validateCrateFileJailName(const std::string &crateFile) {
            + std::to_string(NameLimits::kJailName) + " chars) before the "
            "first '.', or run it with --warm-base/--name";
   return "";
+}
+
+std::vector<std::string> jailRemoveArgv(const std::string &target, bool force) {
+  return {CRATE_PATH_JAIL, "-f", _PATH_DEVNULL, force ? "-R" : "-r", target};
 }
 
 std::string jailXnamePidSuffix(long pid) {
