@@ -87,7 +87,14 @@ verbs** (`create_jail`, `destroy_jail`, `attach_zfs`, `set_rctl`,
   not scoped to pools (none listed, or `*`) or from the unix socket
   (`hostWideRefusal()`, `daemon/auth.cpp`): an `admin` token with
   `pools` — a tenant's — ran every verb here as uid 0, past the
-  per-user gate.
+  per-user gate. *1.1.143:* what the libnv path does around a verb is
+  done here too (`AroundVerb`, `daemon/privops_handlers.cpp`):
+  `apply_devfs_rules` claims its ruleset and is refused one another
+  uid's live jail runs with, `destroy_jail` gives back the jail's
+  firewall lease and drops its owner entry, `teardown_iface` the
+  epair's. Up to 1.1.142 the admin could refill a tenant's ruleset
+  here, and an epair made again under the number of one torn down here
+  was its old owner's to configure.
 - **libnv `AF_UNIX` socket (0.9.14).** Group-gated: the listener
   `chmod`s the socket to its mode and `chown`s it `root:<group>`
   (`openListener()`, `daemon/privops_listener.cpp`; default mode `0660`,
@@ -190,7 +197,10 @@ differs by transport:
   jail with `jail -f /dev/null -r`. `jail -r` read `/etc/jail.conf`,
   and a tenant's jail named like an entry there was stopped as that
   entry: the entry's `exec.prestop` / `exec.poststop` ran on the host
-  and its addresses came off the host's interfaces.
+  and its addresses came off the host's interfaces. *1.1.143:* a jail
+  or epair removed through crated leaves the owner registries whoever
+  removed it; root's `destroy_jail` and `teardown_iface` left the
+  tenant's entry behind.
 
 The remaining verbs still pass the gate: **genuinely host-global**
 verbs (`set_iface_up`, `create_epair`) act on shared host state with no

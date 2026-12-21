@@ -53,6 +53,7 @@
 
 #include "privops_pure.h"
 
+#include <map>      // 1.1.143: fieldsAroundVerb
 #include <string>
 #include <vector>   // 1.1.96: redactForeignPaths
 
@@ -290,6 +291,14 @@ DispatchResult parseValidateAndDispatch(PrivOpsPure::Verb v,
 // whitespace or one of ' " ) , ; : ]'.
 std::string redactForeignPaths(const std::string &text,
                                const std::vector<std::string> &keepPrefixes);
+
+// 1.1.143: the fields of a JSON request that the steps around a verb's
+// handler read (crated's owner registries, its devfs ruleset claims, its
+// firewall leases), in the form the libnv transport gives them
+// (PrivOpsNvPure::FieldMap): name, path, ifname and mount_path as they
+// are, ruleset in decimal. A field that is absent or not of its type is
+// left out; the verb's own parser refuses the request then.
+std::map<std::string, std::string> fieldsAroundVerb(const std::string &body);
 
 // Generic 500 / 404 wrapper. Used by handlers when an upstream call
 // fails (rctl(8) returns non-zero, jail-not-found, etc.). The

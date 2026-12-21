@@ -86,7 +86,15 @@ privileged operations to crated(8)»*).
   *1.1.131:* лише з токеном без обмеження пулами (без `pools` або з `*`)
   чи з unix-сокета (`hostWideRefusal()`, `daemon/auth.cpp`): `admin`-токен
   з `pools` — токен тенанта — виконував тут кожен верб як uid 0, повз
-  per-user гейт.
+  per-user гейт. *1.1.143:* те, що шлях libnv робить навколо верба,
+  робиться й тут (`AroundVerb`, `daemon/privops_handlers.cpp`):
+  `apply_devfs_rules` резервує свій набір правил і отримує відмову на
+  набір, з яким працює живий jail іншого uid, `destroy_jail` звільняє
+  firewall-lease jail-у й прибирає запис про його власника,
+  `teardown_iface` — запис про власника epair. До 1.1.142 адмін міг тут
+  перезаповнити набір правил тенанта, а epair, створений знову під
+  номером тієї, що тут прибрали, лишався в розпорядженні її колишнього
+  власника.
 - **libnv `AF_UNIX` сокет (0.9.14).** Gated по групі: лістенер робить
   `chmod` сокета до його mode і `chown` на `root:<group>`
   (`openListener()`, `daemon/privops_listener.cpp`; типовий mode `0660`,
@@ -188,7 +196,9 @@ privileged operations to crated(8)»*).
   `jail -f /dev/null -r`. `jail -r` читав `/etc/jail.conf`, і jail
   тенанта з іменем запису звідти зупинявся як той запис: його
   `exec.prestop` / `exec.poststop` виконувались на хості, а його адреси
-  знімались з інтерфейсів хоста.
+  знімались з інтерфейсів хоста. *1.1.143:* jail чи epair, прибрані
+  через crated, зникають із реєстрів власників, хоч би хто їх прибрав;
+  `destroy_jail` і `teardown_iface` від root лишали запис тенанта.
 
 Решта вербів проходить гейт: **справді host-global** верби
 (`set_iface_up`, `create_epair`) діють на спільний host-стан без

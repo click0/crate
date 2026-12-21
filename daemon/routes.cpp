@@ -1285,6 +1285,9 @@ static void handlePrivOp(const httplib::Request &req, httplib::Response &res,
   // and the bearer-token API doesn't carry uid. Per-user audit
   // wiring lights up in 0.9.14 alongside uid plumbing; for now
   // dispatchPrivOp's audit hook is a no-op when uid==0.
+  // 1.1.143: the rest of what the privops socket does around a verb
+  // runs there too (the devfs ruleset claim, the owner registries, the
+  // firewall lease of a removed jail).
   auto result = Crated::dispatchPrivOp(v, req.body,
                                        config.rootlessPerUser, 0);
   res.status = result.status;

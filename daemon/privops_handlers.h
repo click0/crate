@@ -48,6 +48,12 @@ namespace Crated {
 // uid plumbing through cpp-httplib lands in 0.9.14 alongside the
 // default flip; 0.9.13 wires the contract so test harnesses and
 // the control_socket plane can drive it today.
+//
+// 1.1.143: the steps the libnv transport runs around a verb's handler
+// run here too — the devfs ruleset claim of apply_devfs_rules (and its
+// refusal of a set another uid's live jail uses), the owner registries,
+// the firewall lease of a removed jail. The admin's HTTP path skipped
+// them up to 1.1.142.
 PrivOpsWirePure::DispatchResult dispatchPrivOp(PrivOpsPure::Verb v,
                                                 const std::string &body,
                                                 bool rootlessPerUser = false,
@@ -64,7 +70,8 @@ PrivOpsWirePure::DispatchResult dispatchPrivOp(PrivOpsPure::Verb v,
 // existing /api/v1/privops/:verb consumers) while adding the
 // new transport. A future release can fold both into a single
 // std::variant-based dispatch if the duplication becomes a
-// real cost.
+// real cost. 1.1.143: the steps around the handler are shared
+// (privops_handlers.cpp AroundVerb); the per-verb switches are not.
 // 1.1.40: the stdio descriptors an exec_in_jail request carried over
 // the libnv socket (taken out of the request nvlist by the listener).
 // -1 = not supplied. The listener owns and closes them after dispatch;

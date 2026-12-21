@@ -4,6 +4,7 @@
 
 #include <atf-c++.hpp>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -953,8 +954,39 @@ ATF_TEST_CASE_BODY(redact_foreign_paths) {
       std::string("<path>"));
 }
 
+// 1.1.143: the admin's HTTP request, in the form the libnv transport
+// gives the steps around a verb (registries, devfs claims, leases).
+ATF_TEST_CASE_WITHOUT_HEAD(fields_around_verb);
+ATF_TEST_CASE_BODY(fields_around_verb) {
+  using Fields = std::map<std::string, std::string>;
+
+  // apply_devfs_rules: the ruleset in decimal, the mount as it is; the
+  // rest of the request is the verb's own
+  ATF_REQUIRE(fieldsAroundVerb("{\"ruleset\":59321,\"mount_path\":\"/var/run/x/dev\","
+                               "\"argc\":1,\"rule0\":\"hide\"}")
+              == (Fields{{"mount_path", "/var/run/x/dev"}, {"ruleset", "59321"}}));
+  // destroy_jail, create_jail, teardown_iface
+  ATF_REQUIRE(fieldsAroundVerb("{\"name\":\"smokeadm\",\"force\":true}")
+              == (Fields{{"name", "smokeadm"}}));
+  ATF_REQUIRE(fieldsAroundVerb("{\"name\":\"a_pid7\",\"path\":\"/j/a\"}")
+              == (Fields{{"name", "a_pid7"}, {"path", "/j/a"}}));
+  ATF_REQUIRE(fieldsAroundVerb("{\"ifname\":\"epair5a\"}") == (Fields{{"ifname", "epair5a"}}));
+  // escapes decoded, as the verb's parser reads them
+  ATF_REQUIRE(fieldsAroundVerb("{\"name\":\"a\\\"b\"}") == (Fields{{"name", "a\"b"}}));
+
+  // absent, or not of its type: left out
+  ATF_REQUIRE(fieldsAroundVerb("{}").empty());
+  ATF_REQUIRE(fieldsAroundVerb("").empty());
+  ATF_REQUIRE(fieldsAroundVerb("{\"name\":7,\"ifname\":true}").empty());
+  ATF_REQUIRE(fieldsAroundVerb("{\"ruleset\":\"59321\"}").empty());
+  ATF_REQUIRE(fieldsAroundVerb("{\"ruleset\":-1}").empty());
+  ATF_REQUIRE(fieldsAroundVerb("{\"ruleset\":4294967296}").empty());
+  ATF_REQUIRE(fieldsAroundVerb("{\"ruleset\":1.5}").empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, redact_foreign_paths);
+  ATF_ADD_TEST_CASE(tcs, fields_around_verb);
   ATF_ADD_TEST_CASE(tcs, extract_string_present_absent_wrong_type);
   ATF_ADD_TEST_CASE(tcs, extract_string_decodes_escapes);
   ATF_ADD_TEST_CASE(tcs, extract_string_unterminated);

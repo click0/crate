@@ -741,6 +741,19 @@ std::string redactForeignPaths(const std::string &text,
   return out;
 }
 
+// 1.1.143
+std::map<std::string, std::string> fieldsAroundVerb(const std::string &body) {
+  std::map<std::string, std::string> out;
+  for (const char *key : {"name", "path", "ifname", "mount_path"}) {
+    std::string v;
+    if (extractStringField(body, key, v) == kPresent) out[key] = v;
+  }
+  unsigned ruleset = 0;
+  if (extractUnsignedField(body, "ruleset", ruleset) == kPresent)
+    out["ruleset"] = std::to_string(ruleset);
+  return out;
+}
+
 std::string formatHandlerError(const std::string &kind,
                                const std::string &reason) {
   std::ostringstream o;

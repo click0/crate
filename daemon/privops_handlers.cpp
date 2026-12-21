@@ -2185,8 +2185,10 @@ void settleDevfsRuleset(unsigned ruleset, uint32_t uid, const std::string &mount
 }
 
 // Update the jid->owner registry after a successful create_jail /
-// destroy_jail dispatch (libnv path only — uid==0 on HTTP means we
-// don't know which operator to credit, so the registry stays untouched).
+// destroy_jail dispatch. A create is credited to a caller with a uid:
+// root's (uid 0 — root on the socket, the admin's HTTP) stays unknown.
+// 1.1.143: a destroy is forgotten whoever sent it — root's left the
+// tenant's entry until a lookup found it stale.
 // Errors persisting the registry are logged but do NOT fail the verb:
 // the jail is already up (or already gone), and losing the registry
 // entry only weakens authz for *this* jail until the next restart's
@@ -2195,7 +2197,7 @@ void settleDevfsRuleset(unsigned ruleset, uint32_t uid, const std::string &mount
 void maybeUpdateJidOwnerRegistry(Verb v, uint32_t uid,
                                   const PrivOpsNvPure::FieldMap &m,
                                   int status, unsigned preDestroyJid) {
-  if (!g_jidOwnerRegistry || uid == 0) return;
+  if (!g_jidOwnerRegistry) return;
   if (status < 200 || status >= 300)  return;
 
   auto field = [&m](const char *key) -> std::string {
@@ -2204,6 +2206,7 @@ void maybeUpdateJidOwnerRegistry(Verb v, uint32_t uid,
   };
 
   if (v == Verb::CreateJail) {
+    if (uid == 0) return;
     std::string name = field("name");
     std::string path = field("path");
     if (name.empty()) return;          // validator already rejected this
@@ -2245,13 +2248,17 @@ void maybeUpdateJidOwnerRegistry(Verb v, uint32_t uid,
 // teardown_iface forgets the pair. uid 0 (HTTP/admin) is not recorded —
 // like jails, root-made epairs stay "unknown" and get the bootstrap
 // Allow (they predate or sit outside the per-user model).
+// 1.1.143: the pair is forgotten whoever tore it down. Root's
+// teardown_iface (the admin's HTTP above all) left the tenant the owner
+// of the name, and an epair made again under that number — root's —
+// was the tenant's to configure.
 void maybeUpdateIfaceOwnerRegistry(Verb v, uint32_t uid,
                                    const PrivOpsNvPure::FieldMap &m,
                                    const DispatchResult &result) {
-  if (!g_ifaceOwnerRegistry || uid == 0) return;
+  if (!g_ifaceOwnerRegistry) return;
   if (result.status < 200 || result.status >= 300) return;
   try {
-    if (v == Verb::CreateEpair) {
+    if (v == Verb::CreateEpair && uid > 0) {
       std::string a, b;
       if (PrivOpsWirePure::extractStringField(result.body, "a", a) == PrivOpsWirePure::kPresent &&
           PrivOpsWirePure::extractStringField(result.body, "b", b) == PrivOpsWirePure::kPresent)
@@ -2355,6 +2362,76 @@ DispatchResult restoreJailCap(const PrivOpsPure::ClearRctlReq &r, const RetunePu
   return {200, PrivOpsWirePure::formatClearRctlSuccess(r.jid, r.key)};
 }
 
+// 1.1.143: the steps around a verb's handler, for both transports — the
+// privops socket (dispatchPrivOpFromMap) and the admin's HTTP
+// (dispatchPrivOp). Up to 1.1.142 the HTTP path ran the handler alone:
+// its apply_devfs_rules claimed no ruleset and could refill the one a
+// tenant's live jail runs with, its destroy_jail left the jail's firewall
+// lease and owner entry behind, its teardown_iface the epair's owner.
+// What the steps carry from before the handler to after it:
+struct AroundVerb {
+  unsigned devfsRuleset = 0;        // 1.1.70: the set apply_devfs_rules refills
+  std::string devfsMount;           // and the mount it is for (1.1.129: in the caller's view)
+  bool devfsReserved = false;       // 1.1.93: claimed; settled after the handler
+  DevfsClaimsPure::Undo devfsUndo;
+  unsigned preDestroyJid = 0;       // 1.1.36: destroy_jail's jail, before it goes
+};
+
+// Before the gate: what apply_devfs_rules names.
+void readDevfsTarget(Verb v, const PrivOpsNvPure::FieldMap &m, uint32_t uid, bool perUser,
+                     AroundVerb &a) {
+  if (v != Verb::ApplyDevfsRules) return;
+  auto rs = m.find("ruleset");
+  auto mp = m.find("mount_path");
+  if (rs != m.end()) {
+    try { a.devfsRuleset = static_cast<unsigned>(std::stoul(rs->second)); }
+    catch (...) { a.devfsRuleset = 0; }   // -> outside the private range, denied
+  }
+  // 1.1.129: where the jail's devfs is — the caller's view
+  if (mp != m.end()) a.devfsMount = inView(mp->second, uid, perUser);
+}
+
+// 1.1.70: a caller the gate does not judge (root, the admin's HTTP, or
+// no per-user split) — the set is still claimed, so a tenant cannot take
+// it over while this jail lives. 1.1.93: but a set another uid's live
+// jail uses is refused here too — root's crate run steps to the next
+// number instead of emptying it.
+std::optional<DispatchResult> reserveUngated(Verb v, uint32_t uid, AroundVerb &a) {
+  if (v != Verb::ApplyDevfsRules) return std::nullopt;
+  auto rv = reserveDevfsRuleset(a.devfsRuleset, uid, a.devfsMount, /*unlimited=*/true, a.devfsUndo);
+  if (rv != DevfsClaimsPure::Reserve::Ok)
+    return DispatchResult{403, PrivOpsWirePure::formatHandlerError(
+                                   "forbidden", PrivOpsAuthzPure::decisionReason(
+                                       PrivOpsAuthzPure::Decision::DenyForeignDevfsRuleset))};
+  a.devfsReserved = true;
+  return std::nullopt;
+}
+
+// 1.1.36: destroy_jail forgets the registry entry by JID, resolved from
+// the name BEFORE the jail is removed (the kernel name->jid mapping is
+// gone afterwards). forgetByName stays as the fallback for a jail that
+// vanished between this lookup and the handler.
+unsigned destroyJidOf(Verb v, const PrivOpsNvPure::FieldMap &m) {
+  if (v != Verb::DestroyJail) return 0;
+  auto it = m.find("name");
+  if (it == m.end() || it->second.empty()) return 0;
+  if (auto j = JailQuery::getJailByName(it->second); j && j->jid > 0)
+    return static_cast<unsigned>(j->jid);
+  return 0;
+}
+
+// After the handler.
+void afterVerb(Verb v, bool rootlessPerUser, uint32_t uid, const PrivOpsNvPure::FieldMap &m,
+               const DispatchResult &result, const AroundVerb &a) {
+  if (a.devfsReserved)   // 1.1.93
+    settleDevfsRuleset(a.devfsRuleset, uid, a.devfsMount, a.devfsUndo,
+                       result.status >= 200 && result.status < 300);
+  maybeWritePerUserAudit(rootlessPerUser, uid, v, result.status);
+  maybeUpdateJidOwnerRegistry(v, uid, m, result.status, a.preDestroyJid);
+  maybeUpdateIfaceOwnerRegistry(v, uid, m, result);
+  maybeReleaseFwLease(v, result.status, a.preDestroyJid);   // 1.1.57
+}
+
 } // anon
 
 // 1.1.98: see privops_handlers.h.
@@ -2374,6 +2451,15 @@ size_t loadDevfsClaims(const std::string &path) {
 
 DispatchResult dispatchPrivOp(Verb v, const std::string &body,
                               bool rootlessPerUser, uint32_t operatorUid) {
+  // 1.1.143: the steps the privops socket runs around a verb, here too.
+  // No gate on this path (the admin's, uid 0): apply_devfs_rules claims
+  // its set as root's does on the socket.
+  const PrivOpsNvPure::FieldMap m = PrivOpsWirePure::fieldsAroundVerb(body);
+  AroundVerb a;
+  readDevfsTarget(v, m, operatorUid, rootlessPerUser && operatorUid > 0, a);
+  if (auto refused = reserveUngated(v, operatorUid, a)) return *refused;
+  a.preDestroyJid = destroyJidOf(v, m);
+
   DispatchResult result = [&]() -> DispatchResult {
   switch (v) {
     case Verb::SetRctl: {
@@ -2710,9 +2796,9 @@ DispatchResult dispatchPrivOp(Verb v, const std::string &body,
       return PrivOpsWirePure::parseValidateAndDispatch(v, body);
   }
   }();
-  // 0.9.13: per-user audit tail (best-effort; no-op for uid=0 /
-  // rootless off).
-  maybeWritePerUserAudit(rootlessPerUser, operatorUid, v, result.status);
+  // 0.9.13: the per-user audit tail (a no-op for uid 0 / rootless off);
+  // 1.1.143: and the rest of the steps after a handler
+  afterVerb(v, rootlessPerUser, operatorUid, m, result, a);
   return result;
 }
 
@@ -2727,23 +2813,12 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
   if (procDescOut) *procDescOut = -1;
 
   // 1.1.70: apply_devfs_rules names the ruleset it deletes and refills.
-  unsigned devfsRuleset = 0;
-  std::string devfsMount;
-  bool devfsReserved = false;          // 1.1.93: settle after the handler
-  DevfsClaimsPure::Undo devfsUndo;
+  // 1.1.143: the steps around the handler are the HTTP path's too.
+  AroundVerb a;
   // 1.1.96: a per-user caller's 5xx text is redacted to its own paths.
   bool redactErrors = false;
   std::vector<std::string> redactKeep;
-  if (v == Verb::ApplyDevfsRules) {
-    auto rs = m.find("ruleset");
-    auto mp = m.find("mount_path");
-    if (rs != m.end()) {
-      try { devfsRuleset = static_cast<unsigned>(std::stoul(rs->second)); }
-      catch (...) { devfsRuleset = 0; }   // -> outside the private range, denied
-    }
-    // 1.1.129: where the jail's devfs is — the caller's view
-    if (mp != m.end()) devfsMount = inView(mp->second, operatorUid, rootlessPerUser && operatorUid > 0);
-  }
+  readDevfsTarget(v, m, operatorUid, rootlessPerUser && operatorUid > 0, a);
 
   // 1.1.12 + 1.1.13: authorize-before-dispatch. The libnv transport
   // carries a real peer uid (getpeereid); when rootless per-user is on,
@@ -2845,7 +2920,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
     }
     // reclaim_iface_from_vnet carries both a jail name and an ifname.
     if (v == Verb::ReclaimIfaceFromVnet) req.ifname = field("ifname");
-    req.devfsRuleset = devfsRuleset;   // 1.1.70
+    req.devfsRuleset = a.devfsRuleset;   // 1.1.70
     PrivOpsAuthzPure::OwnerLookup lookup = g_jidOwnerRegistry
         ? g_jidOwnerRegistry->makeLookup()
         : PrivOpsAuthzPure::nullLookup();
@@ -2857,8 +2932,8 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
     PrivOpsAuthzPure::Decision dec =
         PrivOpsAuthzPure::authorize(v, req, env, lookup);
     if (dec == PrivOpsAuthzPure::Decision::Allow && v == Verb::ApplyDevfsRules) {
-      auto rv = reserveDevfsRuleset(devfsRuleset, operatorUid, devfsMount,
-                                    /*unlimited=*/false, devfsUndo);
+      auto rv = reserveDevfsRuleset(a.devfsRuleset, operatorUid, a.devfsMount,
+                                    /*unlimited=*/false, a.devfsUndo);
       if (rv == DevfsClaimsPure::Reserve::Taken)
         dec = PrivOpsAuthzPure::Decision::DenyForeignDevfsRuleset;   // lost a race
       else if (rv == DevfsClaimsPure::Reserve::QuotaExceeded)
@@ -2869,38 +2944,17 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
                          std::to_string(kMaxDevfsClaimsPerUid) +
                          " live private rulesets")};
       else
-        devfsReserved = true;
+        a.devfsReserved = true;
     }
     if (dec != PrivOpsAuthzPure::Decision::Allow) {
       return {403, PrivOpsWirePure::formatHandlerError(
                        "forbidden", PrivOpsAuthzPure::decisionReason(dec))};
     }
-  } else if (v == Verb::ApplyDevfsRules) {
-    // 1.1.70: not gated (root, or no per-user split) — still recorded, so
-    // a tenant cannot take over the set while this jail lives. 1.1.93:
-    // but a set another uid's live jail uses is refused here too — root's
-    // crate run steps to the next number instead of emptying it.
-    auto rv = reserveDevfsRuleset(devfsRuleset, operatorUid, devfsMount,
-                                  /*unlimited=*/true, devfsUndo);
-    if (rv != DevfsClaimsPure::Reserve::Ok)
-      return {403, PrivOpsWirePure::formatHandlerError(
-                       "forbidden", PrivOpsAuthzPure::decisionReason(
-                           PrivOpsAuthzPure::Decision::DenyForeignDevfsRuleset))};
-    devfsReserved = true;
+  } else if (auto refused = reserveUngated(v, operatorUid, a)) {   // 1.1.70, 1.1.93
+    return *refused;
   }
 
-  // 1.1.36: destroy_jail forgets the registry entry by JID, resolved
-  // from the name BEFORE the jail is removed (the kernel name->jid
-  // mapping is gone afterwards). forgetByName stays as the fallback
-  // for a jail that vanished between this lookup and the handler.
-  unsigned preDestroyJid = 0;
-  if (v == Verb::DestroyJail) {
-    auto it = m.find("name");
-    if (it != m.end() && !it->second.empty()) {
-      if (auto j = JailQuery::getJailByName(it->second); j && j->jid > 0)
-        preDestroyJid = static_cast<unsigned>(j->jid);
-    }
-  }
+  a.preDestroyJid = destroyJidOf(v, m);   // 1.1.36
 
   DispatchResult result = [&]() -> DispatchResult {
   switch (v) {
@@ -3103,7 +3157,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
       // lookup by name, does not resolve.
       std::string kernelName;   // 1.1.139: the name its rctl rules are on
       if (rootlessPerUser && operatorUid > 0) {
-        unsigned long long jid = preDestroyJid;
+        unsigned long long jid = a.preDestroyJid;
         if (jid == 0 && PrivOpsPure::allDigitsName(r.name))
           for (char c : r.name)
             if (jid <= 0x7fffffffull) jid = jid * 10 + (unsigned)(c - '0');
@@ -3390,9 +3444,6 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
   return {404,
           std::string("{\"error\":\"unknown or missing 'verb' field\"}")};
   }();
-  if (devfsReserved)   // 1.1.93
-    settleDevfsRuleset(devfsRuleset, operatorUid, devfsMount, devfsUndo,
-                       result.status >= 200 && result.status < 300);
   // 1.1.96: a failed command's text can name host paths outside the
   // tenant's slice; the tenant gets it with those replaced, crated's
   // log keeps the whole of it.
@@ -3401,10 +3452,7 @@ DispatchResult dispatchPrivOpFromMap(const PrivOpsNvPure::FieldMap &m,
               << " -> " << result.status << ": " << result.body << std::endl;
     result.body = PrivOpsWirePure::redactForeignPaths(result.body, redactKeep);
   }
-  maybeWritePerUserAudit(rootlessPerUser, operatorUid, v, result.status);
-  maybeUpdateJidOwnerRegistry(v, operatorUid, m, result.status, preDestroyJid);
-  maybeUpdateIfaceOwnerRegistry(v, operatorUid, m, result);
-  maybeReleaseFwLease(v, result.status, preDestroyJid);   // 1.1.57
+  afterVerb(v, rootlessPerUser, operatorUid, m, result, a);   // 1.1.143: shared with HTTP
   return result;
 }
 
