@@ -603,8 +603,11 @@ std::string isolationAnchorIface(const std::string &name) {
   return ifaceNameOk(iface) ? iface : "";
 }
 
-std::string composeEpairIsolation(const std::string &hostHalf, std::string &err) {
+std::string composeEpairIsolation(const std::string &hostHalf, std::string &err,
+                                  const std::string &poolBridge) {
   err.clear();
+  if (!poolBridge.empty())
+    if (err = validateExternalIface(poolBridge); !err.empty()) return "";
   unsigned unit = 0;
   if (!ifaceNameOk(hostHalf) || !RunPure::epairUnit(hostHalf, unit)
       || (hostHalf.back() != 'a' && hostHalf.back() != 'b')) {
@@ -629,6 +632,39 @@ std::string composeEpairIsolation(const std::string &hostHalf, std::string &err)
     << "block drop in quick on " << hostHalf << " inet6 all ! tagged CRATE_ISO6\n"
     << "block drop out quick on epair inet from " << ip4 << " to any\n"
     << "block drop out quick on epair inet6 from " << ip6 << " to any\n";
+  // 1.1.147: the jail's address is pinned above, and it is not on the
+  // bridge: what comes in there for it is another jail's
+  if (!poolBridge.empty())
+    o << "block drop out quick on " << poolBridge << " inet from " << ip4 << " to any\n"
+      << "block drop out quick on " << poolBridge << " inet6 from " << ip6 << " to any\n"
+      << "block drop in quick on " << poolBridge << " inet from any to " << ip4 << "\n"
+      << "block drop in quick on " << poolBridge << " inet6 from any to " << ip6 << "\n";
+  return o.str();
+}
+
+std::string composePoolIsolation(const std::string &poolBridge, const std::string &net4,
+                                 const std::string &net6, std::string &err) {
+  err.clear();
+  if (!ifaceNameOk(poolBridge)) {
+    err = "'" + poolBridge + "' cannot name an isolation anchor (a-z, 0-9)";
+    return "";
+  }
+  auto cidr = [](const std::string &s, bool v6) {
+    const auto slash = s.find('/');
+    if (slash == std::string::npos) return false;
+    const std::string addr = s.substr(0, slash), len = s.substr(slash + 1);
+    if (len.empty() || len.size() > 3 || len.find_first_not_of("0123456789") != std::string::npos
+        || std::stoul(len) > (v6 ? 128u : 32u))
+      return false;
+    return v6 ? NetAddrPure::isV6(addr) : NetAddrPure::isV4(addr);
+  };
+  if (!cidr(net4, false)) { err = "network_pool '" + net4 + "' is not an IPv4 network"; return ""; }
+  if (!net6.empty() && !cidr(net6, true)) { err = "network_pool6 '" + net6 + "' is not an IPv6 network"; return ""; }
+  std::ostringstream o;
+  o << "match in on " << poolBridge << " all tag CRATE_POOL\n"
+    << "block drop out quick on " << poolBridge << " inet from any to " << net4 << " tagged CRATE_POOL\n";
+  if (!net6.empty())
+    o << "block drop out quick on " << poolBridge << " inet6 from any to " << net6 << " tagged CRATE_POOL\n";
   return o.str();
 }
 

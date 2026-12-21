@@ -622,7 +622,7 @@ Since 1.1.128
 .Nm
 puts those rules itself on every epair half of such a caller that stays
 on the host while the other half is in a jail and that is on no bridge
-\(em ipfw rules 30000 to 39999 and pf anchors
+\(em ipfw rules 30000 to 39998 and pf anchors
 .Pa crate/-iso-<iface> ,
 whichever firewall is loaded
 \(em and takes them off when the half joins a bridge or goes;
@@ -636,6 +636,21 @@ IP stack
 and
 .Ar set_iface_inet_addr
 takes only the address crate numbers the epair half with.
+Since 1.1.147 the host does not forward between such jails through the
+.Ar network_pool
+bridge either: nothing that came in through the bridge goes back out
+through it to an address of the pool
+.Pq ipfw rule 39999, No pf anchor Pa crate/-iso-<bridge> ,
+and nothing passes between a routed epair of such a caller and the bridge,
+unless the host's default route leaves through it.
+Without ipfw and pf a jail still joins the pool and
+.Nm
+logs that nothing stands between them; the same with pf alone when its main
+ruleset lacks
+.Li anchor \(dqcrate/*\(dq
+or
+.Va net.link.bridge.pfil_bridge
+is 1.
 Since 1.1.126
 .Pa /var/run/crate/<uid>
 is a nosuid mount of its own,

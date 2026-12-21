@@ -1977,7 +1977,8 @@ Under a per-user
 .Xr crated 8 ,
 since 1.1.125, a tenant's jail is a
 .Cm private
-member of that bridge: it reaches its gateway, not another jail on it.
+member of that bridge: it reaches its gateway, not another jail on it,
+nor, since 1.1.147, through the gateway.
 A bridge crate created carries the pool's first address, the jail's
 gateway, and is removed when its last member leaves; under rootless
 .Xr crated 8

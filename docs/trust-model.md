@@ -326,7 +326,7 @@ remain uid-blind; the gate runs ahead of them.
 > (`crate/<jail>_u<uid>`). 1.1.128 made the data plane crated's own:
 > every epair half of a per-user caller that stays on the host while
 > its other half is in a jail, on no bridge, gets the anti-spoof and
-> no-jail-to-jail rules from crated itself (ipfw rules 30000..39999,
+> no-jail-to-jail rules from crated itself (ipfw rules 30000..39998,
 > pf anchors `crate/-iso-<iface>`) — 1.1.125 put them only on the epair
 > a `set_jail_fw` request named, so a tenant that named another one, or
 > moved a second epair into its jail, routed through the host as anyone.
@@ -388,6 +388,15 @@ remain uid-blind; the gate runs ahead of them.
 > `set_jail_cpuset` with a CPU outside it. A jail's root cannot widen
 > its own jail's root set. Before, a tenant's jail ran on every CPU of
 > the host, and `set_jail_cpuset` put it on any of them.
+> Since 1.1.147 the host does not forward between tenants' jails through
+> the `network_pool` bridge: not from one jail on it to another by way of
+> the pool's gateway, and not between a NAT-mode jail and the bridge
+> (ipfw rule 39999 and the rules of 1.1.128, or their pf anchors). It
+> needs ipfw or pf. With neither, or with pf alone and either no
+> `anchor "crate/*"` in its main ruleset or
+> `net.link.bridge.pfil_bridge` on, crated only logs that pool jails can
+> reach one another. A bridge listed in `rootless.bridges` has no such
+> rule.
 > 1.1.125 put the data plane between tenants in place: a NAT-mode jail
 > sends only from its own address and is not forwarded into another
 > jail's epair, and its epair is a `private` member of the shared

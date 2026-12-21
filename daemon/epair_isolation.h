@@ -34,6 +34,14 @@ std::string isolateEpair(const std::string &hostHalf);
 // Off again, for either half of the pair (by its unit). Best effort.
 void releaseEpair(const std::string &half);
 
+// 1.1.147: `bridge`, about to take a per-user caller's member. When it is
+// the network_pool bridge, the host stops forwarding between the jails on
+// it (IpfwJailPure::poolIsolation, AutoFwPure::composePoolIsolation); for
+// any other this does nothing. Without ipfw and pf the jails still join,
+// as they did, and crated's log says once that nothing stands between
+// them. "" or why the rules could not be put in place.
+std::string isolatePool(const std::string &bridge);
+
 // A per-user caller's own bridge.
 std::string isolateBridge(const std::string &bridge);
 void releaseBridge(const std::string &bridge);
@@ -44,7 +52,8 @@ bool isBridgeMember(const std::string &iface);
 bool onHost(const std::string &iface);
 
 // At crated's start: the rules, table entries and anchors of interfaces
-// that are gone.
-void reconcile();
+// that are gone. 1.1.147: and with a per-user split, the pool bridge's
+// when it is there already.
+void reconcile(bool perUser);
 
 }

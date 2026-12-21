@@ -350,7 +350,17 @@ std::string isolationAnchorIface(const std::string &name);
 // discovery, tagged CRATE_ISO6 by `match` rules), and nothing from its
 // address leaves through another epair. pf here has no received-on, so
 // the second part goes by the address the first part pins.
-std::string composeEpairIsolation(const std::string &hostHalf, std::string &err);
+// 1.1.147: with `poolBridge` ("" = none) nothing passes between the jail
+// and the network_pool bridge either (IpfwJailPure::epairIsolation).
+std::string composeEpairIsolation(const std::string &hostHalf, std::string &err,
+                                  const std::string &poolBridge = "");
+// 1.1.147: the pf side of IpfwJailPure::poolIsolation, in the anchor of
+// the pool bridge: what came in through the bridge is tagged CRATE_POOL
+// and does not go out through it to an address of the pool. Not for a
+// host with net.link.bridge.pfil_bridge on: pf then sees the frames the
+// bridge carries at layer 2 in and out on it as well.
+std::string composePoolIsolation(const std::string &poolBridge, const std::string &net4,
+                                 const std::string &net6, std::string &err);
 // A tenant's own bridge: nothing in through it reaches the host.
 std::string composeBridgeIsolation(const std::string &bridge, std::string &err);
 

@@ -6,6 +6,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.147] — 2026-12-21
+
+**No way from one tenant's jail to another's through the host (TODO §1
+LOW, left open by 1.1.125).** The jails of per-user callers are private
+members of the `network_pool` bridge, so nothing passes between them at
+layer 2, and a routed epair (a NAT-mode jail) did not reach another
+epair. But the host forwards: what a jail on the pool sent to its
+gateway went back out the bridge, to another tenant's jail there, and
+packets passed between a NAT-mode jail and the pool bridge, both ways.
+
+- **Pool to pool**: before a per-user caller's epair joins the
+  `network_pool` bridge, crated has the host drop what came in through
+  that bridge and would go out through it to an address of the pool
+  (`network_pool`, `network_pool6`). ipfw rule 39999, and pf anchor
+  `crate/-iso-<bridge>`; whichever firewall is loaded
+  (`IpfwJailPure::poolIsolation`, `AutoFwPure::composePoolIsolation`).
+  When crated starts and the bridge is there, it does the same.
+- **NAT to pool and back**: the rules crated puts on every routed epair
+  of such a caller (1.1.128) also drop what passes between it and the
+  pool bridge. Not when the host's own default route leaves through that
+  bridge: everything the jail sends goes that way. A NAT-mode jail
+  started before the upgrade gets these with its next `crate run`.
+- **Where nothing is dropped**: a pool jail still starts on a host with
+  neither ipfw nor pf, and on one with pf alone whose main ruleset has no
+  `anchor "crate/*"` or that has `net.link.bridge.pfil_bridge` on (the
+  default up to FreeBSD 13: pf cannot tell there what the host forwards
+  from what the bridge carries). crated's log says so once.
+- A tenant's own two jails on the pool do not reach each other this way
+  either; at layer 2 they have not since 1.1.125.
+- Unit tests `pool_isolation`, `pool_isolation_anchors`. Smoke check
+  `dataplane` (ipfw).
+- **Verified in CI (FreeBSD 14.4 smoke, ipfw).**
+  - On the code of 1.1.146, with `tests/smoke/repro` naming `dataplane`,
+    the run was green and reproduced it: a datagram from one jail reached
+    another pool to pool, NAT to pool and pool to NAT.
+  - On the fix none of the three arrived, while the host's own datagram
+    reached each of the jails.
+  - Not run: the pf rules.
+
 ## [1.1.146] — 2026-12-21
 
 **A tenant's epair is that epair, not any of its name (TODO §1 LOW, left
