@@ -32,6 +32,13 @@ the tenant's: to configure, and to destroy with `teardown_iface`.
   no rootless jails running) before going back to one.
 - Unit tests `stamp_tells_epairs_apart`, `registry_forgets_a_reused_name`.
   Smoke check `epairid`.
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - On the code of 1.1.145, with `tests/smoke/repro` naming `epairid`,
+    the run was green and reproduced it. A tenant made `epair0`, root
+    destroyed it and made `epair0` again, and the tenant's
+    `set_iface_up` and `teardown_iface` on root's pair both got 200.
+  - On the fix, the tenant got 200 on its own pair and 403 on root's,
+    for both verbs.
 
 ## [1.1.145] — 2026-12-21
 
