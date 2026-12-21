@@ -37,6 +37,13 @@ packets passed between a NAT-mode jail and the pool bridge, both ways.
   either; at layer 2 they have not since 1.1.125.
 - Unit tests `pool_isolation`, `pool_isolation_anchors`. Smoke check
   `dataplane` (ipfw).
+- **Verified in CI (FreeBSD 14.4 smoke, ipfw).**
+  - On the code of 1.1.146, with `tests/smoke/repro` naming `dataplane`,
+    the run was green and reproduced it: a datagram from one jail reached
+    another pool to pool, NAT to pool and pool to NAT.
+  - On the fix none of the three arrived, while the host's own datagram
+    reached each of the jails.
+  - Not run: the pf rules.
 
 ## [1.1.146] — 2026-12-21
 
