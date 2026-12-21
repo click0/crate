@@ -1493,8 +1493,10 @@ DispatchResult handleAcquireFwLease(const PrivOpsPure::AcquireFwLeaseReq &r, uin
     if (perUser)
       sameOwner = [uid](unsigned jid) { return jidOwnedBy(jid, uid); };
     bool quotaHit = false;
+    // 1.1.144: the lease keeps the jail's name for the live probe
     if (auto e = g_fwLeaseRegistry->acquire(r.jid, r.slot, r.fwd4, r.fwd6, res, pfil, sameOwner,
-                                            perUser ? g_quotaFwSlots : 0, &quotaHit); !e.empty()) {
+                                            perUser ? g_quotaFwSlots : 0, &quotaHit, ji->name);
+        !e.empty()) {
       if (quotaHit)
         return {429, PrivOpsWirePure::formatHandlerError(
                       "quota_exceeded", "uid " + std::to_string(uid) + ": " + e

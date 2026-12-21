@@ -70,8 +70,20 @@ std::vector<std::string> splitTabs(const std::string &line) {
 
 } // anon
 
+bool sameJail(const std::string &recorded, const std::string &live) {
+  return recorded.empty() || recorded == live;
+}
+
+bool storableJailName(const std::string &name) {
+  if (name.empty() || name.size() > 255) return false;
+  for (unsigned char c : name)
+    if (c < 0x20 || c == 0x7f) return false;
+  return true;
+}
+
 bool acquire(State &s, unsigned jid, bool wantSlot, bool want4, bool want6,
-             Entry &out, Transition &t, std::string &err, bool wantPfil, int minSlot) {
+             Entry &out, Transition &t, std::string &err, bool wantPfil, int minSlot,
+             const std::string &jail) {
   err.clear();
   t = Transition{};
   Counts before = counts(s);
@@ -89,6 +101,7 @@ bool acquire(State &s, unsigned jid, bool wantSlot, bool want4, bool want6,
   if (want4) e.fwd4 = true;
   if (want6) e.fwd6 = true;
   if (wantPfil) e.pfil = true;
+  if (e.jail.empty() && storableJailName(jail)) e.jail = jail;   // 1.1.144
   s.leases[jid] = e;
   out = e;
   t = diff(before, counts(s));
@@ -103,13 +116,13 @@ Transition release(State &s, unsigned jid, bool &found) {
   return diff(before, counts(s));
 }
 
-Transition reconcile(State &s, const std::function<bool(unsigned)> &isLive,
+Transition reconcile(State &s, const LiveProbe &isLive,
                      size_t &dropped,
                      std::vector<std::pair<unsigned, Entry>> *droppedEntries) {
   dropped = 0;
   Counts before = counts(s);
   for (auto it = s.leases.begin(); it != s.leases.end();) {
-    if (isLive(it->first)) { ++it; continue; }
+    if (isLive(it->first, it->second.jail)) { ++it; continue; }
     if (droppedEntries) droppedEntries->emplace_back(it->first, it->second);
     it = s.leases.erase(it);
     dropped++;
@@ -239,6 +252,10 @@ std::string serialize(const State &s) {
     const auto r6 = IpfwJailPure::formatPortMaps(pf.rdr6);
     o << "pf\t" << kv.first << '\t' << pf.anchor << '\t' << (r6.empty() ? "-" : r6) << '\n';
   }
+  // 1.1.144: the jail each lease was taken for
+  for (auto &kv : s.leases)
+    if (storableJailName(kv.second.jail))
+      o << "jail\t" << kv.first << '\t' << kv.second.jail << '\n';
   return o.str();
 }
 
@@ -301,6 +318,20 @@ bool parse(const std::string &text, State &out, std::string &err) {
         return false;
       }
       it->second.pf = pf;
+      continue;
+    }
+    if (f[0] == "jail") {   // 1.1.144
+      long long jid;
+      if (f.size() != 3 || !parseInt(f[1], 1, kMaxJid, jid) || !storableJailName(f[2])) {
+        err = "line " + std::to_string(lineNo) + ": bad jail line";
+        return false;
+      }
+      auto it = st.leases.find((unsigned)jid);
+      if (it == st.leases.end() || !it->second.jail.empty()) {
+        err = "line " + std::to_string(lineNo) + ": jail line for no lease, or a second one, of jid " + f[1];
+        return false;
+      }
+      it->second.jail = f[2];
       continue;
     }
     if (origLine) {

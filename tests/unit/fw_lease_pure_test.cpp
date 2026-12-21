@@ -77,10 +77,10 @@ ATF_TEST_CASE_BODY(reconcile_drops_dead_and_reports_last) {
   acquire(s, 2, true, true, true, e, t, err);
   acquire(s, 3, false, false, true, e, t, err);
   size_t dropped = 0;
-  t = reconcile(s, [](unsigned jid) { return jid == 2; }, dropped);
+  t = reconcile(s, [](unsigned jid, const std::string &) { return jid == 2; }, dropped);
   ATF_REQUIRE_EQ(dropped, 2u);
   ATF_REQUIRE(!t.last4); ATF_REQUIRE(!t.last6);   // jid 2 still holds both
-  t = reconcile(s, [](unsigned) { return false; }, dropped);
+  t = reconcile(s, [](unsigned, const std::string &) { return false; }, dropped);
   ATF_REQUIRE_EQ(dropped, 1u);
   ATF_REQUIRE(t.last4); ATF_REQUIRE(t.last6);
 }
@@ -183,7 +183,7 @@ ATF_TEST_CASE_BODY(registry_flips_sysctls_and_persists) {
     FwLeaseRegistry::Result r;
     ATF_REQUIRE_EQ(reg.acquire(50, true, true, false, r), std::string());
     ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 1);
-    reg.setLiveProbe([](unsigned) { return false; });
+    reg.setLiveProbe([](unsigned, const std::string &) { return false; });
     ATF_REQUIRE_EQ(reg.reconcile(), 1u);
     ATF_REQUIRE_EQ(sysctl["net.inet.ip.forwarding"], 0);
   }
@@ -213,7 +213,7 @@ ATF_TEST_CASE_BODY(acquire_reconciles_dead_first) {
   std::remove(path);
   std::set<unsigned> live = {60};
   FwLeaseRegistry reg(path, io);
-  reg.setLiveProbe([&live](unsigned jid) { return live.count(jid) != 0; });
+  reg.setLiveProbe([&live](unsigned jid, const std::string &) { return live.count(jid) != 0; });
   FwLeaseRegistry::Result r;
   // jid 60 takes a slot and ipv4 forwarding
   ATF_REQUIRE_EQ(reg.acquire(60, true, true, false, r), std::string());
@@ -507,7 +507,7 @@ ATF_TEST_CASE_BODY(registry_owns_the_rules) {
   std::set<unsigned> live = {70, 71};
   FakeIpfw ipfw;
   FwLeaseRegistry reg(path, io);
-  reg.setLiveProbe([&live](unsigned jid) { return live.count(jid) != 0; });
+  reg.setLiveProbe([&live](unsigned jid, const std::string &) { return live.count(jid) != 0; });
   int status = 0;
   // no lease, no rules
   ATF_REQUIRE(!reg.installFw(70, [](auto &, auto &, auto &) { return std::string(); }, status).empty());
@@ -556,7 +556,7 @@ ATF_TEST_CASE_BODY(registry_owns_the_rules) {
   {
     FwLeaseRegistry reg2(path, io);
     reg2.setFwIo(ipfw.io());
-    reg2.setLiveProbe([](unsigned) { return false; });
+    reg2.setLiveProbe([](unsigned, const std::string &) { return false; });
     ATF_REQUIRE_EQ(reg2.reconcile(), 1u);
     ATF_REQUIRE(ipfw.has("delete 50011"));
     ATF_REQUIRE(ipfw.has("delete 50000"));        // the last user: shared NAT down
@@ -627,7 +627,7 @@ ATF_TEST_CASE_BODY(registry_owns_the_pf_anchor) {
   fio.pfFlush = [&](const std::string &a) { flushed.push_back(a); return std::string(); };
   std::set<unsigned> live = {70, 71};
   FwLeaseRegistry reg(path, io);
-  reg.setLiveProbe([&live](unsigned jid) { return live.count(jid) != 0; });
+  reg.setLiveProbe([&live](unsigned jid, const std::string &) { return live.count(jid) != 0; });
   int status = 0;
   auto compose = [](const std::string &text, std::vector<IpfwJailPure::PortMap> r6) {
     return [text, r6](const State &st, const Entry &, FwLeaseRegistry::PfInstall &out) {
@@ -678,9 +678,141 @@ ATF_TEST_CASE_BODY(registry_owns_the_pf_anchor) {
   {
     FwLeaseRegistry reg2(path, io);
     reg2.setFwIo(fio);
-    reg2.setLiveProbe([](unsigned) { return false; });
+    reg2.setLiveProbe([](unsigned, const std::string &) { return false; });
     ATF_REQUIRE_EQ(reg2.reconcile(), 1u);
     ATF_REQUIRE(flushed.size() == 1 && flushed[0] == "crate/a");
+  }
+  std::remove(path);
+}
+
+// 1.1.144: a lease keeps the name of the jail it was taken for, and the
+// live probe sees it — the next jail of a reused jid does not inherit it
+ATF_TEST_CASE_WITHOUT_HEAD(lease_is_its_jails_by_name);
+ATF_TEST_CASE_BODY(lease_is_its_jails_by_name) {
+  ATF_REQUIRE(sameJail("", "web"));        // a lease written before 1.1.144
+  ATF_REQUIRE(sameJail("web", "web"));
+  ATF_REQUIRE(!sameJail("web", "web2"));
+  ATF_REQUIRE(!sameJail("web", ""));
+  ATF_REQUIRE(storableJailName("web_pid12"));
+  ATF_REQUIRE(storableJailName("a b"));
+  ATF_REQUIRE(storableJailName(std::string(255, 'x')));
+  for (auto bad : {std::string(), std::string(256, 'x'), std::string("a\tb"), std::string("a\nb"),
+                   std::string("a\x7f"), std::string("a\rb")})
+    ATF_REQUIRE(!storableJailName(bad));
+
+  // acquire records the name once; a second acquire does not rename it
+  State s;
+  Entry e; Transition t; std::string err;
+  ATF_REQUIRE(acquire(s, 4, true, true, false, e, t, err, false, 0, "web"));
+  ATF_REQUIRE_EQ(s.leases[4].jail, std::string("web"));
+  ATF_REQUIRE(acquire(s, 4, true, true, false, e, t, err, false, 0, "other"));
+  ATF_REQUIRE_EQ(s.leases[4].jail, std::string("web"));
+  ATF_REQUIRE(acquire(s, 5, false, true, false, e, t, err, false, 0, "a\tb"));   // not kept
+  ATF_REQUIRE(s.leases[5].jail.empty());
+  ATF_REQUIRE(acquire(s, 6, false, false, true, e, t, err));
+  ATF_REQUIRE(s.leases[6].jail.empty());
+
+  // the file keeps it; a file without jail lines reads as before
+  State back;
+  auto text = serialize(s);
+  ATF_REQUIRE(text.find("jail\t4\tweb\n") != std::string::npos);
+  ATF_REQUIRE(text.find("jail\t5") == std::string::npos);
+  ATF_REQUIRE(parse(text, back, err));
+  ATF_REQUIRE_EQ(back.leases[4].jail, std::string("web"));
+  ATF_REQUIRE(back.leases[5].jail.empty());
+  ATF_REQUIRE(serialize(back) == text);
+  ATF_REQUIRE(parse("4\t0\t1\t1\n", back, err));
+  ATF_REQUIRE(back.leases[4].jail.empty());
+  for (auto bad : {"4\t0\t1\t1\njail\t5\tweb\n",              // no such lease
+                   "jail\t4\tweb\n4\t0\t1\t1\n",              // before its lease
+                   "4\t0\t1\t1\njail\t4\tweb\njail\t4\tweb\n",   // twice
+                   "4\t0\t1\t1\njail\t4\t\n",                 // empty
+                   "4\t0\t1\t1\njail\t4\n",
+                   "4\t0\t1\t1\njail\t4\tweb\tx\n",
+                   "4\t0\t1\t1\njail\t0\tweb\n",
+                   "4\t0\t1\t1\njail\tx\tweb\n"})
+    ATF_REQUIRE(!parse(bad, back, err));
+
+  // the probe sees the name: a lease of jid 4 taken for "web" goes when
+  // jid 4 is a jail of another name
+  size_t dropped = 0;
+  std::map<unsigned, std::string> live = {{4, "web2"}, {5, "x"}, {6, "y"}};
+  auto probe = [&live](unsigned jid, const std::string &jail) {
+    auto it = live.find(jid);
+    return it != live.end() && sameJail(jail, it->second);
+  };
+  reconcile(s, probe, dropped);
+  ATF_REQUIRE_EQ(dropped, 1u);
+  ATF_REQUIRE(s.leases.count(4) == 0 && s.leases.count(5) == 1 && s.leases.count(6) == 1);
+
+  // the registry: a reused jid takes a lease of its own, and the old
+  // one's slot, rules and anchor go first
+  FwLeaseRegistry::SysctlIo io;
+  io.get = [](const char *) { return 1; };
+  io.set = [](const char *, int) {};
+  const char *path = "fw_leases_name.tsv";
+  std::remove(path);
+  std::vector<std::string> flushed;
+  std::vector<std::vector<std::string>> ipfw;
+  FwLeaseRegistry::FwIo fio;
+  fio.ipfw = [&](const std::vector<std::string> &a) { ipfw.push_back(a); return std::string(); };
+  fio.pfLoad = [](const std::string &, const std::string &) { return std::string(); };
+  fio.pfFlush = [&](const std::string &a) { flushed.push_back(a); return std::string(); };
+  live = {{40, "first"}};
+  int status = 0;
+  auto composePf = [](const State &, const Entry &, FwLeaseRegistry::PfInstall &out) {
+    out.text = "pass\n";
+    return std::string();
+  };
+  {
+    FwLeaseRegistry reg(path, io);
+    reg.setFwIo(fio);
+    reg.setLiveProbe(probe);
+    FwLeaseRegistry::Result r;
+    ATF_REQUIRE_EQ(reg.acquire(40, true, true, false, r, false, {}, 0, nullptr, "first"), std::string());
+    ATF_REQUIRE_EQ(r.slot, 0);
+    ATF_REQUIRE_EQ(reg.installPf(40, "crate/first", composePf, status), std::string());
+  }
+  // a reboot: jid 40 is now another jail; the old lease is still on disk
+  live = {{40, "second"}};
+  {
+    FwLeaseRegistry reg(path, io);
+    reg.setFwIo(fio);
+    reg.setLiveProbe(probe);
+    // set_jail_pf for jid 40 finds no lease of "second"'s
+    ATF_REQUIRE(!reg.installPf(40, "crate/second", composePf, status).empty());
+    ATF_REQUIRE_EQ(status, 409);
+    ATF_REQUIRE(flushed.size() == 1 && flushed[0] == "crate/first");   // the stale anchor went
+    ATF_REQUIRE_EQ(reg.size(), 0u);
+  }
+  // a lease taken before the fix (no name) is the jid's, as before
+  {
+    FILE *f = std::fopen(path, "w");
+    std::fputs("40\t0\t1\t0\n", f);
+    std::fclose(f);
+    FwLeaseRegistry reg(path, io);
+    reg.setLiveProbe(probe);
+    ATF_REQUIRE_EQ(reg.reconcile(), 0u);
+    ATF_REQUIRE_EQ(reg.size(), 1u);
+    // and acquire for a jail of a new name keeps the lease (and names it)
+    FwLeaseRegistry::Result r;
+    ATF_REQUIRE_EQ(reg.acquire(40, true, true, false, r, false, {}, 0, nullptr, "second"), std::string());
+    ATF_REQUIRE_EQ(r.slot, 0);
+    live = {{40, "third"}};
+    ATF_REQUIRE_EQ(reg.reconcile(), 1u);
+  }
+  // acquire drops the stale lease before it takes the new one
+  {
+    std::remove(path);
+    FwLeaseRegistry reg(path, io);
+    reg.setLiveProbe(probe);
+    FwLeaseRegistry::Result r;
+    live = {{40, "fourth"}};
+    ATF_REQUIRE_EQ(reg.acquire(40, false, true, false, r, false, {}, 0, nullptr, "fourth"), std::string());
+    live = {{40, "fifth"}};
+    ATF_REQUIRE_EQ(reg.acquire(40, true, false, false, r, false, {}, 0, nullptr, "fifth"), std::string());
+    ATF_REQUIRE_EQ(r.fwd4Users, 0u);   // "fourth"'s forwarding reference is gone
+    ATF_REQUIRE_EQ(r.natUsers, 1u);
   }
   std::remove(path);
 }
@@ -703,7 +835,7 @@ ATF_TEST_CASE_BODY(slot_quota_per_owner) {
   const char *path = "fw_leases_quota.tsv";
   std::remove(path);
   FwLeaseRegistry reg(path, io);
-  reg.setLiveProbe([](unsigned) { return true; });
+  reg.setLiveProbe([](unsigned, const std::string &) { return true; });
   FwLeaseRegistry::Result r;
   bool hit = true;
   ATF_REQUIRE_EQ(reg.acquire(10, true, false, false, r, false, mine, 2, &hit), std::string());
@@ -800,7 +932,7 @@ ATF_TEST_CASE_BODY(registry_shares_the_host_with_root) {
   root.into(fio);
   FwLeaseRegistry reg(path, io);
   reg.setFirstSlot(kCratedFirstSlot);
-  reg.setLiveProbe([](unsigned) { return true; });
+  reg.setLiveProbe([](unsigned, const std::string &) { return true; });
   reg.setFwIo(fio);
   int status = 0;
   auto compose = [](const std::string &ip) {
@@ -870,6 +1002,7 @@ ATF_TEST_CASE_BODY(registry_shares_the_host_with_root) {
 }
 
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, lease_is_its_jails_by_name);   // 1.1.144
   ATF_ADD_TEST_CASE(tcs, crated_slots_and_tenant_anchors);      // 1.1.127
   ATF_ADD_TEST_CASE(tcs, registry_shares_the_host_with_root);   // 1.1.127
   ATF_ADD_TEST_CASE(tcs, slot_quota_per_owner);   // 1.1.124
