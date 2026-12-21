@@ -42,6 +42,17 @@ devfs ruleset claim, the owner registries and the firewall lease.
   tears the epair down and makes one of that number, refills the
   ruleset, and removes the jail. The verdict logic ran locally under
   `dash` against stand-ins for the old and the new crated.
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - On the code of 1.1.142, with `tests/smoke/repro` naming `admin`,
+    the run was green and reproduced all four. After the admin's
+    `teardown_iface epair0a`, the tenant's `set_iface_up` of root's new
+    `epair0a` answered 200. The admin's `apply_devfs_rules 59321`
+    answered 200 and refilled the ruleset of the tenant's live mount.
+    jid 4's lease (slot 750) and the owner entry of `smokeadm` stayed.
+  - On the fix, `set_iface_up` answered 403 ("an epair half created by
+    a different operator"). The admin's `apply_devfs_rules` answered
+    403, and the tenant's ruleset kept both its rules. The lease and
+    the owner entry were gone. The other checks passed as before.
 - TODO: a new LOW item. An epair destroyed outside crated keeps its
   owner entry until a lookup finds the name gone. An epair made again
   under that number before then is the old owner's.
