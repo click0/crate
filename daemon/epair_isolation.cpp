@@ -4,6 +4,7 @@
 
 #include "../lib/auto_fw_pure.h"
 #include "../lib/bridge_pure.h"
+#include "../lib/config.h"   // 1.1.147: network_pool
 #include "../lib/ipfw_jail_pure.h"
 #include "../lib/ipfw_ops.h"
 #include "../lib/pathnames.h"
@@ -16,6 +17,7 @@
 
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -112,6 +114,89 @@ void releaseBridgeLocked(const std::string &bridge) {
       if (AutoFwPure::isolationAnchorIface(name) == bridge) pfFlush("crate/" + name);
 }
 
+// 1.1.147: the network_pool bridge, as create_bridge's pool_gateway knows it
+struct Pool {
+  std::string bridge, net4, net6;   // bridge "": no network_pool
+};
+
+Pool thePool() {
+  Pool p;
+  const auto &cfg = ::Config::get();
+  if (cfg.networkPool.empty()) return p;
+  p.bridge = cfg.defaultBridge.empty() ? std::string("crate0") : cfg.defaultBridge;
+  p.net4 = cfg.networkPool;
+  p.net6 = cfg.networkPool6;
+  return p;
+}
+
+// The pool bridge for a routed epair's rules. "" also when the host's own
+// default route leaves through it (default_bridge is the host's LAN
+// bridge): everything such a jail sends and gets passes there.
+std::string poolBesideTheUplink() {
+  const auto p = thePool();
+  if (p.bridge.empty() || p.bridge == ::Config::get().networkInterface) return "";
+  try { if (RunNet::detectGateway().iface == p.bridge) return ""; } catch (...) {}   // no IPv4 default route
+  try { if (RunNet::detectGateway6("").iface == p.bridge) return ""; } catch (...) {}
+  return p.bridge;
+}
+
+std::string g_poolRule;            // what the pool's ipfw rule was made for
+std::set<std::string> g_said;      // said once in crated's life
+
+void sayOnce(const std::string &what) {
+  if (g_said.insert(what).second) std::cerr << "crated: isolation: " << what << std::endl;
+}
+
+bool ipfwRuleThere(unsigned rule) {
+  try {
+    Util::execCommandGetOutput({CRATE_PATH_IPFW, "list", std::to_string(rule)}, "look for an isolation rule");
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+std::string isolatePoolLocked(const Pool &p) {
+  const bool fw = IpfwOps::present(), pf = PfctlOps::present();
+  const std::string open = "the jails of different users on " + p.bridge + " can reach one another through it";
+  if (!fw && !pf) {
+    sayOnce("neither ipfw nor pf is loaded: while the host forwards, " + open);
+    return "";
+  }
+  if (fw) {
+    const auto layout = RunNet::ipfwLayout();
+    IpfwJailPure::Plan plan;
+    if (auto e = IpfwJailPure::poolIsolation(layout, p.bridge, p.net4, p.net6, plan); !e.empty()) return e;
+    const unsigned rule = IpfwJailPure::poolIsolationRule(layout);
+    const std::string key = p.bridge + " " + p.net4 + " " + p.net6;
+    if (g_poolRule != key || !ipfwRuleThere(rule)) {
+      g_poolRule.clear();
+      if (ipfwRuleThere(rule)) ipfwIgnoring({"delete", std::to_string(rule)});
+      for (const auto &c : plan.cmds)
+        if (auto e = ipfw(c); !e.empty()) return "ipfw: " + e;
+      g_poolRule = key;
+    }
+  }
+  if (pf) {
+    std::string err;
+    const auto text = AutoFwPure::composePoolIsolation(p.bridge, p.net4, p.net6, err);
+    int pfilBridge = 0;
+    try { pfilBridge = Util::getSysctlInt("net.link.bridge.pfil_bridge"); } catch (...) {}
+    if (!err.empty() || pfilBridge) {
+      // with pfil_bridge pf would drop what the bridge itself carries
+      if (!fw)
+        sayOnce((err.empty() ? std::string("net.link.bridge.pfil_bridge is on, so pf cannot tell what the host "
+                                           "forwards from what the bridge carries")
+                             : err) + ": while the host forwards, " + open);
+    } else {
+      if (!fw && !pfEvaluatesCrateAnchors())
+        sayOnce("pf's main ruleset has no `anchor \"crate/*\"` line: while the host forwards, " + open);
+      if (auto e = pfLoad(AutoFwPure::isolationAnchor(p.bridge), text); !e.empty()) return "pf: " + e;
+    }
+  }
+  return "";
+}
+
 } // namespace
 
 bool available() {
@@ -136,13 +221,14 @@ std::string isolateEpair(const std::string &hostHalf) {
   const bool fw = IpfwOps::present(), pf = PfctlOps::present();
   if (!fw && !pf)
     return "neither ipfw nor pf is loaded: crated isolates a per-user caller's jail with one of them";
+  const std::string pool = poolBesideTheUplink();   // 1.1.147
   IpfwJailPure::Plan plan;
   if (fw)
-    if (auto e = IpfwJailPure::epairIsolation(RunNet::ipfwLayout(), hostHalf, plan); !e.empty())
+    if (auto e = IpfwJailPure::epairIsolation(RunNet::ipfwLayout(), hostHalf, plan, pool); !e.empty())
       return e;
   std::string text, err;
   if (pf) {
-    text = AutoFwPure::composeEpairIsolation(hostHalf, err);
+    text = AutoFwPure::composeEpairIsolation(hostHalf, err, pool);
     if (!err.empty()) return err;
     if (!fw && !pfEvaluatesCrateAnchors())
       return "pf's main ruleset has no `anchor \"crate/*\"` line: crated's isolation anchor would do nothing";
@@ -167,6 +253,13 @@ void releaseEpair(const std::string &half) {
   releaseEpairLocked(half);
 }
 
+std::string isolatePool(const std::string &bridge) {
+  std::lock_guard<std::mutex> g(g_mutex);
+  const auto p = thePool();
+  if (p.bridge.empty() || bridge != p.bridge) return "";
+  return isolatePoolLocked(p);
+}
+
 std::string isolateBridge(const std::string &bridge) {
   std::lock_guard<std::mutex> g(g_mutex);
   const bool fw = IpfwOps::present(), pf = PfctlOps::present();
@@ -183,13 +276,7 @@ std::string isolateBridge(const std::string &bridge) {
     if (up.cmds.size() != 2) return "the ipfw layout leaves no room for the isolation rules";
     // the table and its rule once (the rule stays while crated runs and after)
     if (auto e = ipfw(up.cmds.at(0)); !e.empty()) return "ipfw: " + e;
-    bool ruleThere = false;
-    try {
-      Util::execCommandGetOutput({CRATE_PATH_IPFW, "list", std::to_string(IpfwJailPure::isolationBase(layout))},
-                                 "look for the own-bridges rule");
-      ruleThere = true;
-    } catch (...) {}
-    if (!ruleThere)
+    if (!ipfwRuleThere(IpfwJailPure::isolationBase(layout)))
       if (auto e = ipfw(up.cmds.at(1)); !e.empty()) return "ipfw: " + e;
     ipfwIgnoring({"table", IpfwJailPure::kOwnBridgesTable, "delete", bridge});
     if (auto e = ipfw({"table", IpfwJailPure::kOwnBridgesTable, "add", bridge}); !e.empty())
@@ -205,12 +292,18 @@ std::string isolateBridge(const std::string &bridge) {
 
 void releaseBridge(const std::string &bridge) {
   std::lock_guard<std::mutex> g(g_mutex);
+  // 1.1.147: the pool bridge's rules name it whether it is there or not.
+  // This runs after the bridge went; another caller may have made it
+  // again and joined it by now, counting on them.
+  if (bridge == thePool().bridge) return;
   releaseBridgeLocked(bridge);
 }
 
-void reconcile() {
+void reconcile(bool perUser) {
   std::lock_guard<std::mutex> g(g_mutex);
   size_t dropped = 0;
+  const auto pool = thePool();   // 1.1.147
+  const bool poolThere = !pool.bridge.empty() && onHost(pool.bridge);
   if (IpfwOps::present()) {
     const auto layout = RunNet::ipfwLayout();
     const unsigned base = IpfwJailPure::isolationBase(layout);
@@ -227,6 +320,12 @@ void reconcile() {
     while (std::getline(in, line)) {
       unsigned rule = 0, unit = 0;
       try { rule = (unsigned)std::stoul(line); } catch (...) { continue; }
+      if (rule == IpfwJailPure::poolIsolationRule(layout) && rule != lastSeen && !poolThere) {   // 1.1.147
+        lastSeen = rule;
+        ipfwIgnoring({"delete", std::to_string(rule)});
+        dropped++;
+        continue;
+      }
       if (rule == lastSeen || !IpfwJailPure::isolationRuleUnit(layout, rule, unit)) continue;
       lastSeen = rule;
       const std::string stem = "epair" + std::to_string(unit);
@@ -256,6 +355,10 @@ void reconcile() {
         pfFlush("crate/" + name);
         dropped++;
       }
+  // 1.1.147: jails of an earlier crated may be on it already
+  if (perUser && poolThere)
+    if (auto e = isolatePoolLocked(pool); !e.empty())
+      std::cerr << "crated: isolation: " << pool.bridge << ": " << e << std::endl;
   if (dropped)
     std::cerr << "crated: isolation: dropped " << dropped
               << " rule(s) / anchor(s) of interfaces that are gone" << std::endl;

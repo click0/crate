@@ -109,13 +109,22 @@ The bhyve/VM track is in TODO2.
   interface), so a tenant that takes another tenant's MAC first makes
   that tenant's `crate run` fail with 409. A MAC crated picks itself,
   keyed by a host secret, would close both.
-* (LOW, left open by 1.1.125) the data plane between tenants is closed
-  on the direct paths only: a jail on the shared network_pool bridge can
-  still reach another there through the host (a route via its gateway:
-  the host forwards back out the bridge), and a NAT-mode jail can reach
-  a pool-bridge jail through the host's forwarding (the epair-to-epair
-  deny does not cover `xmit crate0`). A hairpin deny on the pool bridge
-  and `xmit <pool bridge>` in the NAT slot would close both.
+* (LOW, left open by 1.1.147) the host still forwards between jails of
+  different owners where crated puts no rule: on a bridge of crated.conf
+  rootless.bridges (the operator's; when the host has an address on it
+  and forwards, a jail there reaches another through that address), from
+  a tenant's jail on the pool to root's NAT-mode jail (root's jails on
+  the pool it reaches at layer 2 anyway), and when the pool bridge
+  carries the host's default route, between it and a NAT-mode jail.
+* (LOW, left open by 1.1.147) with pf alone the pool's jails are not kept
+  apart while net.link.bridge.pfil_bridge is 1 (the default up to
+  FreeBSD 13). pf.conf(5) has `received-on` since 15.0, which tells a
+  forwarded packet from a bridged one. The smoke check `dataplane` runs
+  with ipfw; the pf rules of the isolation are not run by CI.
+* (LOW, found by reading for 1.1.147, not run) with
+  net.link.bridge.pfil_bridge 1 the pf anchor of a tenant's own bridge
+  (`block drop in quick on <bridge> all`, 1.1.128) should also drop what
+  the bridge carries between that tenant's jails.
 * (LOW, left open by 1.1.125) on a shared bridge a tenant's own jails
   are private members as well and no longer reach each other at layer 2
   (they do on a bridge the tenant created, auto_create_bridge).
@@ -374,6 +383,15 @@ The bhyve/VM track is in TODO2.
 
 === 4. crate stack ===
 
+* (MED, found by 1.1.147, by reading) a stack's network_policy and
+  crated's isolation share rule numbers: applyNetworkPolicy
+  (lib/stack.cpp) takes the first free block of 100 in 30000..39999, and
+  since 1.1.128 crated numbers the rules of epair<N> 30001+N, with
+  `ipfw delete` by number when that epair goes, and at its start for
+  every N that has no epair. A stack brought up while the first block
+  was free loses the rules of its policy that way, a `deny` included,
+  and nothing says so; `stack down` in turn deletes a tenant's isolation.
+  The two need ranges of their own.
 * (LOW) no unit test round-trips every Spec field through mergeSpecs.
   Since 1.1.118 spec_parse_test links lib/spec.cpp and checks the merge
   of security (children_max, cpuset), limits / disk_quota, healthcheck,

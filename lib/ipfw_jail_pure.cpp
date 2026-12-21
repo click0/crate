@@ -231,19 +231,27 @@ unsigned epairIsolationRule(const Layout &l, unsigned unit) {
   const auto r = isolationRange(l);
   if (!r.first) return 0;
   const unsigned long long n = (unsigned long long)r.first + 1ull + unit;
-  if (n >= r.second) return 0;
+  if (n >= poolIsolationRule(l)) return 0;   // 1.1.147: the last one is the pool's
   return (unsigned)n;
+}
+
+unsigned poolIsolationRule(const Layout &l) {
+  const auto r = isolationRange(l);
+  return r.first ? r.second - 1 : 0;
 }
 
 bool isolationRuleUnit(const Layout &l, unsigned rule, unsigned &unit) {
   const auto r = isolationRange(l);
-  if (!r.first || rule <= r.first || rule >= r.second) return false;
+  if (!r.first || rule <= r.first || rule >= poolIsolationRule(l)) return false;
   unit = rule - r.first - 1;
   return true;
 }
 
-std::string epairIsolation(const Layout &l, const std::string &hostHalf, Plan &out) {
+std::string epairIsolation(const Layout &l, const std::string &hostHalf, Plan &out,
+                           const std::string &poolBridge) {
   out = Plan();
+  if (!poolBridge.empty())
+    if (auto e = AutoFwPure::validateExternalIface(poolBridge); !e.empty()) return "pool bridge: " + e;
   unsigned unit = 0;
   if (!RunPure::epairUnit(hostHalf, unit) || (hostHalf.back() != 'a' && hostHalf.back() != 'b'))
     return "'" + hostHalf + "' is not an epair half";
@@ -252,7 +260,7 @@ std::string epairIsolation(const Layout &l, const std::string &hostHalf, Plan &o
     const auto r = isolationRange(l);
     if (!r.first) return "the ipfw layout leaves no room for the isolation rules before the OUT range";
     return "epair unit " + std::to_string(unit) + " is past the isolation rules (" +
-           std::to_string(r.first + 1) + ".." + std::to_string(r.second - 1) + ")";
+           std::to_string(r.first + 1) + ".." + std::to_string(r.second - 2) + ")";
   }
   const unsigned jailIdx = hostHalf.back() == 'a' ? 1 : 0;   // the other half's
   const std::string ip4 = RunPure::epairIp4(unit, jailIdx);
@@ -263,6 +271,26 @@ std::string epairIsolation(const Layout &l, const std::string &hostHalf, Plan &o
   add(out, {"add", n, "deny", "ip6", "from", "not", ip6 + ",fe80::/10,::/128",
             "to", "any", "in", "recv", hostHalf});
   add(out, {"add", n, "deny", "ip", "from", "any", "to", "any", "out", "recv", hostHalf, "xmit", "epair*"});
+  if (!poolBridge.empty()) {   // 1.1.147
+    add(out, {"add", n, "deny", "ip", "from", "any", "to", "any", "out", "recv", hostHalf, "xmit", poolBridge});
+    add(out, {"add", n, "deny", "ip", "from", "any", "to", "any", "out", "recv", poolBridge, "xmit", hostHalf});
+  }
+  noteRule(out, rule);
+  return "";
+}
+
+std::string poolIsolation(const Layout &l, const std::string &poolBridge,
+                          const std::string &net4, const std::string &net6, Plan &out) {
+  out = Plan();
+  if (auto e = AutoFwPure::validateExternalIface(poolBridge); !e.empty()) return "pool bridge: " + e;
+  if (!isCidr(net4, false)) return "network_pool '" + net4 + "' is not an IPv4 network";
+  if (!net6.empty() && !isCidr(net6, true)) return "network_pool6 '" + net6 + "' is not an IPv6 network";
+  const unsigned rule = poolIsolationRule(l);
+  if (!rule) return "the ipfw layout leaves no room for the isolation rules before the OUT range";
+  const auto n = std::to_string(rule);
+  add(out, {"add", n, "deny", "ip4", "from", "any", "to", net4, "out", "recv", poolBridge, "xmit", poolBridge});
+  if (!net6.empty())
+    add(out, {"add", n, "deny", "ip6", "from", "any", "to", net6, "out", "recv", poolBridge, "xmit", poolBridge});
   noteRule(out, rule);
   return "";
 }

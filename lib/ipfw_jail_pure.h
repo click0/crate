@@ -112,6 +112,7 @@ std::vector<std::vector<std::string>> teardown(const std::vector<unsigned> &rule
 // number per epair unit:
 //   isolationBase      the tenant bridges' rule (ownBridgesUp below)
 //   isolationBase+1+N  epair<N>'s rules
+//   outBase-10001      1.1.147: the pool bridge's (poolIsolation below)
 // so that they come before every slot's OUT rules (a spoofed packet
 // used to match another jail's `allow`). 0 when the layout leaves no room.
 unsigned isolationBase(const Layout &l);
@@ -129,8 +130,25 @@ bool isolationRuleUnit(const Layout &l, unsigned rule, unsigned &unit);
 //   deny ip4 from not <jail ip> in recv <hostHalf>     the jail sends as itself
 //   deny ip6 from not <jail ip6>,fe80::/10,::/128 ...  the same for IPv6 (ND passes)
 //   deny ip ... out recv <hostHalf> xmit epair*        to no other jail
+// 1.1.147: and with `poolBridge` (the network_pool bridge, "" = none, or
+// one the host's default route leaves through):
+//   deny ip ... out recv <hostHalf> xmit <poolBridge>  to no jail on it
+//   deny ip ... out recv <poolBridge> xmit <hostHalf>  nor from one
 // "" on success; else why (not an epair half, a unit past the range).
-std::string epairIsolation(const Layout &l, const std::string &hostHalf, Plan &out);
+std::string epairIsolation(const Layout &l, const std::string &hostHalf, Plan &out,
+                           const std::string &poolBridge = "");
+
+// 1.1.147 (TODO §1): the jails of per-user callers are private members of
+// the network_pool bridge, but the host forwarded what one sent to the
+// pool's gateway back out the bridge, to another one. Nothing that came
+// in through the bridge goes out through it to an address of the pool
+// (`net4`, `net6` CIDRs, `net6` "" = none): two addresses on one link
+// have no need of a router.
+std::string poolIsolation(const Layout &l, const std::string &poolBridge,
+                          const std::string &net4, const std::string &net6, Plan &out);
+// Its rule number, the last of the isolation range; 0 when the layout
+// leaves no room.
+unsigned poolIsolationRule(const Layout &l);
 
 // 1.1.128: a bridge a per-user caller created for itself carries its own
 // jails at layer 2 and nothing the host routes: no address of the host's

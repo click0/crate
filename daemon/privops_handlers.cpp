@@ -453,6 +453,10 @@ DispatchResult handleConfigureIface(const PrivOpsPure::ConfigureIfaceReq &r, uin
                     "bridge attach requires an epair-shaped ifname (got '"
                     + r.ifname + "')")};
     }
+    // 1.1.147: before the jail is on the pool's bridge
+    if (perUser)
+      if (auto e = EpairIsolation::isolatePool(r.bridge); !e.empty())
+        return {500, PrivOpsWirePure::formatHandlerError("isolation_failed", r.bridge + ": " + e)};
   }
   // 1.1.128: a per-user caller's epair half that goes into a jail while
   // the other stays on the host, on no bridge, is routed by the host:
@@ -783,6 +787,9 @@ DispatchResult handleDisableIfaceOffload(const PrivOpsPure::DisableIfaceOffloadR
 
 DispatchResult handleBridgeAddMember(const PrivOpsPure::BridgeAddMemberReq &r, uint32_t uid, bool perUser) {
   if (auto refused = bridgeJoinRefusal(r.bridge, uid, perUser)) return *refused;   // 1.1.123
+  if (perUser)   // 1.1.147
+    if (auto e = EpairIsolation::isolatePool(r.bridge); !e.empty())
+      return {500, PrivOpsWirePure::formatHandlerError("isolation_failed", r.bridge + ": " + e)};
   try {
     IfconfigOps::bridgeAddMember(r.bridge, r.member);
     joinPrivatelyIfShared(r.bridge, r.member, uid, perUser);   // 1.1.125

@@ -201,12 +201,13 @@ ATF_TEST_CASE_BODY(epair_isolation)
   const Layout l;
   ATF_REQUIRE_EQ(isolationBase(l), 30000u);
   ATF_REQUIRE_EQ(epairIsolationRule(l, 0), 30001u);
-  ATF_REQUIRE_EQ(epairIsolationRule(l, 9998), 39999u);
+  ATF_REQUIRE_EQ(epairIsolationRule(l, 9997), 39998u);
+  ATF_REQUIRE_EQ(epairIsolationRule(l, 9998), 0u);     // 1.1.147: 39999 is the pool bridge's
   ATF_REQUIRE_EQ(epairIsolationRule(l, 9999), 0u);     // 40000 up is clean's legacy sweep
   unsigned unit = 0;
   ATF_REQUIRE(isolationRuleUnit(l, 30003, unit));
   ATF_REQUIRE_EQ(unit, 2u);
-  for (unsigned n : {30000u, 29999u, 40000u, 50001u, 10021u})
+  for (unsigned n : {30000u, 29999u, 39999u, 40000u, 50001u, 10021u})
     ATF_REQUIRE(!isolationRuleUnit(l, n, unit));
 
   Plan p;
@@ -249,8 +250,49 @@ ATF_TEST_CASE_BODY(epair_isolation)
   for (const auto &y : lines(p)) ATF_REQUIRE(y.find("epair") == std::string::npos);
 }
 
+// 1.1.147: nothing between a routed epair and the network_pool bridge,
+// nor from one jail on that bridge to another through the host
+ATF_TEST_CASE_WITHOUT_HEAD(pool_isolation);
+ATF_TEST_CASE_BODY(pool_isolation)
+{
+  const Layout l;
+  Plan p;
+  ATF_REQUIRE_EQ(epairIsolation(l, "epair2a", p, "crate0"), std::string());
+  auto x = lines(p);
+  ATF_REQUIRE_EQ(x.size(), 5u);
+  ATF_REQUIRE_EQ(x[2], std::string("add 30003 deny ip from any to any out recv epair2a xmit epair*"));
+  ATF_REQUIRE_EQ(x[3], std::string("add 30003 deny ip from any to any out recv epair2a xmit crate0"));
+  ATF_REQUIRE_EQ(x[4], std::string("add 30003 deny ip from any to any out recv crate0 xmit epair2a"));
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({30003}));
+  ATF_REQUIRE(!epairIsolation(l, "epair2a", p, "crate0 or any").empty());
+  ATF_REQUIRE(p.cmds.empty());
+
+  ATF_REQUIRE_EQ(poolIsolationRule(l), 39999u);
+  ATF_REQUIRE_EQ(poolIsolation(l, "crate0", "10.66.0.0/16", "", p), std::string());
+  x = lines(p);
+  ATF_REQUIRE_EQ(x.size(), 1u);
+  ATF_REQUIRE_EQ(x[0], std::string("add 39999 deny ip4 from any to 10.66.0.0/16 out recv crate0 xmit crate0"));
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({39999}));
+  ATF_REQUIRE_EQ(poolIsolation(l, "lan_0", "10.66.0.0/16", "fd00:66::/64", p), std::string());
+  x = lines(p);
+  ATF_REQUIRE_EQ(x.size(), 2u);
+  ATF_REQUIRE_EQ(x[1], std::string("add 39999 deny ip6 from any to fd00:66::/64 out recv lan_0 xmit lan_0"));
+
+  ATF_REQUIRE(!poolIsolation(l, "", "10.66.0.0/16", "", p).empty());
+  ATF_REQUIRE(!poolIsolation(l, "crate0 ", "10.66.0.0/16", "", p).empty());
+  ATF_REQUIRE(!poolIsolation(l, "crate0", "", "", p).empty());
+  ATF_REQUIRE(!poolIsolation(l, "crate0", "10.66.0.0/33", "", p).empty());
+  ATF_REQUIRE(!poolIsolation(l, "crate0", "10.66.0.0/16", "10.67.0.0/16", p).empty());
+  ATF_REQUIRE(p.cmds.empty());
+  Layout tight;
+  tight.outBase = 20000;
+  ATF_REQUIRE_EQ(poolIsolationRule(tight), 0u);
+  ATF_REQUIRE(!poolIsolation(tight, "crate0", "10.66.0.0/16", "", p).empty());
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+  ATF_ADD_TEST_CASE(tcs, pool_isolation);   // 1.1.147
   ATF_ADD_TEST_CASE(tcs, epair_isolation);   // 1.1.128
   ATF_ADD_TEST_CASE(tcs, nat_mode_rules);
   ATF_ADD_TEST_CASE(tcs, nat_mode_ipv6_and_flags);

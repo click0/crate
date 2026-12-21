@@ -832,7 +832,43 @@ ATF_TEST_CASE_BODY(isolation_anchors) {
   ATF_REQUIRE(!err.empty());
 }
 
+// 1.1.147: the pf side of the pool's isolation
+ATF_TEST_CASE_WITHOUT_HEAD(pool_isolation_anchors);
+ATF_TEST_CASE_BODY(pool_isolation_anchors) {
+  std::string err;
+  const auto plain = AutoFwPure::composeEpairIsolation("epair2a", err);
+  const auto text = AutoFwPure::composeEpairIsolation("epair2a", err, "crate0");
+  ATF_REQUIRE_EQ(err, std::string());
+  const std::string ip6 = RunPure::epairIp6(2, 1);
+  ATF_REQUIRE_EQ(text, plain +
+    "block drop out quick on crate0 inet from 10.0.0.105 to any\n"
+    "block drop out quick on crate0 inet6 from " + ip6 + " to any\n"
+    "block drop in quick on crate0 inet from any to 10.0.0.105\n"
+    "block drop in quick on crate0 inet6 from any to " + ip6 + "\n");
+  ATF_REQUIRE_EQ(AutoFwPure::composeEpairIsolation("epair2a", err, "crate0 all\npass"), std::string());
+  ATF_REQUIRE(!err.empty());
+
+  ATF_REQUIRE_EQ(AutoFwPure::composePoolIsolation("crate0", "10.66.0.0/16", "", err),
+    std::string("match in on crate0 all tag CRATE_POOL\n"
+                "block drop out quick on crate0 inet from any to 10.66.0.0/16 tagged CRATE_POOL\n"));
+  ATF_REQUIRE_EQ(err, std::string());
+  ATF_REQUIRE_EQ(AutoFwPure::composePoolIsolation("crate0", "10.66.0.0/16", "fd00:66::/64", err),
+    std::string("match in on crate0 all tag CRATE_POOL\n"
+                "block drop out quick on crate0 inet from any to 10.66.0.0/16 tagged CRATE_POOL\n"
+                "block drop out quick on crate0 inet6 from any to fd00:66::/64 tagged CRATE_POOL\n"));
+  // a name isolationAnchorIface would not give back names no anchor
+  ATF_REQUIRE_EQ(AutoFwPure::composePoolIsolation("lan_0", "10.66.0.0/16", "", err), std::string());
+  ATF_REQUIRE(!err.empty());
+  for (auto bad : {"", "10.66.0.0", "10.66.0.0/33", "10.66.0.0/16 port 1", "any"}) {
+    ATF_REQUIRE_EQ(AutoFwPure::composePoolIsolation("crate0", bad, "", err), std::string());
+    ATF_REQUIRE(!err.empty());
+  }
+  ATF_REQUIRE_EQ(AutoFwPure::composePoolIsolation("crate0", "10.66.0.0/16", "10.67.0.0/16", err), std::string());
+  ATF_REQUIRE(!err.empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, pool_isolation_anchors);   // 1.1.147
   ATF_ADD_TEST_CASE(tcs, isolation_anchors);   // 1.1.128
   ATF_ADD_TEST_CASE(tcs, jail_anchor_from_values);   // 1.1.122
   ATF_ADD_TEST_CASE(tcs, firewall_policy_scoped_to_jail);
