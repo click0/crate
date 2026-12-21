@@ -73,7 +73,7 @@ PrivOpsWirePure::DispatchResult dispatchPrivOp(PrivOpsPure::Verb v,
 // real cost. 1.1.143: the steps around the handler are shared
 // (privops_handlers.cpp AroundVerb); the per-verb switches are not.
 // 1.1.40: the stdio descriptors an exec_in_jail request carried over
-// the libnv socket (taken out of the request nvlist by the listener).
+// the libnv socket (received by the listener).
 // -1 = not supplied. The listener owns and closes them after dispatch;
 // the handler only dup2()s them in the pdfork()ed child.
 struct ExecIo {

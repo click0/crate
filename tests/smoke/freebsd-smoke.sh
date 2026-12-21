@@ -21,7 +21,7 @@
 #                                                        (exec_in_jail, quotas, rctl, MACs, vnet, CPUs,
 #                                                        HTTP privops, leases; crated restarted with
 #                                                        rctl_umbrella); cc and libnv
-#                                                        for privops-req
+#                                                        for privops-req, privops-raw
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
 #   sudo sh tests/smoke/freebsd-smoke.sh report          the logs (after a failure)
 #
@@ -68,7 +68,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, vnetback,
-# counts, cpus, caps) runs those checks the other way round: a check that
+# counts, cpus, wire, caps) runs those checks the other way round: a check that
 # sees the bug passes with "reproduced", one that sees the fix fails. A
 # check that cannot tell (it broke) fails either way. The file goes with
 # the fix; release.yml refuses a tree that has it.
@@ -678,6 +678,63 @@ cpus() {
   fi
 }
 
+# wire: 1.1.145 — crated reads a privops request itself. Up to 1.1.144
+# libnv did (nvlist_recv), once the whole request was queued on the
+# socket. How much can be queued is the sender's to say (SO_SNDBUF): with
+# the default 8 KiB a request of 100 KiB never was, and crated answered
+# 408 after 30 s; with a large one, a tenant had 1 MiB of nvlists in one
+# another unpacked, which nvlist_destroy frees by recursion on a thread
+# stack of 2 MiB (on 14.4/amd64 26000 of them fit). Descriptors that came with a request and that no field
+# referred to stayed open in crated. As the tenant, through privops-req
+# and privops-raw; the host side counts crated's descriptors. If crated
+# is gone after the nested request, it is started again for what follows.
+cratedfds() { sudo -n procstat -f "$1" | wc -l | tr -d ' '; }
+wire() {
+  _took=
+  say "requests of $(id -un)'s that crated reads: a large one, stray descriptors, nested nvlists"
+  sudo -n true 2> /dev/null || fail "the wire check needs sudo -n for the host side"
+  _raw=$D/user/privops-raw _sock=/var/run/crate/crated-privops.sock
+  cc -Wall -Werror -o "$_raw" tests/smoke/privops-raw.c || fail "cannot build privops-raw"
+  _pid=$(cat /var/run/crate/crated.pid)
+
+  _pad=$(head -c 102400 /dev/zero | tr '\0' x)
+  _t0=$(date +%s)
+  _r=$(req verb=smoke_no_such_verb pad="$_pad" 2>&1) || true
+  echo "a request of 100 KiB, after $(($(date +%s) - _t0)) s: $_r"
+  # crated's answer to the verb, not to the size
+  case "$(st "$_r")" in 400|404) ;; *) _took="$_took a 100 KiB request got no answer;" ;; esac
+
+  _f0=$(cratedfds "$_pid") _i=0 _as=
+  while [ "$_i" -lt 10 ]; do
+    _a=$("$_raw" "$_sock" fds) || fail "privops-raw fds"
+    _as="$_as $_a" _i=$((_i + 1))
+  done
+  sleep 2
+  _f1=$(cratedfds "$_pid")
+  echo "ten requests with three stray descriptors each:$_as; crated's descriptors: $_f0, then $_f1"
+  [ "$((_f1 - _f0))" -lt 20 ] || _took="$_took crated kept $((_f1 - _f0)) descriptors;"
+
+  _a=$("$_raw" "$_sock" nest 26000) || fail "privops-raw nest"
+  sleep 2
+  if sudo -n kill -0 "$_pid" 2> /dev/null; then
+    echo "26000 nvlists in one another: $_a; crated $_pid runs"
+  else
+    echo "26000 nvlists in one another: $_a; crated $_pid is gone"
+    _took="$_took a nested request ended crated;"
+    sudo -n rm -f "$_sock"
+    sudo -n /usr/local/sbin/crated -c "$CONF"
+    waitfor 30 test -S "$_sock" || { sudo -n tail -n 20 "$D/crated.log"; fail "crated did not come back"; }
+    waitfor 30 test -s /var/run/crate/crated.pid || fail "crated wrote no pid file"
+  fi
+
+  if [ -n "$_took" ]; then
+    vulnerable wire "requests of $(id -un)'s:$_took"
+  else
+    [ "$_a" = 400 ] || fail "nested nvlists were answered $_a, not 400"
+    fixed wire
+  fi
+}
+
 # caps: 1.1.139 — crated.conf rctl_umbrella caps each jail of a tenant,
 # keyed on the jail (the kernel keys a jail's rules on its name). Up to
 # 1.1.138 it went to loginclass crate-<uid>, a class no process of the
@@ -967,6 +1024,7 @@ user)
   leasename # 1.1.144
   counts
   cpus      # 1.1.140
+  wire      # 1.1.145
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
   ;;
 

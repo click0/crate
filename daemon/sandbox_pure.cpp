@@ -19,7 +19,7 @@ const char *labelFor(FdRole r) {
 unsigned rightCountFor(FdRole r) {
   switch (r) {
   case FdRole::Listener:    return 3;
-  case FdRole::Connection:  return 5;
+  case FdRole::Connection:  return 6;
   case FdRole::LogWrite:    return 3;
   case FdRole::ConfigRead:  return 2;
   }

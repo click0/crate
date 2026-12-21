@@ -737,6 +737,14 @@ is dropped, with its rules and its pf anchor, before that jail's
 or
 .Ar set_jail_pf ;
 up to 1.1.143 that jail took the lease over.
+Since 1.1.145
+.Nm
+parses a request on the privops socket itself: strings, numbers, bools
+and the three descriptors of
+.Ar exec_in_jail ,
+each referred to by one field; a request with anything else is refused.
+Up to 1.1.144 descriptors no field referred to stayed open in
+.Nm .
 The privops audit of 1.1.126 lists what is still open in TODO \(sc1.
 .El
 .Sh SEE ALSO

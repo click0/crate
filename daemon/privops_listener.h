@@ -21,7 +21,8 @@
 // Protocol:
 //   client connects → daemon accepts → daemon getpeereid(connFd)
 //                  → client nvlist_send(req)
-//                  → daemon nvlist_recv → walk into FieldMap
+//                  → daemon reads it into a FieldMap (1.1.145:
+//                    PrivOpsNvPure::parseNvlistRequest, not libnv)
 //                  → extractVerb + parse via PrivOpsNvPure
 //                  → validate via PrivOpsPure
 //                  → dispatch via privops_handlers (same handlers

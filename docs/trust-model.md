@@ -101,6 +101,12 @@ verbs** (`create_jail`, `destroy_jail`, `attach_zfs`, `set_rctl`,
   `Config::privopsSocketMode`, `daemon/config.h`). `getpeereid(2)` extracts the peer uid
   (`handleConnection()`, `daemon/privops_listener.cpp`) and feeds both the per-user audit /
   namespacing hook **and** the authorize-before-dispatch gate below.
+  *1.1.145:* crated parses the request itself
+  (`PrivOpsNvPure::parseNvlistRequest`); libnv packs only the replies. A
+  request is flat: strings, numbers, bools and up to three descriptors,
+  each referred to by exactly one field. Anything else is refused (400).
+  `nvlist_recv` also took nested nvlists, left open the descriptors no
+  field referred to, and closed twice those of a malformed request.
 
 Verb dispatch is `parse → validate → handle` (`dispatchPrivOp` /
 `dispatchPrivOpFromMap`, `daemon/privops_handlers.cpp`). Authorization

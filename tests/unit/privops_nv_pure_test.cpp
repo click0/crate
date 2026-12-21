@@ -5,6 +5,7 @@
 #include <atf-c++.hpp>
 
 #include <string>
+#include <vector>
 
 using namespace PrivOpsNvPure;
 using PrivOpsPure::Verb;
@@ -491,24 +492,121 @@ ATF_TEST_CASE_BODY(nvlist_header_parse_and_limits) {
   ATF_REQUIRE_EQ(PrivOpsNvPure::kNvlistHeaderSize, 19u);
 }
 
-// 1.1.74: what the listener waits for before nvlist_recv (which has no timeout)
-ATF_TEST_CASE_WITHOUT_HEAD(request_stream_bytes);
-ATF_TEST_CASE_BODY(request_stream_bytes) {
+// 1.1.145: a request as nvlist_send() writes it (bsd_nvpair.c)
+namespace {
+struct Wire {
+  bool be = false;
+  std::string b;
+  Wire &num(uint64_t v, int n) {
+    for (int i = 0; i < n; i++) b += (char)(v >> 8 * (be ? n - 1 - i : i));
+    return *this;
+  }
+  Wire &pair(int type, const std::string &name, const std::string &data, uint64_t items = 0) {
+    b += (char)type;
+    num(name.size() + 1, 2).num(data.size(), 8).num(items, 8);
+    b += name + '\0' + data;
+    return *this;
+  }
+  std::string u64(uint64_t v) const { Wire w; w.be = be; w.num(v, 8); return w.b; }
+  Wire &str(const std::string &n, const std::string &v) { return pair(4, n, v + '\0'); }
+  Wire &fd(const std::string &n, uint64_t idx) { return pair(6, n, u64(idx)); }
+};
+std::string parseWire(const Wire &w, uint64_t fds, PrivOpsNvPure::NvlistRequest &out) {
   PrivOpsNvPure::NvlistHeader h;
-  h.size = 0;
-  ATF_REQUIRE_EQ(PrivOpsNvPure::requestStreamBytes(h), (uint64_t)PrivOpsNvPure::kNvlistHeaderSize);
-  h.size = 300; h.descriptors = 0;
-  ATF_REQUIRE_EQ(PrivOpsNvPure::requestStreamBytes(h), (uint64_t)PrivOpsNvPure::kNvlistHeaderSize + 300);
-  // 1.1.95: announced descriptors arrive as one SCM_RIGHTS message with
-  // one carrier byte — the listener must wait for it too.
-  h.descriptors = 1;
-  ATF_REQUIRE_EQ(PrivOpsNvPure::requestStreamBytes(h), (uint64_t)PrivOpsNvPure::kNvlistHeaderSize + 301);
-  h.descriptors = 3;
-  ATF_REQUIRE_EQ(PrivOpsNvPure::requestStreamBytes(h), (uint64_t)PrivOpsNvPure::kNvlistHeaderSize + 301);
+  h.bigEndian = w.be; h.descriptors = fds; h.size = w.b.size();
+  // an exact heap copy, for ASan to see a read past the end
+  std::vector<unsigned char> v(w.b.begin(), w.b.end());
+  return PrivOpsNvPure::parseNvlistRequest(v.data(), v.size(), h, out);
+}
+} // anon
+
+ATF_TEST_CASE_WITHOUT_HEAD(nvlist_request_parse);
+ATF_TEST_CASE_BODY(nvlist_request_parse) {
+  PrivOpsNvPure::NvlistRequest r;
+  for (bool be : {false, true}) {
+    Wire w; w.be = be;
+    w.str("verb", "exec_in_jail").str("empty", "").str("big", std::string(100000, 'x'))
+     .pair(3, "n", w.u64(UINT64_MAX)).pair(3, "jid", w.u64(258))
+     .pair(2, "yes", std::string(1, '\1')).pair(2, "no", std::string(1, '\0'))
+     .fd("stdout", 1).fd("stdin", 0).fd("stderr", 2);
+    ATF_REQUIRE_EQ(parseWire(w, 3, r), std::string());
+    ATF_REQUIRE_EQ(r.fields.size(), 7u);
+    ATF_REQUIRE_EQ(r.fields["verb"], std::string("exec_in_jail"));
+    ATF_REQUIRE_EQ(r.fields["empty"], std::string());
+    ATF_REQUIRE_EQ(r.fields["big"].size(), 100000u);
+    ATF_REQUIRE_EQ(r.fields["n"], std::string("18446744073709551615"));
+    ATF_REQUIRE_EQ(r.fields["jid"], std::string("258"));
+    ATF_REQUIRE_EQ(r.fields["yes"], std::string("true"));
+    ATF_REQUIRE_EQ(r.fields["no"], std::string("false"));
+    ATF_REQUIRE_EQ(r.descriptors.size(), 3u);
+    ATF_REQUIRE_EQ(r.descriptors["stdin"], 0u);
+    ATF_REQUIRE_EQ(r.descriptors["stdout"], 1u);
+    ATF_REQUIRE_EQ(r.descriptors["stderr"], 2u);
+    // every shorter prefix is refused, or is whole fields without all
+    // the descriptors — never accepted, never read past
+    for (size_t n = 0; n < w.b.size(); n += (n < 90 || n + 200 > w.b.size()) ? 1 : 997) {
+      Wire p; p.be = be; p.b = w.b.substr(0, n);
+      ATF_REQUIRE(!parseWire(p, 3, r).empty());
+    }
+  }
+  // no fields at all is a request (without a verb)
+  ATF_REQUIRE_EQ(parseWire(Wire(), 0, r), std::string());
+  ATF_REQUIRE(r.fields.empty());
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(nvlist_request_rejects);
+ATF_TEST_CASE_BODY(nvlist_request_rejects) {
+  PrivOpsNvPure::NvlistRequest r;
+  auto bad = [&](const Wire &w, uint64_t fds, const std::string &why) {
+    auto e = parseWire(w, fds, r);
+    if (e.find(why) == std::string::npos) ATF_FAIL("got '" + e + "', not '" + why + "'");
+  };
+  // descriptors: each announced one is one field's
+  bad(Wire(), 3, "no field refers to");
+  bad(Wire().fd("stdin", 0), 2, "no field refers to");
+  bad(Wire().fd("stdin", 0).fd("stdout", 0), 1, "another field's");
+  bad(Wire().fd("stdin", 0).fd("stdout", 0), 2, "another field's");
+  bad(Wire().fd("stdin", 1), 1, "does not carry");
+  bad(Wire().fd("stdin", UINT64_MAX), 1, "does not carry");
+  bad(Wire().fd("stdin", 0), 0, "does not carry");
+  bad(Wire().pair(6, "stdin", "abc"), 1, "bad descriptor");
+  // types a request has none of: null, nvlist, binary, the arrays, the
+  // two markers of nesting, and what is no type
+  for (int t : {0, 1, 5, 7, 8, 9, 10, 11, 12, 13, 254, 255})
+    bad(Wire().pair(t, "x", std::string(19, '\0'), 1), 0, "unsupported type " + std::to_string(t));
+  // names
+  bad(Wire().str("verb", "a").str("verb", "b"), 0, "field 2: repeated name");
+  bad(Wire().str("", "a"), 0, "bad name size");
+  bad(Wire().str(std::string(2048, 'n'), "a"), 0, "bad name size");
+  ATF_REQUIRE_EQ(parseWire(Wire().str(std::string(2047, 'n'), "a"), 0, r), std::string());
+  bad(Wire().str(std::string("a\0b", 3), "a"), 0, "bad name");
+  // values
+  bad(Wire().pair(4, "s", ""), 0, "bad string");
+  bad(Wire().pair(4, "s", "abc"), 0, "bad string");
+  bad(Wire().str("s", std::string("a\0b", 3)), 0, "bad string");
+  bad(Wire().pair(3, "n", "1234567"), 0, "bad number");
+  bad(Wire().pair(2, "b", "\2"), 0, "bad bool");
+  bad(Wire().pair(2, "b", ""), 0, "bad bool");
+  // sizes that run past the end
+  Wire huge; huge.b += (char)4; huge.num(2, 2).num(UINT64_MAX, 8).num(0, 8); huge.b += std::string("s\0x", 3);
+  bad(huge, 0, "truncated");
+  Wire name; name.b += (char)4; name.num(65535, 2).num(1, 8).num(0, 8); name.b += std::string("s\0", 2);
+  bad(name, 0, "bad name size");
+  bad([] { Wire w; w.b = "short"; return w; }(), 0, "truncated");
+  // the buffer is the size the header says
+  PrivOpsNvPure::NvlistHeader h; h.size = 5;
+  ATF_REQUIRE(!PrivOpsNvPure::parseNvlistRequest((const unsigned char *)"abcd", 4, h, r).empty());
+  // the header's flags: only the byte order's
+  unsigned char hdr[19] = {0x6c, 0x00, 0x00};
+  for (int f : {0x01, 0x02, 0x40, 0x81}) {
+    hdr[2] = (unsigned char)f;
+    ATF_REQUIRE(PrivOpsNvPure::parseNvlistHeader(hdr, 19, h).find("flags") != std::string::npos);
+  }
 }
 
 ATF_INIT_TEST_CASES(tcs) {
-  ATF_ADD_TEST_CASE(tcs, request_stream_bytes);
+  ATF_ADD_TEST_CASE(tcs, nvlist_request_parse);     // 1.1.145
+  ATF_ADD_TEST_CASE(tcs, nvlist_request_rejects);   // 1.1.145
   ATF_ADD_TEST_CASE(tcs, parse_apply_devfs_rules);
   ATF_ADD_TEST_CASE(tcs, parse_mount_tmpfs);
   ATF_ADD_TEST_CASE(tcs, parse_mount_devfs);

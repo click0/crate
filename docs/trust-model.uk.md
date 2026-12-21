@@ -101,6 +101,13 @@ privileged operations to crated(8)»*).
   `Config::privopsSocketMode`, `daemon/config.h`). `getpeereid(2)` дістає uid піра
   (`handleConnection()`, `daemon/privops_listener.cpp`) і живить як гачок per-user audit /
   namespacing, **так і** authorize-before-dispatch гейт нижче.
+  *1.1.145:* crated розбирає запит сам
+  (`PrivOpsNvPure::parseNvlistRequest`); libnv пакує лише відповіді.
+  Запит плаский: рядки, числа, bool і до трьох дескрипторів, на кожен з
+  яких посилається рівно одне поле. Решту відхилено (400).
+  `nvlist_recv` приймав і вкладені nvlist-и, лишав відкритими
+  дескриптори, на які не посилалось жодне поле, і двічі закривав
+  дескриптори хибного запиту.
 
 Диспетчеризація вербів — це `parse → validate → handle` (`dispatchPrivOp`
 / `dispatchPrivOpFromMap`, `daemon/privops_handlers.cpp`). Авторизація
