@@ -18,8 +18,9 @@
 #   sudo sh tests/smoke/freebsd-smoke.sh crated <user>   crated with the privops socket; <user> in its group
 #   sh tests/smoke/freebsd-smoke.sh user                 the same as <user>, in a NEW login (the group);
 #                                                        sudo -n for the host side of its checks
-#                                                        (exec_in_jail, quotas, rctl, MACs, vnet, CPUs; crated
-#                                                        restarted with rctl_umbrella); cc and libnv
+#                                                        (exec_in_jail, quotas, rctl, MACs, vnet, CPUs,
+#                                                        HTTP privops; crated restarted with
+#                                                        rctl_umbrella); cc and libnv
 #                                                        for privops-req
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
 #   sudo sh tests/smoke/freebsd-smoke.sh report          the logs (after a failure)
@@ -66,11 +67,11 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # fix is first run on the old code, to see that it catches the bug; up to
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
-# quotas, rctlname, macs, tmpfs, jailconf, vnetback, counts, cpus, caps)
-# runs those checks the other way round: a check that sees the bug passes
-# with "reproduced", one that sees the fix fails. A check that cannot tell
-# (it broke) fails either way. The file goes with the fix; release.yml
-# refuses a tree that has it.
+# quotas, rctlname, macs, tmpfs, jailconf, admin, vnetback, counts, cpus,
+# caps) runs those checks the other way round: a check that sees the bug
+# passes with "reproduced", one that sees the fix fails. A check that
+# cannot tell (it broke) fails either way. The file goes with the fix;
+# release.yml refuses a tree that has it.
 REPRO=tests/smoke/repro
 reproing() { [ -f "$REPRO" ] && sed 's/#.*//' "$REPRO" | awk '{ print $1 }' | grep -qx "$1"; }
 # vulnerable <check> <what>: the check saw the bug
@@ -440,6 +441,91 @@ jailconf() {
     vulnerable jailconf "removing $(id -un)'s jail smokejc ran $_jc's entry smokejc:$_jran"
   else
     fixed jailconf
+  fi
+}
+
+# http <verb> <json>: the admin's privops request — POST
+# /api/v1/privops/<verb> on crated's unix socket, as root — "<status> <body>"
+http() {
+  _hb=$2
+  _ho=$(printf 'POST /api/v1/privops/%s HTTP/1.0\r\nHost: crated\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
+          "$1" "${#_hb}" "$_hb" | sudo -n timeout 30 nc -U /var/run/crate/crated.sock | tr -d '\r') || true
+  echo "$(printf '%s\n' "$_ho" | awk 'NR == 1 { print $2 }') $(printf '%s\n' "$_ho" | sed '1,/^$/d' | tr '\n' ' ')"
+}
+
+# admin: 1.1.143 — the admin's privops over HTTP does what the privops
+# socket does around a verb. Up to 1.1.142 it ran the handler alone:
+# teardown_iface left a tenant the owner of the epair's name, and the next
+# epair of that number — root's — was the tenant's to configure;
+# apply_devfs_rules refilled the devfs ruleset a tenant's live jail ran
+# with; destroy_jail left the jail's firewall lease (its slot) and its
+# owner's entry behind. The tenant through privops-req, root with sudo -n.
+admin() {
+  _t=/var/run/crate/$(id -u)/admin-smoke _n=59321 _hd=$D/admin-hdev _left=
+  say "the admin's privops over HTTP after $(id -un)'s epair, devfs ruleset and jail"
+  sudo -n true 2> /dev/null || fail "the admin check needs sudo -n for the HTTP side"
+
+  # an epair of the tenant's, torn down by the admin; root's of that number
+  _a=$(req verb=create_epair | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
+  [ -n "$_a" ] || fail "create_epair from $(id -un) failed"
+  _h=$(http teardown_iface "{\"ifname\":\"$_a\"}")
+  echo "teardown_iface $_a over HTTP: $_h"
+  [ "$(st "$_h")" = 200 ] || fail "the admin's teardown_iface $_a over HTTP: $_h"
+  ! ifconfig "$_a" > /dev/null 2>&1 || fail "$_a is still there after teardown_iface"
+  sudo -n ifconfig "${_a%a}" create > /dev/null
+  ifconfig "$_a" > /dev/null 2>&1 || fail "root made no ${_a%a}"
+  _u=$(req verb=set_iface_up ifname="$_a")
+  echo "set_iface_up $_a (root's) from $(id -un): $_u"
+  sudo -n ifconfig "$_a" destroy
+  case "$(st "$_u")" in
+  200) _left="$_left root's $_a configured by $(id -un);" ;;
+  403) ;;
+  *)   fail "set_iface_up $_a from $(id -un): $_u" ;;
+  esac
+
+  # the devfs ruleset of a tenant's live mount, refilled by the admin
+  mkdir -p "$_t/dev" "$_t/j"
+  _m=$(req verb=mount_devfs target="$_t/dev")
+  [ "$(st "$_m")" = 200 ] || fail "mount_devfs from $(id -un): $_m"
+  _r=$(req verb=apply_devfs_rules ruleset=$_n mount_path="$_t/dev" argc=2 rule0=hide "rule1=path null unhide")
+  [ "$(st "$_r")" = 200 ] || fail "apply_devfs_rules $_n from $(id -un): $_r"
+  sudo -n mkdir -p "$_hd"
+  sudo -n mount -t devfs devfs "$_hd"
+  _h=$(http apply_devfs_rules "{\"ruleset\":$_n,\"mount_path\":\"$_hd\",\"argc\":1,\"rule0\":\"hide\"}")
+  echo "apply_devfs_rules $_n over HTTP: $_h"
+  echo "ruleset $_n now:"; sudo -n devfs rule -s $_n show
+  sudo -n umount "$_hd"; sudo -n rmdir "$_hd"
+  _m=$(req verb=unmount_nullfs target="$_t/dev")
+  [ "$(st "$_m")" = 200 ] || fail "unmount_nullfs $_t/dev from $(id -un): $_m"
+  sudo -n devfs rule -s $_n delset
+  case "$(st "$_h")" in
+  200) _left="$_left the devfs ruleset $_n of $(id -un)'s live mount refilled;" ;;
+  403) ;;
+  *)   fail "the admin's apply_devfs_rules $_n over HTTP: $_h" ;;
+  esac
+
+  # a tenant's jail with a firewall lease, removed by the admin
+  _c=$(req verb=create_jail name=smokeadm path="$_t/j")
+  [ "$(st "$_c")" = 200 ] || fail "create_jail smokeadm from $(id -un): $_c"
+  _jid=$(jls -j smokeadm jid)
+  _l=$(req verb=acquire_fw_lease jid="$_jid" slot=true)
+  echo "acquire_fw_lease $_jid: $_l"
+  [ "$(st "$_l")" = 200 ] || { req verb=destroy_jail name=smokeadm > /dev/null; fail "acquire_fw_lease $_jid from $(id -un): $_l"; }
+  _h=$(http destroy_jail '{"name":"smokeadm"}')
+  echo "destroy_jail smokeadm over HTTP: $_h"
+  [ "$(st "$_h")" = 200 ] || fail "the admin's destroy_jail smokeadm over HTTP: $_h"
+  ! jls -j smokeadm > /dev/null 2>&1 || fail "smokeadm is still there after destroy_jail"
+  rm -r "$_t"
+  _ls=$(sudo -n awk -F '\t' -v j="$_jid" '$1 == j' /var/db/crate/fw_leases.tsv || true)
+  _os=$(sudo -n awk -F '\t' '$3 == "smokeadm"' /var/db/crate/jid_owners.tsv || true)
+  echo "fw_leases.tsv for $_jid: ${_ls:-none}; jid_owners.tsv for smokeadm: ${_os:-none}"
+  [ -z "$_ls" ] || _left="$_left the firewall lease of the jail it removed;"
+  [ -z "$_os" ] || _left="$_left the owner entry of that jail;"
+
+  if [ -n "$_left" ]; then
+    vulnerable admin "the admin's privops over HTTP left:$_left"
+  else
+    fixed admin
   fi
 }
 
@@ -833,6 +919,7 @@ user)
   macs
   tmpfs
   jailconf  # 1.1.142
+  admin     # 1.1.143
   counts
   cpus      # 1.1.140
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
