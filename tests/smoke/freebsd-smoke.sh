@@ -19,7 +19,8 @@
 #   sh tests/smoke/freebsd-smoke.sh user                 the same as <user>, in a NEW login (the group);
 #                                                        sudo -n for the host side of its checks
 #                                                        (exec_in_jail, quotas, rctl, MACs, vnet, CPUs,
-#                                                        HTTP privops, leases; crated restarted with
+#                                                        HTTP privops, leases, epair owners;
+#                                                        crated restarted with
 #                                                        rctl_umbrella); cc and libnv
 #                                                        for privops-req, privops-raw
 #   sudo sh tests/smoke/freebsd-smoke.sh clean           crate clean, crated stopped, nothing left
@@ -67,8 +68,8 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # fix is first run on the old code, to see that it catches the bug; up to
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
-# quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, vnetback,
-# counts, cpus, wire, caps) runs those checks the other way round: a check that
+# quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
+# vnetback, counts, cpus, wire, caps) runs those checks the other way round: a check that
 # sees the bug passes with "reproduced", one that sees the fix fails. A
 # check that cannot tell (it broke) fails either way. The file goes with
 # the fix; release.yml refuses a tree that has it.
@@ -573,6 +574,35 @@ leasename() {
   fi
 }
 
+# epairid: 1.1.146 — a tenant's epair is that epair, not any of its name.
+# Up to 1.1.145 crated knew the owner by the name alone: root's
+# `ifconfig epair<N>a destroy` and an epair made again under that number,
+# with nothing asked of crated between the two, gave the tenant root's
+# epair to configure. As the tenant through privops-req, root with
+# sudo -n. The tenant's own epair must stay its own.
+epairid() {
+  say "the epair of $(id -un), once its name is root's epair's"
+  sudo -n true 2> /dev/null || fail "the epairid check needs sudo -n for the host side"
+  _a=$(req verb=create_epair | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
+  [ -n "$_a" ] || fail "create_epair from $(id -un) failed"
+  sleep 2   # the kernel's stamp on an interface is in seconds
+  _o=$(req verb=set_iface_up ifname="$_a")
+  echo "set_iface_up $_a (its own) from $(id -un): $_o"
+  sudo -n ifconfig "$_a" destroy
+  sudo -n ifconfig "${_a%a}" create > /dev/null
+  _u=$(req verb=set_iface_up ifname="$_a")
+  echo "set_iface_up $_a (root's) from $(id -un): $_u"
+  _d=$(req verb=teardown_iface ifname="$_a")
+  echo "teardown_iface $_a (root's) from $(id -un): $_d"
+  ! ifconfig "$_a" > /dev/null 2>&1 || sudo -n ifconfig "$_a" destroy
+  [ "$(st "$_o")" = 200 ] || fail "set_iface_up of its own $_a from $(id -un): $_o"
+  case "$(st "$_u"):$(st "$_d")" in
+  200:200) vulnerable epairid "root's $_a was $(id -un)'s to configure and to destroy" ;;
+  403:403) fixed epairid ;;
+  *)       fail "root's $_a from $(id -un): set_iface_up $_u; teardown_iface $_d" ;;
+  esac
+}
+
 # counts: 1.1.138 — a tenant's jails, nullfs mounts and devfs mounts hold
 # a count (the crated.conf of the smoke test: jails 2, nullfs_mounts 2,
 # devfs_mounts 2). Each is kernel memory, and up to 1.1.137 a tenant had
@@ -1022,6 +1052,7 @@ user)
   jailconf  # 1.1.142
   admin     # 1.1.143
   leasename # 1.1.144
+  epairid   # 1.1.146
   counts
   cpus      # 1.1.140
   wire      # 1.1.145
