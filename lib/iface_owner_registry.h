@@ -32,8 +32,9 @@ class IfaceOwnerRegistry {
   // Look up one interface. {known=false} on miss.
   PrivOpsAuthzPure::Owner lookup(const std::string &ifname) const;
 
-  // Live probe (true iff the interface exists on the host) — see the
-  // pure header for why it is asked about the host half.
+  // Live probe (1.1.146: the stamp of the host's interface of that name)
+  // — see the pure header for why it is asked about the host half. Set it
+  // before the first recordEpair: the pair's stamp is what it says then.
   void setLiveProbe(IfaceOwnerRegistryPure::LiveProbe probe);
   size_t reconcile();
 
@@ -50,6 +51,7 @@ class IfaceOwnerRegistry {
   IfaceOwnerRegistryPure::LiveProbe  probe_;
   mutable std::mutex                 m_;
 
+  size_t reconcileLocked_();   // 1.1.146: writes the file when it changed
   bool dropIfStaleLocked_(IfaceOwnerRegistryPure::EntryMap::iterator it) const;
   void persistLocked_() const;
 };

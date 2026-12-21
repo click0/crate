@@ -33,8 +33,15 @@ IfaceOwnerRegistry::IfaceOwnerRegistry(std::string path) : path_(std::move(path)
 void IfaceOwnerRegistry::recordEpair(const std::string &ifaceA,
                                      const std::string &ifaceB, uint32_t uid) {
   std::lock_guard<std::mutex> g(m_);
-  if (IfaceOwnerRegistryPure::isEpairName(ifaceA)) entries_[ifaceA] = uid;
-  if (IfaceOwnerRegistryPure::isEpairName(ifaceB)) entries_[ifaceB] = uid;
+  // 1.1.146: with the stamp of this very pair
+  auto entry = [&](const std::string &half) {
+    IfaceOwnerRegistryPure::Entry e;
+    e.uid = uid;
+    if (probe_) e.stamp = probe_(IfaceOwnerRegistryPure::hostHalf(half));
+    return e;
+  };
+  if (IfaceOwnerRegistryPure::isEpairName(ifaceA)) entries_[ifaceA] = entry(ifaceA);
+  if (IfaceOwnerRegistryPure::isEpairName(ifaceB)) entries_[ifaceB] = entry(ifaceB);
   persistLocked_();
 }
 
@@ -54,9 +61,14 @@ void IfaceOwnerRegistry::setLiveProbe(IfaceOwnerRegistryPure::LiveProbe probe) {
 
 size_t IfaceOwnerRegistry::reconcile() {
   std::lock_guard<std::mutex> g(m_);
+  return reconcileLocked_();
+}
+
+size_t IfaceOwnerRegistry::reconcileLocked_() {
   if (!probe_) return 0;
-  size_t dropped = IfaceOwnerRegistryPure::reconcile(entries_, probe_);
-  if (dropped) persistLocked_();
+  bool stamped = false;
+  size_t dropped = IfaceOwnerRegistryPure::reconcile(entries_, probe_, &stamped);
+  if (dropped || stamped) persistLocked_();
   return dropped;
 }
 
@@ -64,7 +76,11 @@ bool IfaceOwnerRegistry::dropIfStaleLocked_(
     IfaceOwnerRegistryPure::EntryMap::iterator it) const {
   if (!probe_) return false;
   const std::string probe = IfaceOwnerRegistryPure::hostHalf(it->first);
-  if (!probe.empty() && probe_(probe)) return false;
+  const bool unstamped = it->second.stamp.empty();
+  if (!probe.empty() && IfaceOwnerRegistryPure::holds(it->second, probe_(probe))) {
+    if (unstamped) try { persistLocked_(); } catch (...) { /* the next one writes it */ }
+    return false;
+  }
   auto &self = const_cast<IfaceOwnerRegistry &>(*this);
   const std::string peer = IfaceOwnerRegistryPure::peerHalf(it->first);
   self.entries_.erase(it);
@@ -79,7 +95,7 @@ PrivOpsAuthzPure::Owner IfaceOwnerRegistry::lookup(const std::string &ifname) co
   auto &self = const_cast<IfaceOwnerRegistry &>(*this);
   auto it = self.entries_.find(ifname);
   if (it != self.entries_.end()) {
-    uint32_t uid = it->second;
+    uint32_t uid = it->second.uid;
     if (!dropIfStaleLocked_(it)) {
       o.known = true;
       o.uid   = uid;
@@ -90,7 +106,7 @@ PrivOpsAuthzPure::Owner IfaceOwnerRegistry::lookup(const std::string &ifname) co
 
 size_t IfaceOwnerRegistry::pairsOwnedBy(uint32_t uid) {
   std::lock_guard<std::mutex> g(m_);
-  if (probe_ && IfaceOwnerRegistryPure::reconcile(entries_, probe_)) persistLocked_();
+  reconcileLocked_();
   return IfaceOwnerRegistryPure::pairsOwnedBy(entries_, uid);
 }
 

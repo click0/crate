@@ -16,6 +16,13 @@ bool available();
 // Create an epair interface pair. Returns (epairNa, epairNb) names.
 std::pair<std::string, std::string> createEpair();
 
+// 1.1.146: tells an interface of the host from another that has its name
+// later: "<kern.boot_id>.<ifi_epoch>", the uptime at which the kernel
+// attached it (if_attach_internal; coming back from a vnet attaches it
+// anew), in whole seconds. "" when there is no such interface. The
+// interface index does not do: the kernel gives a freed one out again.
+std::string attachStamp(const std::string &iface);
+
 // Destroy an interface.
 void destroyInterface(const std::string &name);
 

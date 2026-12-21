@@ -14,10 +14,12 @@
 
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <net/if.h>
 #include <net/if_bridgevar.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -49,6 +51,31 @@ static ifconfig_handle_t *getHandle() {
 }
 
 #endif
+
+// 1.1.146
+std::string attachStamp(const std::string &iface) {
+  static const std::string bootId = [] {
+    unsigned char id[16] = {};
+    size_t len = sizeof id;
+    if (::sysctlbyname("kern.boot_id", id, &len, nullptr, 0) != 0) len = 0;
+    std::string hex;
+    for (size_t i = 0; i < len; i++) {
+      hex += "0123456789abcdef"[id[i] >> 4];
+      hex += "0123456789abcdef"[id[i] & 15];
+    }
+    return hex;
+  }();
+  struct ifaddrs *ifap = nullptr;
+  if (::getifaddrs(&ifap) != 0) return "";
+  std::string stamp;
+  for (auto *i = ifap; i; i = i->ifa_next)
+    if (i->ifa_addr && i->ifa_addr->sa_family == AF_LINK && i->ifa_data && iface == i->ifa_name) {
+      stamp = bootId + "." + std::to_string((long long)((const struct if_data *)i->ifa_data)->ifi_epoch);
+      break;
+    }
+  ::freeifaddrs(ifap);
+  return stamp;
+}
 
 bool available() {
 #ifdef HAVE_LIBIFCONFIG

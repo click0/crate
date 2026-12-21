@@ -394,7 +394,7 @@ TEST_LINK_SRCS = lib/util_pure.cpp lib/err.cpp lib/json_pure.cpp lib/netaddr_pur
                  lib/privops_pure.cpp lib/privops_wire_pure.cpp \
                  lib/privops_nv_pure.cpp lib/privops_authz_pure.cpp \
                  lib/jid_owner_registry_pure.cpp lib/jid_owner_registry.cpp \
-                 lib/iface_owner_registry_pure.cpp \
+                 lib/iface_owner_registry_pure.cpp lib/iface_owner_registry.cpp \
                  lib/mac_pure.cpp lib/passwd_pure.cpp \
                  lib/fw_lease_pure.cpp lib/fw_lease_registry.cpp \
                  lib/devfs_claims_pure.cpp \

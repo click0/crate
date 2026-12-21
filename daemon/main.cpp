@@ -14,6 +14,7 @@
 #include "../lib/jid_owner_registry.h"
 #include "../lib/iface_owner_registry.h"   // 1.1.43
 #include "../lib/fw_lease_registry.h"     // 1.1.57
+#include "../lib/ifconfig_ops.h"          // 1.1.146: attachStamp
 #include "../lib/jail_query.h"
 #include "../lib/pathnames.h"        // 1.1.121: CRATE_PATH_IPFW
 #include "../lib/pfctl_ops.h"        // 1.1.122: the lease's pf anchor
@@ -299,8 +300,9 @@ int main(int argc, char **argv) {
     // the bootstrap Allow; host NICs named by a per-user caller are
     // refused outright.
     static IfaceOwnerRegistry ifaceOwnerRegistry("/var/db/crate/iface_owners.tsv");
+    // 1.1.146: by the kernel's stamp on the interface, not its name alone
     ifaceOwnerRegistry.setLiveProbe(
-      [](const std::string &ifname) { return Util::interfaceExists(ifname); });
+      [](const std::string &ifname) { return IfconfigOps::attachStamp(ifname); });
     if (size_t dropped = ifaceOwnerRegistry.reconcile())
       std::cerr << "crated: iface_owner_registry: dropped " << dropped
                 << " stale entr" << (dropped == 1 ? "y" : "ies")

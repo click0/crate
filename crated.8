@@ -728,6 +728,10 @@ leaves the owner registries whoever removed it; up to 1.1.142 root's
 and
 .Ar teardown_iface
 left the tenant's entry behind.
+Since 1.1.146 one removed outside
+.Nm
+.Pq Ql ifconfig epairNa destroy
+does not leave the next epair of that number to its old owner either.
 Since 1.1.144 a firewall lease keeps the name of the jail it was taken
 for: a lease whose jid another jail has now
 .Pq after a reboot, or a jail made with Cm jid Ns = Ns Ar N

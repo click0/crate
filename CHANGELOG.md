@@ -6,6 +6,40 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.146] — 2026-12-21
+
+**A tenant's epair is that epair, not any of its name (TODO §1 LOW, left
+open by 1.1.143).** crated's interface owner registry went by the name
+and took an entry for live while the host had an interface of that name.
+When root destroyed a tenant's epair with `ifconfig` and an epair was
+made again under that number, with no request in between, the new one was
+the tenant's: to configure, and to destroy with `teardown_iface`.
+
+- **An entry keeps a stamp of its pair** (`IfaceOwnerRegistryPure::
+  Entry`, `IfconfigOps::attachStamp`): the kernel's boot id and the
+  uptime at which it attached the pair's host half. A name whose
+  interface has another stamp has no owner, and a per-user caller gets
+  403 on it. The interface index would not do; the kernel gives a freed
+  one out again. The uptime is in whole seconds, so a pair destroyed and
+  made again within the second it was first made in is not told apart.
+- **What goes by the registry follows**: the epair quota, and
+  `destroy_jail`, which removes the pairs that went into the jail while
+  they are the caller's.
+- `iface_owners.tsv` has the stamp as a third column. Entries from
+  before 1.1.146 take the stamp of the interface found at crated's
+  start. A `crated` older than 1.1.146 does not read a file with stamps
+  and refuses to start; cut the third column (or remove the file, with
+  no rootless jails running) before going back to one.
+- Unit tests `stamp_tells_epairs_apart`, `registry_forgets_a_reused_name`.
+  Smoke check `epairid`.
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - On the code of 1.1.145, with `tests/smoke/repro` naming `epairid`,
+    the run was green and reproduced it. A tenant made `epair0`, root
+    destroyed it and made `epair0` again, and the tenant's
+    `set_iface_up` and `teardown_iface` on root's pair both got 200.
+  - On the fix, the tenant got 200 on its own pair and 403 on root's,
+    for both verbs.
+
 ## [1.1.145] — 2026-12-21
 
 **crated reads a privops request itself, not through libnv (TODO §1 LOW,
