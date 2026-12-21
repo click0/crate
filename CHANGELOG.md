@@ -35,6 +35,13 @@ which that jail's release or `set_jail_pf` then flushed.
   tenant's lease for a jail, the jail removed by root and a jail of
   another name made with the same jid, then another `acquire_fw_lease`
   must drop the old lease.
+- **Verified in CI (FreeBSD 14.4 smoke).**
+  - On the code of 1.1.143, with `tests/smoke/repro` naming
+    `leasename`, the run was green and reproduced it. The lease of the
+    tenant's `smokeln1` at jid 5 (slot 750) stayed with root's
+    `smokelnr` at that jid, and the tenant's next jail got slot 751.
+  - On the fix, that acquire dropped jid 5's lease, and the next jail
+    got slot 750 back.
 
 ## [1.1.143] — 2026-12-21
 
