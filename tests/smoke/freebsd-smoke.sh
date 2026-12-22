@@ -1085,6 +1085,14 @@ EOF
   fi
   _ue=$(sudo -n ifconfig epair create)
   sudo -n jail -c name=smokeup path=/ vnet persist
+  # a wire carries whole checksums; an epair leaves them to the receiver,
+  # and ipfw's NAT needs them
+  for _i in "$_ue" "${_ue%a}b"; do
+    for _c in -txcsum -txcsum6 -rxcsum -rxcsum6; do
+      sudo -n ifconfig "$_i" "$_c" 2> /dev/null || echo "$_i: no $_c"
+    done
+  done
+  sudo -n ifconfig "$_ue"
   sudo -n ifconfig "$_ue" name smokewan0 > /dev/null
   sudo -n ifconfig "${_ue%a}b" vnet smokeup
   sudo -n ifconfig smokewan0 inet 192.0.2.2/24 up
