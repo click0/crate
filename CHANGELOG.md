@@ -33,6 +33,12 @@ IP stack.
   themselves. Run `crate stack down` and `up` for a stack with a
   `network_policy` on a host whose crated has `rootless.per_user`.
 - Unit test `whose_rule`. Smoke check `stackrules`.
+- **Verified in CI (FreeBSD 14.4 VM).** 1.1.147: of the 12 rules of a
+  stack of four networks 11 were left with an epair isolated and one
+  after a restart of crated, and a caller's bridge went without its rule.
+  With the fix all 12 stay, the bridge has its rule, a policy rule put at
+  the number of the epair's own outlives it, and `crate stack down`
+  leaves none.
 
 ## [1.1.147] — 2026-12-21
 
