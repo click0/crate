@@ -27,8 +27,16 @@ removed neither, and did not say that the jail was there.
   `XDG_RUNTIME_DIR`, `.crate-*` in `/tmp/.X11-unix`, `.crate-sock-*` in
   `/var/run`): a run now locks the ones it makes until it ends. `crate
   clean` removes one that nobody has locked, that no mount shows and that
-  holds only sockets. The host's own sockets stay.
-- `-n` prints both. The smoke check is `leftjail`.
+  holds only sockets, 10 seconds after it was made or later. The host's
+  own sockets stay.
+- `-n` prints both. What the killed run mounted is still root's to
+  unmount: until then its jail directory and socket directories stay.
+- The smoke check is `leftjail`. Verified in CI (FreeBSD 14.4): on 1.1.150
+  `crate clean` left root's and the user's jail and the socket
+  directories; with the fix they go. While the run lives everything
+  stays, and a jail with a process in it stays. Not run there: the
+  directories in `/tmp/.X11-unix` and `/var/run`, `crate-wl-*`, a jail
+  with a jail in it, and a run with `cow`.
 
 ## [1.1.150] — 2026-12-22
 
