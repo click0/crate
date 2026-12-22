@@ -21,7 +21,7 @@ LIB_SRCS = lib/spec.cpp lib/spec_pure.cpp lib/json_pure.cpp lib/netaddr_pure.cpp
            lib/privops_pure.cpp lib/privops_wire_pure.cpp \
            lib/privops_nv_pure.cpp lib/privops_authz_pure.cpp \
            lib/jid_owner_registry_pure.cpp lib/jid_owner_registry.cpp \
-           lib/iface_owner_registry_pure.cpp lib/iface_owner_registry.cpp lib/epair_run_pure.cpp \
+           lib/iface_owner_registry_pure.cpp lib/iface_owner_registry.cpp lib/epair_run_pure.cpp lib/clean_pure.cpp \
            lib/mac_pure.cpp lib/passwd_pure.cpp \
            lib/fw_lease_pure.cpp lib/fw_lease_registry.cpp \
            lib/devfs_claims_pure.cpp \
@@ -316,7 +316,7 @@ UNIT_TESTS = util_test spec_test spec_netopt_test lifecycle_test \
              privops_nv_pure_test privops_client_pure_test \
              privops_authz_pure_test \
              jid_owner_registry_pure_test \
-             iface_owner_registry_pure_test epair_run_pure_test \
+             iface_owner_registry_pure_test epair_run_pure_test clean_pure_test \
              mac_pure_test passwd_pure_test fw_lease_pure_test \
              devfs_claims_pure_test \
              thin_jail_pure_test profile_pure_test trace_pure_test \
@@ -394,7 +394,7 @@ TEST_LINK_SRCS = lib/util_pure.cpp lib/err.cpp lib/json_pure.cpp lib/netaddr_pur
                  lib/privops_pure.cpp lib/privops_wire_pure.cpp \
                  lib/privops_nv_pure.cpp lib/privops_authz_pure.cpp \
                  lib/jid_owner_registry_pure.cpp lib/jid_owner_registry.cpp \
-                 lib/iface_owner_registry_pure.cpp lib/iface_owner_registry.cpp lib/epair_run_pure.cpp \
+                 lib/iface_owner_registry_pure.cpp lib/iface_owner_registry.cpp lib/epair_run_pure.cpp lib/clean_pure.cpp \
                  lib/mac_pure.cpp lib/passwd_pure.cpp \
                  lib/fw_lease_pure.cpp lib/fw_lease_registry.cpp \
                  lib/devfs_claims_pure.cpp \

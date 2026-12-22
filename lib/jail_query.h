@@ -63,6 +63,11 @@ std::optional<JailInfo> findContainer(const std::string &target, unsigned *match
 // Returns empty string on failure.
 std::string getJailParam(int jid, const std::string &paramName);
 
+// 1.1.151: the processes in the jail `jid` (not those of jails in it),
+// from the kernel's process list; -1 when it cannot be read. To a caller
+// that is not root the kernel may show only some of them.
+int processCount(int jid);
+
 // 1.1.114: the addresses of a jail's own interfaces — for a vnet jail they
 // live in its network stack, where jls' ip4.addr never sees them: read by
 // a child attached to the jail (getifaddrs(3); no program in the jail is

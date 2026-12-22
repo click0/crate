@@ -6,6 +6,38 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.151] — 2026-12-22
+
+**`crate clean` takes the jail and the socket directories of a killed
+`crate run` (TODO §7 LOW, left open by 1.1.80).** A run killed with -9
+leaves its jail, and for `gui: auto` / `wayland` the directories it made
+in `XDG_RUNTIME_DIR` for the Wayland and sound sockets. `crate clean`
+removed neither, and did not say that the jail was there.
+
+- **A jail with nothing in it is removed**: no process, no jail of its
+  own, and its run is gone. By root only, since a user may not see every
+  process of the jail.
+- **A jail that still works is left alone and named.** A killed run does
+  not stop its command: `crate clean` prints the jail and the
+  `crate stop` that ends it. It does not end a service whose supervisor
+  the kernel killed for memory.
+- A run is gone when nobody holds its lock on the jail directory, and no
+  process has the pid in the jail's name.
+- **Socket directories** (`crate-wl-*`, `crate-wlraw-*`, `crate-au-*` in
+  `XDG_RUNTIME_DIR`, `.crate-*` in `/tmp/.X11-unix`, `.crate-sock-*` in
+  `/var/run`): a run now locks the ones it makes until it ends. `crate
+  clean` removes one that nobody has locked, that no mount shows and that
+  holds only sockets, 10 seconds after it was made or later. The host's
+  own sockets stay.
+- `-n` prints both. What the killed run mounted is still root's to
+  unmount: until then its jail directory and socket directories stay.
+- The smoke check is `leftjail`. Verified in CI (FreeBSD 14.4): on 1.1.150
+  `crate clean` left root's and the user's jail and the socket
+  directories; with the fix they go. While the run lives everything
+  stays, and a jail with a process in it stays. Not run there: the
+  directories in `/tmp/.X11-unix` and `/var/run`, `crate-wl-*`, a jail
+  with a jail in it, and a run with `cow`.
+
 ## [1.1.150] — 2026-12-22
 
 **The epair pair of a killed `crate run` goes (TODO §1 LOW, left open by

@@ -1455,6 +1455,14 @@ If the link cannot be made the whole directory is mounted read-only and
 a warning says so.
 A host X server that restarts has a new socket: restart the jail.
 .Pp
+The directories these sockets are handed over in go when the run ends.
+Those of a run that was killed go with
+.Cm crate clean
+.Pq since 1.1.151 ,
+run with the same
+.Ev XDG_RUNTIME_DIR ,
+once nothing mounts them.
+.Pp
 The jail's
 .Ev DISPLAY ,
 .Ev XAUTHORITY ,

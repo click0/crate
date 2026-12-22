@@ -72,10 +72,10 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # commit with tests/smoke/repro (check names, one per line: untraced,
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
 # vnetback, counts, cpus, wire, caps, dataplane,
-# stackrules, outbound, killedrun) runs those checks the other way round: a check that
-# sees the bug passes with "reproduced", one that sees the fix fails. A
-# check that cannot tell (it broke) fails either way. The file goes with
-# the fix; release.yml refuses a tree that has it.
+# stackrules, outbound, killedrun, leftjail) runs those checks the other way
+# round: a check that sees the bug passes with "reproduced", one that sees
+# the fix fails. A check that cannot tell (it broke) fails either way. The
+# file goes with the fix; release.yml refuses a tree that has it.
 REPRO=tests/smoke/repro
 reproing() { [ -f "$REPRO" ] && sed 's/#.*//' "$REPRO" | awk '{ print $1 }' | grep -qx "$1"; }
 # vulnerable <check> <what>: the check saw the bug
@@ -1254,6 +1254,9 @@ killedrun() {
     sudo -n pkill -9 -f '^crate run .*smokenet\.crate' || fail "no crate run of smokenet to kill"
     waitfor 30 gone "$_pid" || fail "crate run ($_pid) still running after kill -9"
     ! nojail "$J" || fail "jail $J went with its crate run"
+    # 1.1.151: crate clean takes a jail that has no process left
+    sudo -n jexec "$J" /bin/sleep 600 > /dev/null 2>&1 &
+    waitfor 10 sudo -n pgrep -j "$J" > /dev/null || fail "no process in jail $J"
     echo "$1: crate run killed, jail $J stays with $_ka"
   }
   # kstop: the killed run's jail stops; its pair is all on the host
@@ -1339,6 +1342,134 @@ killedrun() {
   ' quota('*' clean-user('*' clean-root('*)
       vulnerable killedrun "the epair pair of a killed crate run stayed:$_ktook" ;;
   *)  fail "the epair pair of a killed crate run stayed:$_ktook" ;;
+  esac
+}
+
+# leftjail: 1.1.151 — what else a `crate run` killed with -9 leaves: its
+# jail (persist) and, for gui: auto / wayland, the directories of host
+# sockets in XDG_RUNTIME_DIR. Up to 1.1.150 `crate clean` removed neither.
+# Root's crate with a Wayland and a PulseAudio socket (nc behind both) and
+# the user's smoke crate, both killed. A jail with a process in it is the
+# operator's to stop, and what a live run uses must stay.
+leftjail() {
+  _u=$D/user/lj _x=$D/user/lj/xdg _ltook= _lbad=
+  say "the jail and the socket directories of a killed crate run"
+  sudo -n true 2> /dev/null || fail "the leftjail check needs sudo -n for the host side"
+  mkdir -p "$_u"
+  cat > "$_u/smokegui.yml" <<'EOF'
+base:
+    keep:
+        - /bin/sh
+        - /bin/sleep
+run:
+    command: "/bin/sh -c 'echo smoke-ok; exec /bin/sleep 900'"
+gui:
+    mode: wayland
+    wayland_security_context: "off"
+EOF
+  sudo -n crate create -s "$_u/smokegui.yml" -o "$_u/smokegui.crate" > "$_u/create.log" 2>&1 ||
+    { tail -n 20 "$_u/create.log"; fail "crate create of the gui crate"; }
+  sudo -n mkdir -p -m 0700 "$_x"
+  sudo -n mkdir -m 0700 "$_x/pulse" "$_x/crate-wl-mine"   # the last: no name crate gives
+  sudo -n nc -l -k -d -U "$_x/wayland-0" > /dev/null 2>&1 &
+  sudo -n nc -l -k -d -U "$_x/pulse/native" > /dev/null 2>&1 &
+  waitfor 10 sudo -n test -S "$_x/pulse/native" && waitfor 10 sudo -n test -S "$_x/wayland-0" ||
+    fail "no sockets in $_x"
+  # socks: the directories crate made there, in _sd, their number in _sn
+  socks() {
+    _sd=$(sudo -n ls "$_x" | grep -E '^crate-(wl|wlraw|au)-[0-9A-Za-z]{8}$' | tr '\n' ' ') || true
+    _sn=$(echo "$_sd" | wc -w | tr -d ' ')
+  }
+  lclean() {
+    sudo -n env XDG_RUNTIME_DIR="$_x" crate clean "$@" > "$_u/clean.log" 2>&1 ||
+      { cat "$_u/clean.log"; fail "crate clean $*"; }
+    grep -e ' jail ' -e 'crate-[wa]' "$_u/clean.log" || true
+  }
+  # lkill <crate file>: its run is killed; a process stays in jail $J
+  lkill() {
+    sudo -n pkill -9 -f "^crate run .*$1" || fail "no crate run of $1 to kill"
+    waitfor 30 gone "$_pid" || fail "crate run ($_pid) still running after kill -9"
+    ! nojail "$J" || fail "jail $J went with its crate run"
+    sudo -n jexec "$J" /bin/sleep 600 > /dev/null 2>&1 &
+    waitfor 10 sudo -n pgrep -j "$J" > /dev/null || fail "no process in jail $J"
+  }
+  empty() { ! sudo -n pgrep -j "$1" > /dev/null; }
+  # lempty: no process is left in jail $J
+  lempty() {
+    sudo -n pkill -9 -j "$J" || true
+    waitfor 20 empty "$J" || fail "processes left in jail $J"
+    ! nojail "$J" || fail "jail $J went with its last process"
+  }
+  # lumount <name>: what the killed run mounted is the operator's to unmount
+  lumount() {
+    for _m in $(mount -p | awk -v n="/jail-$1-" 'index($2, n) { print $2 }' | sort -r); do
+      sudo -n umount "$_m" || true
+    done
+  }
+
+  # root's
+  nohup sudo -n env XDG_RUNTIME_DIR="$_x" WAYLAND_DISPLAY=wayland-0 \
+    crate run -f "$_u/smokegui.crate" > "$_u/run.log" 2>&1 &
+  _pid=$!
+  waitfor 60 findjail /var/run/crate/0/jail-smokegui- &&
+    waitfor 60 sudo -n grep -q smoke-ok /var/log/crate/smokegui/console.log ||
+    { cat "$_u/run.log"; fail "crate run of smokegui as root"; }
+  socks
+  echo "root: jail $J, socket directories: $_sd"
+  [ "$_sn" = 2 ] || { cat "$_u/run.log"; fail "$_sn socket directories in $_x, not 2"; }
+  sleep 11   # crate clean leaves what is younger than 10 s
+  lclean
+  socks
+  [ "$_sn" = 2 ] && ! nojail "$J" || _lbad="$_lbad live-run($_sn)"
+  lkill 'smokegui\.crate'
+  lclean
+  ! nojail "$J" || _lbad="$_lbad jail-with-a-process"
+  lempty
+  lclean -n
+  ! nojail "$J" || _lbad="$_lbad dry-run-jail"
+  lclean
+  if ! waitfor 5 nojail "$J"; then
+    _ltook="$_ltook jail-root"
+    sudo -n jail -r "$J"
+    waitfor 30 nojail "$J" || fail "jail $J does not go"
+  fi
+  lumount smokegui
+  lclean -n
+  socks
+  [ "$_sn" = 2 ] || _lbad="$_lbad dry-run-sockets($_sn)"
+  lclean
+  socks
+  [ "$_sn" = 0 ] || _ltook="$_ltook sockets"
+  sudo -n test -d "$_x/crate-wl-mine" || _lbad="$_lbad not-crate's"
+  sudo -n test -S "$_x/wayland-0" && sudo -n test -S "$_x/pulse/native" || _lbad="$_lbad host-sockets"
+  sudo -n pkill -f "^nc -l -k -d -U $_x/" || true
+  sudo -n rm -rf "$_x"
+
+  # the user's, from the user's own crate clean and then from root's
+  nohup crate run -f "$D/$NAME.crate" > "$_u/run.log" 2>&1 &
+  _pid=$!
+  waitfor 60 findjail "/var/run/crate/$(id -u)/jail-$NAME-" || { cat "$_u/run.log"; fail "crate run of $NAME"; }
+  lkill "$NAME\\.crate"
+  echo "user: jail $J"
+  crate clean > "$_u/clean.log" 2>&1 || echo "crate clean of $(id -un): exit $?"
+  grep ' jail ' "$_u/clean.log" || true
+  lclean
+  ! nojail "$J" || _lbad="$_lbad jail-with-a-process-user"
+  lempty
+  lclean
+  if ! waitfor 5 nojail "$J"; then
+    _ltook="$_ltook jail-user"
+    crate stop "$J" > /dev/null
+    waitfor 30 nojail "$J" || fail "jail $J does not go"
+  fi
+  lumount "$NAME"
+  lclean
+
+  [ -z "$_lbad" ] || fail "crate clean after a killed crate run took what is in use:$_lbad${_ltook:+; left:$_ltook}"
+  case "$_ltook" in
+  '') fixed leftjail ;;
+  ' jail-root sockets jail-user') vulnerable leftjail "crate clean left of a killed crate run:$_ltook" ;;
+  *)  fail "crate clean left of a killed crate run:$_ltook" ;;
   esac
 }
 
@@ -1572,6 +1703,7 @@ user)
   stackrules # 1.1.148: after dataplane (ipfw); restarts crated
   outbound  # 1.1.149: after dataplane (ipfw); the host's default route is its own meanwhile
   killedrun # 1.1.150: after outbound (its crate); restarts crated
+  leftjail  # 1.1.151
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
   ;;
 
