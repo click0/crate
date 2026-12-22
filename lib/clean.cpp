@@ -108,6 +108,16 @@ static void cleanJails(bool dryRun, unsigned &cleaned) {
   }
 }
 
+// When a directory was made. Its mtime says less than that: UFS notes a
+// change and takes the time for it at the next stat(2), so a directory
+// minutes old was as new as the first look at it.
+static time_t madeAt(const struct stat &sb) {
+#ifdef __FreeBSD__
+  if (sb.st_birthtim.tv_sec > 0) return sb.st_birthtim.tv_sec;   // not every file system has it
+#endif
+  return sb.st_mtime;
+}
+
 // 1.1.151: the directories runs that are gone made for host sockets
 // (Wayland, sound, X11, shared ones) in `parent`. Taken: a directory with
 // the name of one, the caller's (root: anyone's), that no process has
@@ -132,7 +142,7 @@ static void cleanSocketDirs(const std::string &parent, bool dryRun, unsigned &cl
     struct stat sb;
     std::vector<std::string> mounted;
     bool take = ::fstat(fd, &sb) == 0 && (::geteuid() == 0 || sb.st_uid == ::geteuid())
-        && ::time(nullptr) - sb.st_mtime >= CleanPure::kSocketDirMinAge
+        && ::time(nullptr) - madeAt(sb) >= CleanPure::kSocketDirMinAge
         && ::flock(fd, LOCK_EX | LOCK_NB) == 0
         && Util::Fs::mountSources("nullfs", mounted);
     for (const auto &m : mounted)
