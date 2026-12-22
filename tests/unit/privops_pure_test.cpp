@@ -805,8 +805,12 @@ ATF_TEST_CASE_BODY(bridge_del_member_minimal) {
 ATF_TEST_CASE_WITHOUT_HEAD(create_epair_no_fields_required);
 ATF_TEST_CASE_BODY(create_epair_no_fields_required) {
   CreateEpairReq r;
-  // Validator always succeeds — no inputs to check.
   ATF_REQUIRE_EQ(validateCreateEpair(r), std::string());
+  // 1.1.150: the run's pid, when sent
+  r.runPid = 99999;
+  ATF_REQUIRE_EQ(validateCreateEpair(r), std::string());
+  r.runPid = 100000;
+  ATF_REQUIRE(!validateCreateEpair(r).empty());
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(set_loginclass_rctl_validates);

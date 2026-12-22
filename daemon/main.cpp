@@ -417,6 +417,9 @@ int main(int argc, char **argv) {
     // 1.1.128: the isolation of epairs and bridges that went while crated
     // was down (the rules of a live one stay: they are in the kernel)
     EpairIsolation::reconcile(config.rootlessPerUser);
+    // 1.1.150: the epair pairs of runs killed while crated was down or
+    // before (each is logged)
+    Crated::destroyEpairsOfGoneRuns(std::nullopt);
 
     // 1.1.98: devfs ruleset claims survive a restart; sets of jails that
     // ended meanwhile are deleted here.

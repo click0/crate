@@ -532,6 +532,15 @@ and taken under one lock; and
 answers 409 for a name in use
 .Pq for any caller
 instead of leaving a new bridge behind.
+Since 1.1.150 the epair pair of a
+.Xr crate 1
+run that was killed does not count for good: the half on the host
+carries the pid of the run in its description
+.Pq Li crate-run-<pid>-u<uid> ,
+and once that process is gone and no jail has the other half,
+.Nm
+destroys the pair, when it starts and before the caller's next
+.Ar create_epair .
 Since 1.1.136 the quotas cover such a caller's tmpfs mounts too:
 .Ar tmpfs_mounts
 .Pq 16

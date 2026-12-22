@@ -387,10 +387,11 @@ std::string parseSetIfaceInetAddr(const std::string &body,
   return "";
 }
 
-std::string parseCreateEpair(const std::string &/*body*/,
-                             PrivOpsPure::CreateEpairReq &/*out*/) {
-  // No required fields. Body content (if any) is ignored.
-  return "";
+std::string parseCreateEpair(const std::string &body,
+                             PrivOpsPure::CreateEpairReq &out) {
+  // No required fields. 1.1.150: run_pid, when sent
+  std::string r = extractUnsignedField(body, "run_pid", out.runPid);
+  return r == kPresent ? "" : r;
 }
 
 std::string parseEnsureUserRoot(const std::string &/*body*/,

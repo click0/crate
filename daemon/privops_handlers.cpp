@@ -32,6 +32,7 @@
 #include "../lib/auto_fw_pure.h"       // 1.1.122: set_jail_pf composes the anchor
 #include "../lib/mounts_pure.h"        // 1.1.136: rootless.quotas.tmpfs_size
 #include "epair_isolation.h"           // 1.1.128
+#include "../lib/epair_run_pure.h"     // 1.1.150: whose run a pair is for
 
 #include <iostream>
 #include <memory>
@@ -40,6 +41,7 @@
 #include <optional>                    // 1.1.122
 #include <set>                         // 1.1.140: rootless.cpuset
 #include <thread>                      // 1.1.42: registerSpawnedJailOwner
+#include <signal.h>                    // 1.1.150: is that run alive
 #include <sys/wait.h>
 
 #include <ctime>
@@ -575,6 +577,42 @@ DispatchResult handleTeardownIface(const PrivOpsPure::TeardownIfaceReq &r) {
 
 namespace {
 
+// The pair of `host` (its half on the host), and with it the bridge crate
+// made that it was the last member of, as on bridge_del_member. `why` for
+// the log; false when the pair stays. (1.1.137; 1.1.150 a function of its
+// own.)
+bool destroyPairOnHost(const std::string &host, const std::string &why) {
+  std::string bridge;   // the bridge it is a member of, if any
+  std::vector<std::string> bridges;
+  if (hostBridgeNames(bridges))
+    for (const auto &b : bridges) {
+      std::string out;
+      try { out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, b}, "query the bridge"); }
+      catch (const std::exception &) { continue; }
+      for (const auto &m : BridgePure::members(out))
+        if (m == host) bridge = b;
+      if (!bridge.empty()) break;
+    }
+  try {
+    IfconfigOps::destroyInterface(host);
+  } catch (const std::exception &e) {
+    std::cerr << "privops: " << why << ": " << host << " not destroyed: " << e.what() << std::endl;
+    return false;
+  }
+  EpairIsolation::releaseEpair(host);
+  if (bridge.empty()) return true;
+  try {
+    auto out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, bridge}, "query the bridge");
+    if (BridgePure::isUnusedAutoBridge(out)) {
+      IfconfigOps::destroyInterface(bridge);
+      EpairIsolation::releaseBridge(bridge);
+    }
+  } catch (const std::exception &e) {
+    std::cerr << "privops: " << why << ": " << bridge << " not removed: " << e.what() << std::endl;
+  }
+  return true;
+}
+
 // 1.1.137: see g_epairJails. The pairs `uid` moved into jail `jid` (still
 // that jail, by its name, and still the caller's), destroyed by the half
 // on the host — the other half goes with it, wherever its jail's root
@@ -599,35 +637,7 @@ size_t destroyEpairsInJail(unsigned jid, uint32_t uid) {
   size_t n = 0;
   for (const auto &host : hosts) {
     if (!EpairIsolation::onHost(host) || !ifaceOwnedBy(host, uid)) continue;
-    std::string bridge;   // the bridge it is a member of, if any
-    std::vector<std::string> bridges;
-    if (hostBridgeNames(bridges))
-      for (const auto &b : bridges) {
-        std::string out;
-        try { out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, b}, "query the bridge"); }
-        catch (const std::exception &) { continue; }
-        for (const auto &m : BridgePure::members(out))
-          if (m == host) bridge = b;
-        if (!bridge.empty()) break;
-      }
-    try {
-      IfconfigOps::destroyInterface(host);
-    } catch (const std::exception &e) {
-      std::cerr << "privops: destroy_jail " << jid << ": " << host << " not destroyed: " << e.what() << std::endl;
-      continue;
-    }
-    n++;
-    EpairIsolation::releaseEpair(host);
-    if (bridge.empty()) continue;
-    try {
-      auto out = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, bridge}, "query the bridge");
-      if (BridgePure::isUnusedAutoBridge(out)) {
-        IfconfigOps::destroyInterface(bridge);
-        EpairIsolation::releaseBridge(bridge);
-      }
-    } catch (const std::exception &e) {
-      std::cerr << "privops: destroy_jail " << jid << ": " << bridge << " not removed: " << e.what() << std::endl;
-    }
+    if (destroyPairOnHost(host, "destroy_jail " + std::to_string(jid))) n++;
   }
   return n;
 }
@@ -875,6 +885,8 @@ size_t epairPairsOwnedBy(uint32_t uid);
 bool jidOwnedBy(unsigned jid, uint32_t uid);
 bool ifaceOwnedBy(const std::string &ifname, uint32_t uid);   // 1.1.130
 void recordEpairOwner(const std::string &a, const std::string &b, uint32_t uid);   // 1.1.135
+std::optional<uint32_t> epairOwner(const std::string &ifname);   // 1.1.150
+void forgetEpairOwner(const std::string &ifname);                // 1.1.150
 
 namespace {
 unsigned g_quotaEpairs = 64, g_quotaBridges = 8, g_quotaFwSlots = 64;
@@ -949,11 +961,39 @@ std::optional<DispatchResult> perUserMountRefusal(uint32_t uid, const std::strin
 
 // --- handleCreateEpair (0.9.26) ---
 
-DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &/*r*/, uint32_t uid, bool perUser) {
+// 1.1.150 (TODO §1): the pairs of a per-user caller's `crate run` that is
+// gone (killed with -9) and that no jail holds any more. They counted
+// toward rootless.quotas.epairs until someone tore them down. By the mark
+// create_epair put on them, and only pairs on the books: root's are left
+// to `crate clean`. Of `uid`, or of every per-user caller (nullopt).
+size_t destroyEpairsOfGoneRuns(std::optional<uint32_t> uid) {
+  size_t n = 0;
+  try {
+    const auto left = EpairRunPure::leftBehind(
+        Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, "-a"}, "list the host's interfaces"),
+        [](unsigned pid) { return ::kill((pid_t)pid, 0) == 0 || errno == EPERM; });
+    for (const auto &p : left) {
+      const auto owner = epairOwner(p.host);
+      if (!owner || (uid && *owner != *uid)) continue;
+      if (!destroyPairOnHost(p.host, "crate run " + std::to_string(p.pid) + " is gone")) continue;
+      forgetEpairJail(p.host);
+      forgetEpairOwner(p.host);
+      std::cerr << "privops: destroyed " << p.host << " of uid " << *owner << ": its crate run (pid "
+                << p.pid << ") is gone and no jail has it" << std::endl;
+      n++;
+    }
+  } catch (const std::exception &e) {
+    std::cerr << "privops: epair pairs of runs that are gone: " << e.what() << std::endl;
+  }
+  return n;
+}
+
+DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &r, uint32_t uid, bool perUser) {
   // 1.1.124: the live pairs a per-user caller created, reconciled first
   std::unique_lock<std::mutex> quotaLock(g_quotaMutex, std::defer_lock);
   if (perUser) {
     quotaLock.lock();   // 1.1.135: until the pair is on the books
+    if (epairPairsOwnedBy(uid) != 0) destroyEpairsOfGoneRuns(uid);   // 1.1.150
     if (auto refused = quotaRefusal("epair pairs", "epairs", epairPairsOwnedBy(uid), g_quotaEpairs, uid))
       return *refused;
   }
@@ -967,6 +1007,13 @@ DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &/*r*/, uint3
   // 1.1.135: recorded here, under the quota's lock (the dispatcher's
   // record after the reply came too late for a request running alongside)
   if (perUser) recordEpairOwner(pair.first, pair.second, uid);
+  // 1.1.150: whose run it is for. Unmarked it stays until teardown_iface
+  if (r.runPid != 0)
+    try {
+      IfconfigOps::setDescription(pair.first, EpairRunPure::mark(r.runPid, uid));
+    } catch (const std::exception &e) {
+      std::cerr << "privops: create_epair: " << pair.first << " not marked: " << e.what() << std::endl;
+    }
   // 1.1.128: a new pair carries no isolation of an earlier one of its unit
   EpairIsolation::releaseEpair(pair.first);
   return {200, PrivOpsWirePure::formatCreateEpairSuccess(pair.first,
@@ -3527,6 +3574,21 @@ void recordEpairOwner(const std::string &a, const std::string &b, uint32_t uid) 
   try { g_ifaceOwnerRegistry->recordEpair(a, b, uid); }
   catch (const std::exception &e) {
     std::cerr << "privops: iface_owner_registry record(" << a << "): " << e.what() << std::endl;
+  }
+}
+
+std::optional<uint32_t> epairOwner(const std::string &ifname) {
+  if (!g_ifaceOwnerRegistry) return std::nullopt;
+  auto o = g_ifaceOwnerRegistry->lookup(ifname);
+  if (!o.known) return std::nullopt;
+  return o.uid;
+}
+
+void forgetEpairOwner(const std::string &ifname) {
+  if (!g_ifaceOwnerRegistry) return;
+  try { g_ifaceOwnerRegistry->forgetPair(ifname); }
+  catch (const std::exception &e) {
+    std::cerr << "privops: iface_owner_registry forget(" << ifname << "): " << e.what() << std::endl;
   }
 }
 

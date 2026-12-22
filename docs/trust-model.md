@@ -230,6 +230,9 @@ reconciled against the host's live interface list. *1.1.146:* an entry
 is for one epair, not for any of its name: it keeps the boot and the
 uptime at which the kernel attached the pair, and one made again under
 the number of a pair destroyed outside crated is not its old owner's.
+*1.1.150:* the pair of a killed `crate run` leaves the host and the
+registry once no jail has it: `create_epair` takes the run's pid, and
+crated destroys the caller's pairs whose run is gone.
 A per-user caller
 may name only epair halves: another operator's half is `403`
 (`DenyForeignIface`), a host interface by name (`em0`, `bridge0`,

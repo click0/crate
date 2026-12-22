@@ -6,6 +6,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.150] — 2026-12-22
+
+**The epair pair of a killed `crate run` goes (TODO §1 LOW, left open by
+1.1.124).** A run destroys its pair when it ends. Killed with -9 it did
+not: once its jail was stopped, both halves were back on the host for
+good. A user's pair went on counting toward `rootless.quotas.epairs`
+until the user could start nothing more, and `crate clean` removed
+neither root's pairs nor a user's.
+
+- **A pair says whose it is.** The half that stays on the host carries
+  the run's pid and uid in its interface description
+  (`crate-run-<pid>-u<uid>`, `ifconfig epair<N>a`). A pair is free when
+  that process is gone and both halves are on the host. While a jail has
+  the other half, the pair stays, whatever became of the run.
+- **crated frees a user's pairs** when it starts, and before a
+  `create_epair` counts what the user holds; each is logged.
+- **`crate clean` frees the rest**: as root every pair a run left, as a
+  user the user's own through crated. `-n` lists them. A bridge crate
+  made goes with its last member.
+- A pair without the mark is never touched: an operator's, one of a
+  client that sends no `run_pid` with `create_epair`, and one made by an
+  earlier crate, which `ifconfig epair<N>a destroy` removes.
+- The smoke check `killedrun` kills a run as a user and one as root.
+
 ## [1.1.149] — 2026-12-22
 
 **`outbound:` is the list of what a NAT-mode jail reaches (TODO §3 MED,

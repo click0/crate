@@ -236,8 +236,10 @@ std::string parseSetIfaceInetAddr(const FieldMap &m,
   return "";
 }
 
-std::string parseCreateEpair(const FieldMap &/*m*/,
-                             PrivOpsPure::CreateEpairReq &/*out*/) {
+std::string parseCreateEpair(const FieldMap &m,
+                             PrivOpsPure::CreateEpairReq &out) {
+  if (m.count("run_pid"))   // 1.1.150
+    if (auto e = requireUnsigned(m, "run_pid", out.runPid); !e.empty()) return e;
   return "";
 }
 

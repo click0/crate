@@ -128,13 +128,13 @@ The bhyve/VM track is in TODO2.
 * (LOW, left open by 1.1.125) on a shared bridge a tenant's own jails
   are private members as well and no longer reach each other at layer 2
   (they do on a bridge the tenant created, auto_create_bridge).
-* (LOW, left open by 1.1.124) the epair pairs of a `crate run` that was
-  killed (-9) stay on the host and count toward the owner's
-  rootless.quotas.epairs until it tears them down (teardown_iface);
-  `crate clean` does not remove them. Since 1.1.137 a pair that went into
-  a jail goes when destroy_jail removes that jail, while crated remembers
-  it (not across a crated restart); one killed before that stays. A
-  reconcile of pairs no jail and no bridge holds would free them.
+* (LOW, left open by 1.1.150) an epair pair of a killed `crate run` whose
+  jail's root gave the jail's half another name comes back under that
+  name: neither crated nor `crate clean` takes the pair for free (both
+  look for epair<N>b), and `ifconfig epair<N>a destroy` is left to root.
+  destroy_jail removes such a pair with the jail while crated remembers
+  it (not across a crated restart). So is a pair with no mark: made by a
+  crate before 1.1.150.
 * (LOW, left open by 1.1.122) the `firewall:` policy that set_jail_pf
   composes passes a jail's allow-tcp / allow-udp ports with `pass in
   quick on epair<N>a` under `default: block`: that traffic of the

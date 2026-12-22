@@ -357,6 +357,10 @@ ATF_TEST_CASE_BODY(builders_1141_round_trip) {
     ATF_REQUIRE_EQ(dmr.target, std::string("/jails/web/dev"));
     ATF_REQUIRE_EQ(PrivOpsPure::validateMountDevfs(dmr), std::string());
 
+    auto e = PrivOpsClient::buildCreateEpair(4242);   // 1.1.150
+    PrivOpsPure::CreateEpairReq er;
+    ATF_REQUIRE_EQ(PrivOpsNvPure::parseCreateEpair(e, er), std::string());
+    ATF_REQUIRE_EQ(er.runPid, 4242u);
     auto m = PrivOpsClient::buildCreateBridge("bridge0");
     PrivOpsPure::CreateBridgeReq r;
     ATF_REQUIRE_EQ(m.at("verb"), std::string("create_bridge"));

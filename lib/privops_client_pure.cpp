@@ -293,9 +293,10 @@ PrivOpsNvPure::FieldMap buildSetIfaceInetAddr(const std::string &ifname,
   return m;
 }
 
-PrivOpsNvPure::FieldMap buildCreateEpair() {
+PrivOpsNvPure::FieldMap buildCreateEpair(unsigned runPid) {
   return {
     {"verb", "create_epair"},
+    {"run_pid", std::to_string(runPid)},   // 1.1.150
   };
 }
 
