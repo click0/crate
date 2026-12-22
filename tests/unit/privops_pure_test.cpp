@@ -1510,12 +1510,17 @@ ATF_TEST_CASE_BODY(set_jail_fw_validation) {
   b = n; b.inbound = "tcp/22";             ATF_REQUIRE(!validateSetJailFw(b).empty());
   b = n; b.outbound = false; b.outHost = true; b.inbound = "tcp/1/1";
                                            ATF_REQUIRE(!validateSetJailFw(b).empty());
+  // 1.1.149
+  b = n; b.noWan = true;                   ATF_REQUIRE_EQ(validateSetJailFw(b), std::string());
+  b.outbound = false; b.inbound = "tcp/1/1";
+                                           ATF_REQUIRE(!validateSetJailFw(b).empty());
   b = n; b.jid = 0;                        ATF_REQUIRE(!validateSetJailFw(b).empty());
   b = n; b.kind = "pf";                    ATF_REQUIRE(!validateSetJailFw(b).empty());
   SetJailFwReq br;
   br.jid = 7; br.kind = "bridge"; br.jailIp = "10.66.0.12";
   ATF_REQUIRE_EQ(validateSetJailFw(br), std::string());
   b = br; b.jailIp = "any";                ATF_REQUIRE(!validateSetJailFw(b).empty());
+  b = br; b.noWan = true;                  ATF_REQUIRE(!validateSetJailFw(b).empty());
   b = br; b.epair = "epair3a";             ATF_REQUIRE(!validateSetJailFw(b).empty());
   b = br; b.inbound = "tcp/80/80";         ATF_REQUIRE(!validateSetJailFw(b).empty());
 }

@@ -1322,11 +1322,11 @@ std::string validateSetJailFw(const SetJailFwReq &r) {
     std::vector<IpfwJailPure::PortMap> maps;
     if (auto e = IpfwJailPure::parsePortMaps(r.inbound, maps); !e.empty()) return "set_jail_fw: " + e;
     if (maps.empty() && !r.outbound) return "set_jail_fw: nothing to install (no inbound, no outbound)";
-    if (!r.outbound && (r.outDns || r.outHost || r.outLan))
-      return "set_jail_fw: out_dns / out_host / out_lan without outbound";
+    if (!r.outbound && (r.outDns || r.outHost || r.outLan || r.noWan))
+      return "set_jail_fw: out_dns / out_host / out_lan / no_wan without outbound";
   } else if (r.kind == "bridge") {
     if (!NetAddrPure::isV4(r.jailIp)) return "set_jail_fw: jail_ip '" + r.jailIp + "' is not IPv4";
-    if (!r.epair.empty() || !r.inbound.empty() || r.outDns || r.outHost || r.outLan || r.ipv6)
+    if (!r.epair.empty() || !r.inbound.empty() || r.outDns || r.outHost || r.outLan || r.noWan || r.ipv6)
       return "set_jail_fw: a bridge jail has its outbound rule only (jail_ip)";
   } else {
     return "set_jail_fw: kind must be nat or bridge, got '" + r.kind + "'";

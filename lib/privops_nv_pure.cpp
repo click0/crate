@@ -333,6 +333,7 @@ std::string parseSetJailFw(const FieldMap &m, PrivOpsPure::SetJailFwReq &out) {
   if (auto e = optionalBool(m, "out_dns", out.outDns); !e.empty()) return e;
   if (auto e = optionalBool(m, "out_host", out.outHost); !e.empty()) return e;
   if (auto e = optionalBool(m, "out_lan", out.outLan); !e.empty()) return e;
+  if (auto e = optionalBool(m, "no_wan", out.noWan); !e.empty()) return e;   // 1.1.149
   if (auto e = optionalBool(m, "ipv6", out.ipv6); !e.empty()) return e;
   return "";
 }

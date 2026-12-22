@@ -292,11 +292,16 @@ ATF_TEST_CASE_BODY(builders_1141_round_trip) {
     auto fs = PrivOpsClient::buildSetJailFw(sj);
     ATF_REQUIRE_EQ(fs.at("verb"), std::string("set_jail_fw"));
     ATF_REQUIRE(fs.count("jail_ip") == 0); ATF_REQUIRE(fs.count("out_dns") == 0);
+    ATF_REQUIRE(fs.count("no_wan") == 0);
     PrivOpsPure::SetJailFwReq sb;
     ATF_REQUIRE_EQ(PrivOpsNvPure::parseSetJailFw(fs, sb), std::string());
     ATF_REQUIRE_EQ(sb.epair, sj.epair); ATF_REQUIRE_EQ(sb.inbound, sj.inbound);
     ATF_REQUIRE(sb.outbound); ATF_REQUIRE(sb.outLan); ATF_REQUIRE(sb.ipv6); ATF_REQUIRE(!sb.outDns);
     ATF_REQUIRE_EQ(PrivOpsPure::validateSetJailFw(sb), std::string());
+    sj.noWan = true;   // 1.1.149
+    PrivOpsPure::SetJailFwReq sn;
+    ATF_REQUIRE_EQ(PrivOpsNvPure::parseSetJailFw(PrivOpsClient::buildSetJailFw(sj), sn), std::string());
+    ATF_REQUIRE(sn.noWan); ATF_REQUIRE(!sb.noWan);
     // 1.1.122: set_jail_pf round-trips the same way
     PrivOpsPure::SetJailPfReq pj;
     pj.jid = 9; pj.snatIp = "10.66.0.7"; pj.ifaces = "epair4a,epair6a"; pj.blockIp = "10.0.0.0/8";

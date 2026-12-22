@@ -487,7 +487,7 @@ FwLeaseRegistry::FwInstall natInstall(unsigned slot, const std::string &ip,
   IpfwJailPure::Host h;
   h.iface = "em0"; h.ip = "192.168.1.10"; h.lan = "192.168.1.0/24";
   IpfwJailPure::NatJail j;
-  j.slot = slot; j.ip = ip; j.outbound = true; j.inbound = in;
+  j.slot = slot; j.ip = ip; j.outbound = j.outWan = true; j.inbound = in;
   FwLeaseRegistry::FwInstall r;
   IpfwJailPure::natMode(IpfwJailPure::Layout(), h, j, r.plan);
   IpfwJailPure::sharedNatUp(IpfwJailPure::Layout(), h, r.sharedUp);

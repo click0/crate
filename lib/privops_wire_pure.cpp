@@ -490,6 +490,7 @@ std::string parseSetJailFw(const std::string &body, PrivOpsPure::SetJailFwReq &o
   extractBoolField(body, "out_dns", out.outDns);
   extractBoolField(body, "out_host", out.outHost);
   extractBoolField(body, "out_lan", out.outLan);
+  extractBoolField(body, "no_wan", out.noWan);   // 1.1.149
   extractBoolField(body, "ipv6", out.ipv6);
   return "";
 }

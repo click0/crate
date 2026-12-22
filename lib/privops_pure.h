@@ -532,6 +532,7 @@ struct SetJailFwReq {
   bool outDns = false;
   bool outHost = false;
   bool outLan = false;
+  bool noWan = false;      // 1.1.149: outbound without `wan`; "no" for the crate(1) that does not send it
   bool ipv6 = false;       // nat: the epair's IPv6 pair is configured
 };
 
