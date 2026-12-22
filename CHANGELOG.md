@@ -34,6 +34,13 @@ and beyond, without NAT.
 - privops: `set_jail_fw` takes `no_wan`. Between a crate and a crated of
   different versions the jail gets the old rules, as before.
 - Unit test `outbound_is_the_list`. Smoke check `outbound`.
+- **Verified in CI (FreeBSD 14.4 VM)**, a crate run as root and through
+  crated on an uplink of its own with a LAN, a WAN and a resolver behind
+  it. 1.1.148: `dns`, `host` and `lan` reached the WAN, `none` reached
+  the WAN, the LAN, the host and the resolver, and the forwarded port was
+  silent to the LAN with `dns`, `host` and `wan dns`. With the fix every
+  list reaches what it names over IPv4 and IPv6 and nothing else, and the
+  forwarded port answers the LAN and the WAN.
 
 ## [1.1.148] — 2026-12-22
 
