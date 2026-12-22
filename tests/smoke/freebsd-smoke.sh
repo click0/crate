@@ -72,7 +72,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # commit with tests/smoke/repro (check names, one per line: untraced,
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
 # vnetback, counts, cpus, wire, caps, dataplane,
-# stackrules) runs those checks the other way round: a check that
+# stackrules, outbound) runs those checks the other way round: a check that
 # sees the bug passes with "reproduced", one that sees the fix fails. A
 # check that cannot tell (it broke) fails either way. The file goes with
 # the fix; release.yml refuses a tree that has it.
@@ -1041,6 +1041,177 @@ EOF
   esac
 }
 
+# outbound: 1.1.149 — `outbound:` of a NAT-mode jail is the list of what
+# it may reach, and what it may not is refused. Up to 1.1.148 every list
+# that allowed anything ended in a NAT rule to anywhere (`dns` reached the
+# whole WAN), `none` with an inbound port was not held to anything, and a
+# forwarded port did not answer the host's LAN without `lan`. A crate with
+# a forwarded port and `outbound: ${OUT}` run as root and through crated,
+# on an uplink made here: the interface smokewan0 with the host's default
+# routes, its other end in the jail smokeup, which is the LAN
+# (192.0.2.1), the WAN (198.51.100.1) and the resolver (198.51.100.53),
+# and has a route back to the jails' own addresses, so that a packet that
+# got out without NAT is seen as well. Needs ipfw (dataplane).
+outbound() {
+  _u=$D/user/ob _otook= _obad=
+  say "outbound: of NAT-mode jails, root's and $(id -un)'s"
+  sudo -n true 2> /dev/null || fail "the outbound check needs sudo -n for the host side"
+  kldstat -q -m ipfw || fail "the outbound check needs ipfw (dataplane loads it)"
+  mkdir -p "$_u"
+  cat > "$_u/smokenet.yml" <<'EOF'
+base:
+    keep:
+        - /bin/sh
+        - /bin/sleep
+run:
+    command: "/bin/sh -c 'echo smoke-ok; exec /bin/sleep 900'"
+options:
+    net:
+        outbound: ${OUT:-none}
+        ipv6: true
+        inbound-tcp:
+            8081: 8080
+EOF
+  sudo -n crate create -s "$_u/smokenet.yml" -o "$_u/smokenet.crate" > "$_u/create.log" 2>&1 ||
+    { tail -n 20 "$_u/create.log"; fail "crate create of the NAT-mode crate"; }
+  sudo -n chmod 0644 "$_u/smokenet.crate"
+
+  # the uplink
+  _gw=$(route -n get default 2> /dev/null | awk '/gateway:/ { print $2 }') || true
+  _gw6=$(route -n -6 get default 2> /dev/null | awk '/gateway:/ { print $2 }') || true
+  _me=${SSH_CLIENT:-}; _me=${_me%% *}
+  if [ -n "$_me" ] && route -n get "$_me" 2> /dev/null | grep -q 'gateway:'; then
+    sudo -n route -q add -host "$_me" "$_gw"   # this login does not go with the default route
+  fi
+  _ue=$(sudo -n ifconfig epair create)
+  sudo -n jail -c name=smokeup path=/ vnet persist
+  sudo -n ifconfig "$_ue" name smokewan0 > /dev/null
+  sudo -n ifconfig "${_ue%a}b" vnet smokeup
+  sudo -n ifconfig smokewan0 inet 192.0.2.2/24 up
+  sudo -n ifconfig smokewan0 inet6 -ifdisabled
+  sudo -n ifconfig smokewan0 inet6 2001:db8:1::2 prefixlen 64 no_dad
+  up() { sudo -n jexec smokeup "$@"; }
+  up ifconfig lo0 inet 127.0.0.1/8 up
+  up ifconfig lo0 inet 198.51.100.1/32 alias
+  up ifconfig lo0 inet 198.51.100.53/32 alias
+  up ifconfig lo0 inet6 2001:db8:2::1 prefixlen 128 no_dad
+  up ifconfig "${_ue%a}b" inet 192.0.2.1/24 up
+  up ifconfig "${_ue%a}b" inet6 -ifdisabled
+  up ifconfig "${_ue%a}b" inet6 2001:db8:1::1 prefixlen 64 no_dad
+  up route -q add -net 10.0.0.0/8 192.0.2.2
+  up route -q -6 add -net fd00:c7a7:e::/48 2001:db8:1::2
+  [ -z "$_gw" ] || sudo -n route -q delete default
+  sudo -n route -q add default 192.0.2.1
+  [ -z "$_gw6" ] || sudo -n route -q -6 delete default
+  sudo -n route -q -6 add default 2001:db8:1::1
+  cat /etc/resolv.conf > "$_u/resolv.conf"
+  cat /etc/hosts > "$_u/hosts"
+  # this resolver never answers; sudo may look the host's own name up
+  echo "127.0.0.1 $(hostname)" | sudo -n tee -a /etc/hosts > /dev/null
+  printf 'nameserver 198.51.100.53\noptions timeout:1 attempts:1\n' | sudo -n tee /etc/resolv.conf > /dev/null
+
+  # who answers: port 7001 of every address, and the resolver's 53
+  up nc -4 -d -l -k 7001 > /dev/null 2>&1 &
+  up nc -6 -d -l -k 7001 > /dev/null 2>&1 &
+  up nc -4 -d -l -k 53 > /dev/null 2>&1 &
+  up nc -4 -d -u -l -k 53 > "$_u/dns.log" 2> /dev/null &
+  nc -4 -d -l -k 7001 > /dev/null 2>&1 & _h4p=$!
+  nc -6 -d -l -k 7001 > /dev/null 2>&1 & _h6p=$!
+
+  # reach <what> <command...>: the connection is made, in up to 3 tries
+  reach() {
+    _w=$1; shift
+    for _i in 1 2 3; do
+      if "$@" > /dev/null 2>&1; then : > "$_o/$_w"; return 0; fi
+      sleep 1
+    done
+  }
+  # ob <root|user> <list>: one run, what it reached and what reached it
+  ob() {
+    _o=$_u/$1; rm -rf "$_o"; mkdir "$_o"
+    if [ "$1" = root ]; then
+      _as="sudo -n" _dir=/var/run/crate/0 _log=/var/log/crate/smokenet/console.log
+    else
+      _as= _dir=/var/run/crate/$(id -u) _log=/var/run/crate/$(id -u)/logs/smokenet/console.log
+    fi
+    sudo -n rm -f "$_log"
+    # shellcheck disable=SC2086
+    nohup $_as crate run --var "OUT=$2" -f "$_u/smokenet.crate" > "$_o/run.log" 2>&1 &
+    _pid=$!
+    waitfor 60 findjail "$_dir/jail-smokenet-" && waitfor 60 sudo -n grep -q smoke-ok "$_log" ||
+      { cat "$_o/run.log"; fail "crate run with outbound: $2 as $1"; }
+    sudo -n cp /rescue/nc "$P/nc"
+    inj() { sudo -n jexec "$J" "$@"; }
+    sudo -n ifconfig -j "$J" > "$_o/ifconfig"
+    _j4=$(awk '$1 == "inet" && $2 ~ /^10\./ { print $2; exit }' "$_o/ifconfig")
+    _j6=$(awk '$1 == "inet6" && $2 ~ /^fd00:/ { print $2; exit }' "$_o/ifconfig")
+    _if=$(route -n get "$_j4" | awk '/interface:/ { print $2 }')
+    _h4=$(ifconfig "$_if" | awk '$1 == "inet" { print $2; exit }')
+    _h6=$(ifconfig "$_if" | awk '$1 == "inet6" && $2 ~ /^fd00:/ { print $2; exit }')
+    inj /nc -4 -d -l -k 8080 > /dev/null 2>&1 &
+    inj /nc -6 -d -l -k 8080 > /dev/null 2>&1 &
+    sleep 1
+    _ps=
+    for _t in "wan 198.51.100.1 7001" "lan 192.0.2.1 7001" "host $_h4 7001" "dnstcp 198.51.100.53 53" \
+              "wan6 2001:db8:2::1 7001" "lan6 2001:db8:1::1 7001" "host6 $_h6 7001"; do
+      # shellcheck disable=SC2086
+      set -- "$1" "$2" $_t
+      reach "$3" inj /nc -n -z -w 1 "$4" "$5" & _ps="$_ps $!"
+    done
+    reach in-lan up nc -n -z -w 1 192.0.2.2 8081 & _ps="$_ps $!"
+    reach in-wan up nc -n -z -w 1 -s 198.51.100.1 192.0.2.2 8081 & _ps="$_ps $!"
+    reach from-host nc -n -z -w 1 "$_j4" 8080 & _ps="$_ps $!"
+    reach from-host6 nc -n -z -w 1 "$_j6" 8080 & _ps="$_ps $!"
+    _q="q-$1-$(echo "$2" | tr ' ' '-')-"
+    echo "$_q" | inj /nc -n -u -w 1 198.51.100.53 53 > /dev/null 2>&1 || true
+    # shellcheck disable=SC2086
+    wait $_ps
+    ! grep -q -e "$_q" "$_u/dns.log" || : > "$_o/dns"
+
+    _want=" in-lan in-wan from-host from-host6 " _delta=
+    for _t in $2; do
+      case $_t in
+      wan|lan|host) _want="$_want$_t ${_t}6 " ;;
+      dns) _want="${_want}dns dnstcp " ;;
+      esac
+    done
+    for _t in wan lan host dns dnstcp wan6 lan6 host6 in-lan in-wan from-host from-host6; do
+      case "$_want" in
+      *" $_t "*) [ -e "$_o/$_t" ] || _delta="$_delta,-$_t" ;;
+      *)         [ ! -e "$_o/$_t" ] || _delta="$_delta,+$_t" ;;
+      esac
+    done
+    echo "$1, outbound: $2 (jid $J, $_j4): ${_delta:-,as listed}"
+    if [ -n "$_delta" ]; then
+      _otook="$_otook $1/$(echo "$2" | tr ' ' '+'):${_delta#,}"
+      sudo -n ipfw -a list | grep -e "$_j4 " -e "$_j6 " -e ' nat ' || true
+    fi
+    # shellcheck disable=SC2086
+    $_as crate stop "$J" > /dev/null
+    waitfor 60 nojail "$J" || fail "jail $J still there 60 s after crate stop"
+    waitfor 60 gone "$_pid" || fail "crate run ($_pid) still running 60 s after its jail went"
+  }
+  for _l in none dns host lan "wan dns"; do ob root "$_l"; done
+  for _l in none dns "wan dns"; do ob user "$_l"; done
+
+  kill "$_h4p" "$_h6p"
+  sudo -n jail -r smokeup
+  sudo -n route -q delete default
+  sudo -n route -q -6 delete default
+  sudo -n ifconfig smokewan0 destroy
+  [ -z "$_gw" ] || sudo -n route -q add default "$_gw"
+  [ -z "$_gw6" ] || sudo -n route -q -6 add default "$_gw6"
+  sudo -n tee /etc/resolv.conf < "$_u/resolv.conf" > /dev/null
+  sudo -n tee /etc/hosts < "$_u/hosts" > /dev/null
+
+  case "$_otook" in
+  '') fixed outbound ;;
+  *' root/dns:+wan,'*' user/dns:+wan,'*)
+      vulnerable outbound "a jail reached more, or answered less, than its outbound: list says:$_otook" ;;
+  *)  fail "a jail reached more, or answered less, than its outbound: list says:$_otook" ;;
+  esac
+}
+
 # vnetback <jid>: 1.1.137 — what the vnet of a tenant's jail gives the
 # host. In the jail its root names the interfaces. Up to 1.1.136
 # reclaim_iface_from_vnet took from the tenant its own jail and the name
@@ -1240,6 +1411,7 @@ rootless:
     per_user: true
     path_master_prefix: /var/run/crate
     cpuset: "1-2"
+    inbound_ports: [8081]
     quotas:
         epairs: 2
         bridges: 1
@@ -1268,6 +1440,7 @@ user)
   wire      # 1.1.145
   dataplane # 1.1.147: restarts crated with a network_pool, ipfw loaded
   stackrules # 1.1.148: after dataplane (ipfw); restarts crated
+  outbound  # 1.1.149: after dataplane (ipfw); the host's default route is its own meanwhile
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
   ;;
 
