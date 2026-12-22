@@ -412,6 +412,7 @@ PrivOpsNvPure::FieldMap buildSetJailFw(const PrivOpsPure::SetJailFwReq &r) {
   if (r.outDns) m["out_dns"] = "true";
   if (r.outHost) m["out_host"] = "true";
   if (r.outLan) m["out_lan"] = "true";
+  if (r.noWan) m["no_wan"] = "true";   // 1.1.149
   if (r.ipv6) m["ipv6"] = "true";
   return m;
 }

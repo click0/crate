@@ -622,6 +622,7 @@ RunAtEnd setupFirewallRules(const Spec &spec, const EpairInfo &epair,
   j.ip6 = ipv6Addr;
   j.inbound = inboundMaps(*optionNet);
   j.outbound = optionNet->allowOutbound();
+  j.outWan = optionNet->outboundWan;   // 1.1.149
   j.outDns = optionNet->outboundDns;
   j.outHost = optionNet->outboundHost;
   j.outLan = optionNet->outboundLan;

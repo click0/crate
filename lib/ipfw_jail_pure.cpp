@@ -152,41 +152,82 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
         if (m.proto != proto) continue;
         add(out, {"add", inS, "nat", inS, m.proto, "from", "any", "to", h.ip,
                   rangeStr(m.hostLo, m.hostHi), "in", "recv", h.iface});
-        add(out, {"add", inS, "nat", inS, m.proto, "from", j.ip, rangeStr(m.jailLo, m.jailHi),
-                  "to", "any", "out", "xmit", h.iface});
+        std::vector<std::string> reply = {"add", inS, "nat", inS, m.proto, "from", j.ip,
+                                          rangeStr(m.jailLo, m.jailHi), "to", "any", "out", "xmit", h.iface};
+        // 1.1.149: answers only — from its forwarded port the jail could
+        // open connections past `outbound:` (UDP does not tell)
+        if (m.proto == "tcp") reply.push_back("established");
+        add(out, reply);
       }
     noteRule(out, l.inRule(j.slot));
   }
 
-  if (!j.outbound) return "";
-  out.sharedNat = true;
+  // 1.1.149 (TODO §3 MED): `outbound:` is the list of what the jail may
+  // reach. Every list that was not empty ended in a NAT rule to anywhere
+  // (`dns` reached the whole WAN), and a jail with inbound ports only had
+  // no rule here at all. What the jail answers is no outbound connection:
+  // the ban of the LAN is on the way out, past the IN rules above (it was
+  // also on the way in, and a forwarded port did not answer the LAN), and
+  // the host gets the replies to the connections it opens.
+  const bool dns = j.outbound && j.outDns, host = j.outbound && j.outHost;
+  const bool lan = j.outbound && j.outLan, wan = j.outbound && j.outWan;
+  auto toSharedNat = [&](std::vector<std::string> match) {
+    std::vector<std::string> cmd = {"add", outS, "nat", sharedS};
+    cmd.insert(cmd.end(), match.begin(), match.end());
+    add(out, cmd);
+    out.sharedNat = true;
+  };
 
   // OUT: the resolver, then the bans, then the NAT
-  if (j.outDns && !h.nameserver.empty()) {
-    add(out, {"add", outS, "nat", sharedS, "udp", "from", j.ip, "to", h.nameserver, "53",
-              "out", "xmit", h.iface});
-    add(out, {"add", outS, "allow", "udp", "from", j.ip, "to", h.nameserver, "53"});
-  }
+  if (dns && !h.nameserver.empty())
+    for (const char *proto : {"udp", "tcp"}) {   // tcp: 1.1.149, the final NAT rule let it out
+      toSharedNat({proto, "from", j.ip, "to", h.nameserver, "53", "out", "xmit", h.iface});
+      add(out, {"add", outS, "allow", proto, "from", j.ip, "to", h.nameserver, "53"});
+    }
   add(out, {"add", outS, "deny", "udp", "from", j.ip, "to", "any", "53"});
-  if (!j.outHost)
+  if (!host) {
+    add(out, {"add", outS, "allow", "tcp", "from", j.ip, "to", "me", "established"});
     add(out, {"add", outS, "deny", "ip", "from", j.ip, "to", "me"});
-  if (!j.outLan)
-    add(out, {"add", outS, "deny", "ip", "from", j.ip, "to", h.lan});
-  add(out, {"add", outS, "nat", sharedS, "all", "from", j.ip, "to", "any", "out", "xmit", h.iface});
+  }
+  if (wan) {
+    if (!lan)
+      add(out, {"add", outS, "deny", "ip", "from", j.ip, "to", h.lan, "out"});
+    toSharedNat({"all", "from", j.ip, "to", "any", "out", "xmit", h.iface});
+  } else {
+    if (lan)
+      toSharedNat({"all", "from", j.ip, "to", h.lan, "out", "xmit", h.iface});
+    add(out, {"add", outS, "deny", "ip", "from", j.ip, "to", "any", "out", "xmit", h.iface});
+  }
   noteRule(out, l.outRule(j.slot));
 
   // IPv6: no NAT (pf translates it, run.cpp) — the same bans
   if (!j.ip6.empty()) {
     const auto o6 = std::to_string(l.out6Rule(j.slot));
     const auto &if6 = h.iface6.empty() ? h.iface : h.iface6;
-    if (j.outDns)
+    for (const auto &m : j.inbound) {   // 1.1.149: the answers of pf's rdr6 ports
+      std::vector<std::string> reply = {"add", o6, "allow", m.proto, "from", j.ip6,
+                                        rangeStr(m.jailLo, m.jailHi), "to", "any"};
+      if (m.proto == "tcp") reply.push_back("established");
+      add(out, reply);
+    }
+    if (dns)
       add(out, {"add", o6, "allow", "udp", "from", j.ip6, "to", "any", "53"});
     add(out, {"add", o6, "deny", "udp", "from", j.ip6, "to", "any", "53"});
-    if (!j.outHost)
+    if (!host) {
+      add(out, {"add", o6, "allow", "tcp", "from", j.ip6, "to", "me6", "established"});
+      // 1.1.149: the host asks for the jail's MAC, and the jail for the host's
+      add(out, {"add", o6, "allow", "ipv6-icmp", "from", j.ip6, "to", "me6", "icmp6types", "135,136"});
       add(out, {"add", o6, "deny", "ip6", "from", j.ip6, "to", "me6"});
-    if (!j.outLan && !h.lan6.empty())
-      add(out, {"add", o6, "deny", "ip6", "from", j.ip6, "to", h.lan6});
-    add(out, {"add", o6, "allow", "ip6", "from", j.ip6, "to", "any", "out", "xmit", if6});
+    }
+    if (wan) {
+      if (!lan && !h.lan6.empty())
+        add(out, {"add", o6, "deny", "ip6", "from", j.ip6, "to", h.lan6, "out"});
+      add(out, {"add", o6, "allow", "ip6", "from", j.ip6, "to", "any", "out", "xmit", if6});
+    } else {
+      if (lan && !h.lan6.empty())
+        add(out, {"add", o6, "allow", "ip6", "from", j.ip6, "to", h.lan6, "out", "xmit", if6});
+      add(out, {"add", o6, "deny", "ip6", "from", j.ip6, "to", "any", "out", "xmit", if6});
+    }
     add(out, {"add", o6, "allow", "ip6", "from", "any", "to", j.ip6, "in", "recv", if6});
     noteRule(out, l.out6Rule(j.slot));
   }

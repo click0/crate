@@ -854,6 +854,10 @@ ATF_TEST_CASE_BODY(parse_1141_verbs_and_rctl_limits) {
   ATF_REQUIRE_EQ(fw.jid, 9u); ATF_REQUIRE_EQ(fw.epair, std::string("epair2a"));
   ATF_REQUIRE_EQ(fw.inbound, std::string("tcp/8080/80"));
   ATF_REQUIRE(fw.outbound); ATF_REQUIRE(fw.outDns); ATF_REQUIRE(!fw.outHost); ATF_REQUIRE(!fw.ipv6);
+  ATF_REQUIRE(!fw.noWan);   // 1.1.149: an older crate(1) does not send it
+  ATF_REQUIRE_EQ(parseSetJailFw(R"({"jid":9,"kind":"nat","epair":"epair2a","outbound":true,"no_wan":true})", fw),
+                 std::string());
+  ATF_REQUIRE(fw.noWan);
   ATF_REQUIRE(!parseSetJailFw(R"({"jid":9})", fw).empty());   // kind
   ATF_REQUIRE_EQ(parseValidateAndDispatch(Verb::SetJailFw, R"({"jid":9,"kind":"bridge","jail_ip":"10.66.0.3"})").status, 501);
   ATF_REQUIRE_EQ(parseValidateAndDispatch(Verb::SetJailFw, R"({"jid":9,"kind":"bridge","jail_ip":"me"})").status, 400);

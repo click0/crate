@@ -2450,6 +2450,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
         fwReq.epair = epair.ifaceA;
         fwReq.inbound = IpfwJailPure::formatPortMaps(RunNet::inboundPortMaps(*optionNet));
         fwReq.outbound = optionNet->allowOutbound();
+        fwReq.noWan = fwReq.outbound && !optionNet->outboundWan;   // 1.1.149
         fwReq.outDns = fwReq.outbound && optionNet->outboundDns;
         fwReq.outHost = fwReq.outbound && optionNet->outboundHost;
         fwReq.outLan = fwReq.outbound && optionNet->outboundLan;

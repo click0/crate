@@ -6,6 +6,42 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.149] — 2026-12-22
+
+**`outbound:` is the list of what a NAT-mode jail reaches (TODO §3 MED,
+found writing 1.1.121).** crate.5 calls it the list of allowed targets,
+but every list that allowed anything ended in a NAT rule to anywhere:
+`outbound: dns`, as in the shipped `nginx` and `postgres` profiles, or
+`host` reached the whole WAN. `outbound: none` with a forwarded port had
+no rule at all, and the jail reached the host and could send to the LAN
+and beyond, without NAT.
+
+- **What the list does not name is refused**, through the interface of
+  the host's default route and to the host, over IPv4 and IPv6. `lan`
+  gets NAT to the LAN only.
+- **What the jail answers is not outbound** (TODO §3 LOW): a forwarded
+  port did not answer a client on the host's LAN unless the list had
+  `lan`, and the host could not connect to the jail's address unless it
+  had `host`. Both work with any list now. From a forwarded TCP port the
+  jail can answer, not open connections of its own past the list.
+- `dns` includes TCP port 53 of the resolver. On a resolver in the LAN it
+  was refused without `lan`.
+- With `ipv6: true` and no `host` in the list the jail did not answer the
+  host's neighbour solicitations to its address; it does.
+- **Before upgrading**: a crate that relied on the old behaviour has to
+  list `wan`, for example one that fetches something at start with
+  `outbound: dns`.
+- privops: `set_jail_fw` takes `no_wan`. Between a crate and a crated of
+  different versions the jail gets the old rules, as before.
+- Unit test `outbound_is_the_list`. Smoke check `outbound`.
+- **Verified in CI (FreeBSD 14.4 VM)**, a crate run as root and through
+  crated on an uplink of its own with a LAN, a WAN and a resolver behind
+  it. 1.1.148: `dns`, `host` and `lan` reached the WAN, `none` reached
+  the WAN, the LAN, the host and the resolver, and the forwarded port was
+  silent to the LAN with `dns`, `host` and `wan dns`. With the fix every
+  list reaches what it names over IPv4 and IPv6 and nothing else, and the
+  forwarded port answers the LAN and the WAN.
+
 ## [1.1.148] — 2026-12-22
 
 **A stack's `network_policy` and crated's isolation keep their own ipfw

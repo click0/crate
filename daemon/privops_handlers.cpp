@@ -1648,6 +1648,7 @@ DispatchResult handleSetJailFw(const PrivOpsPure::SetJailFwReq &r, uint32_t uid,
           j.ip6 = ip6;
           j.inbound = inbound;
           j.outbound = r.outbound;
+          j.outWan = r.outbound && !r.noWan;   // 1.1.149
           j.outDns = r.outDns;
           j.outHost = r.outHost;
           j.outLan = r.outLan;

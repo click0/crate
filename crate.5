@@ -2069,7 +2069,34 @@ modes.
 .It Sy outbound
 .Pq NAT mode only
 List of allowed outbound targets:
-.Cm wan , lan , host , dns , all , none .
+.Bl -tag -width "none" -compact
+.It Cm wan
+anything beyond the interface of the host's default route but the LAN
+.It Cm lan
+the network of that interface
+.It Cm host
+the host itself, at any of its addresses
+.It Cm dns
+the first resolver of the host's
+.Pa /etc/resolv.conf ,
+port 53; over IPv6, port 53/udp of any address
+.It Cm all
+all of these
+.It Cm none
+nothing
+.El
+A target that is not listed is refused.
+What the jail answers is not outbound: a forwarded port serves the WAN
+and the LAN, and the host can open TCP connections to the jail's
+address, whatever the list says.
+Up to 1.1.148 any list but
+.Cm none
+reached the whole WAN,
+.Cm none
+with a forwarded port was not held to anything, and a forwarded port
+did not answer the LAN without
+.Cm lan .
+The list does not cover the host's other interfaces.
 .It Sy inbound-tcp , inbound-udp
 .Pq NAT mode only
 Port forwarding rules.

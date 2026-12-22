@@ -70,7 +70,11 @@ struct NatJail {
   std::string ip;            // the jail's IPv4 (its epair half)
   std::string ip6;           // the jail's IPv6, "" = none
   std::vector<PortMap> inbound;
-  bool outbound = false;     // allowOutbound()
+  // allowOutbound(), and what `outbound:` lists. 1.1.149: nothing else is
+  // let out through the host's interfaces to the WAN and the LAN or to
+  // the host itself, also when it lists nothing (inbound only).
+  bool outbound = false;
+  bool outWan = false;       // 1.1.149: anywhere that is not the LAN or the host
   bool outDns = false;
   bool outHost = false;
   bool outLan = false;

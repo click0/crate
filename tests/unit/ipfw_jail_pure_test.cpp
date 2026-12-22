@@ -35,9 +35,9 @@ std::vector<std::string> lines(const Plan &p) {
 
 }
 
-// 1.1.121: the rules of a NAT-mode jail are exactly the ones
-// RunNet::setupFirewallRules added through 1.1.120 — slot 3, one tcp and
-// one udp forward, outbound with DNS, no host, no LAN
+// 1.1.121: the rules of a NAT-mode jail — slot 3, one tcp and one udp
+// forward, `outbound: [wan, dns]`: no host, no LAN, but the answers to both
+// (1.1.149)
 ATF_TEST_CASE_WITHOUT_HEAD(nat_mode_rules);
 ATF_TEST_CASE_BODY(nat_mode_rules)
 {
@@ -45,21 +45,24 @@ ATF_TEST_CASE_BODY(nat_mode_rules)
   j.slot = 3;
   j.ip = "10.0.0.107";
   j.inbound = {{"tcp", 8080, 8080, 80, 80}, {"udp", 5000, 5010, 6000, 6010}};
-  j.outbound = j.outDns = true;
+  j.outbound = j.outWan = j.outDns = true;
   Plan p;
   ATF_REQUIRE_EQ(natMode(Layout(), host(), j, p), std::string());
   const std::vector<std::string> want = {
     "nat 10031 config redirect_port tcp 10.0.0.107:80 192.168.1.10:8080 "
       "redirect_port udp 10.0.0.107:6000-6010 192.168.1.10:5000-5010",
     "add 10031 nat 10031 tcp from any to 192.168.1.10 8080 in recv em0",
-    "add 10031 nat 10031 tcp from 10.0.0.107 80 to any out xmit em0",
+    "add 10031 nat 10031 tcp from 10.0.0.107 80 to any out xmit em0 established",
     "add 10031 nat 10031 udp from any to 192.168.1.10 5000-5010 in recv em0",
     "add 10031 nat 10031 udp from 10.0.0.107 6000-6010 to any out xmit em0",
     "add 50031 nat 50000 udp from 10.0.0.107 to 192.168.1.1 53 out xmit em0",
     "add 50031 allow udp from 10.0.0.107 to 192.168.1.1 53",
+    "add 50031 nat 50000 tcp from 10.0.0.107 to 192.168.1.1 53 out xmit em0",
+    "add 50031 allow tcp from 10.0.0.107 to 192.168.1.1 53",
     "add 50031 deny udp from 10.0.0.107 to any 53",
+    "add 50031 allow tcp from 10.0.0.107 to me established",
     "add 50031 deny ip from 10.0.0.107 to me",
-    "add 50031 deny ip from 10.0.0.107 to 192.168.1.0/24",
+    "add 50031 deny ip from 10.0.0.107 to 192.168.1.0/24 out",
     "add 50031 nat 50000 all from 10.0.0.107 to any out xmit em0",
   };
   ATF_REQUIRE(lines(p) == want);
@@ -75,7 +78,7 @@ ATF_TEST_CASE_BODY(nat_mode_ipv6_and_flags)
   j.slot = 0;
   j.ip = "10.0.0.101";
   j.ip6 = "fd00:c7a7:e::102";
-  j.outbound = j.outHost = j.outLan = true;
+  j.outbound = j.outWan = j.outHost = j.outLan = true;
   Host h = host();
   h.iface6 = "em1";
   h.lan6 = "2001:db8::5/64";
@@ -92,14 +95,99 @@ ATF_TEST_CASE_BODY(nat_mode_ipv6_and_flags)
   ATF_REQUIRE(p.rules == std::vector<unsigned>({50001, 50002}));
   ATF_REQUIRE(p.nats.empty());
 
-  // inbound only: no shared NAT, no OUT rule
+  // inbound only: no shared NAT; 1.1.149: and nothing out but the answers
   NatJail in;
   in.slot = 1;
   in.ip = "10.0.0.103";
   in.inbound = {{"tcp", 2222, 2222, 22, 22}};
   ATF_REQUIRE_EQ(natMode(Layout(), host(), in, p), std::string());
   ATF_REQUIRE(!p.sharedNat);
-  ATF_REQUIRE(p.rules == std::vector<unsigned>({10011}));
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({10011, 50011}));
+  ATF_REQUIRE(lines(p) == std::vector<std::string>({
+    "nat 10011 config redirect_port tcp 10.0.0.103:22 192.168.1.10:2222",
+    "add 10011 nat 10011 tcp from any to 192.168.1.10 2222 in recv em0",
+    "add 10011 nat 10011 tcp from 10.0.0.103 22 to any out xmit em0 established",
+    "add 50011 deny udp from 10.0.0.103 to any 53",
+    "add 50011 allow tcp from 10.0.0.103 to me established",
+    "add 50011 deny ip from 10.0.0.103 to me",
+    "add 50011 deny ip from 10.0.0.103 to any out xmit em0",
+  }));
+  // the flags of a list that is not there do not count
+  in.outWan = in.outDns = in.outHost = in.outLan = true;
+  Plan q;
+  ATF_REQUIRE_EQ(natMode(Layout(), host(), in, q), std::string());
+  ATF_REQUIRE(lines(q) == lines(p));
+}
+
+// 1.1.149: `outbound:` is the list of what the jail reaches. Every list
+// ended in a NAT rule to anywhere
+ATF_TEST_CASE_WITHOUT_HEAD(outbound_is_the_list);
+ATF_TEST_CASE_BODY(outbound_is_the_list)
+{
+  NatJail j;
+  j.ip = "10.0.0.101";
+  j.ip6 = "fd00:c7a7:e::102";
+  j.outbound = true;
+  Host h = host();
+  h.iface6 = "em1";
+  h.lan6 = "2001:db8::5/64";
+  Plan p;
+
+  auto dns = j;
+  dns.outDns = true;
+  dns.inbound = {{"tcp", 8080, 8080, 80, 80}, {"udp", 53, 53, 5353, 5353}};
+  ATF_REQUIRE_EQ(natMode(Layout(), h, dns, p), std::string());
+  auto x = lines(p);
+  x.erase(x.begin(), x.begin() + 5);   // the IN instance and its rules
+  ATF_REQUIRE(x == std::vector<std::string>({
+    "add 50001 nat 50000 udp from 10.0.0.101 to 192.168.1.1 53 out xmit em0",
+    "add 50001 allow udp from 10.0.0.101 to 192.168.1.1 53",
+    "add 50001 nat 50000 tcp from 10.0.0.101 to 192.168.1.1 53 out xmit em0",
+    "add 50001 allow tcp from 10.0.0.101 to 192.168.1.1 53",
+    "add 50001 deny udp from 10.0.0.101 to any 53",
+    "add 50001 allow tcp from 10.0.0.101 to me established",
+    "add 50001 deny ip from 10.0.0.101 to me",
+    "add 50001 deny ip from 10.0.0.101 to any out xmit em0",
+    "add 50002 allow tcp from fd00:c7a7:e::102 80 to any established",
+    "add 50002 allow udp from fd00:c7a7:e::102 5353 to any",
+    "add 50002 allow udp from fd00:c7a7:e::102 to any 53",
+    "add 50002 deny udp from fd00:c7a7:e::102 to any 53",
+    "add 50002 allow tcp from fd00:c7a7:e::102 to me6 established",
+    "add 50002 allow ipv6-icmp from fd00:c7a7:e::102 to me6 icmp6types 135,136",
+    "add 50002 deny ip6 from fd00:c7a7:e::102 to me6",
+    "add 50002 deny ip6 from fd00:c7a7:e::102 to any out xmit em1",
+    "add 50002 allow ip6 from any to fd00:c7a7:e::102 in recv em1",
+  }));
+  ATF_REQUIRE(p.sharedNat);
+
+  auto lan = j;
+  lan.outLan = true;
+  ATF_REQUIRE_EQ(natMode(Layout(), h, lan, p), std::string());
+  ATF_REQUIRE(lines(p) == std::vector<std::string>({
+    "add 50001 deny udp from 10.0.0.101 to any 53",
+    "add 50001 allow tcp from 10.0.0.101 to me established",
+    "add 50001 deny ip from 10.0.0.101 to me",
+    "add 50001 nat 50000 all from 10.0.0.101 to 192.168.1.0/24 out xmit em0",
+    "add 50001 deny ip from 10.0.0.101 to any out xmit em0",
+    "add 50002 deny udp from fd00:c7a7:e::102 to any 53",
+    "add 50002 allow tcp from fd00:c7a7:e::102 to me6 established",
+    "add 50002 allow ipv6-icmp from fd00:c7a7:e::102 to me6 icmp6types 135,136",
+    "add 50002 deny ip6 from fd00:c7a7:e::102 to me6",
+    "add 50002 allow ip6 from fd00:c7a7:e::102 to 2001:db8::5/64 out xmit em1",
+    "add 50002 deny ip6 from fd00:c7a7:e::102 to any out xmit em1",
+    "add 50002 allow ip6 from any to fd00:c7a7:e::102 in recv em1",
+  }));
+
+  // the host: no ban of it, and no NAT to hold up
+  auto toHost = j;
+  toHost.ip6 = "";
+  toHost.outHost = true;
+  ATF_REQUIRE_EQ(natMode(Layout(), h, toHost, p), std::string());
+  ATF_REQUIRE(lines(p) == std::vector<std::string>({
+    "add 50001 deny udp from 10.0.0.101 to any 53",
+    "add 50001 deny ip from 10.0.0.101 to any out xmit em0",
+  }));
+  ATF_REQUIRE(!p.sharedNat);
 }
 
 // what crated refuses to compose: the request's own fields are checked,
@@ -245,7 +333,7 @@ ATF_TEST_CASE_BODY(epair_isolation)
   NatJail j;
   j.slot = 2;
   j.ip = "10.0.0.105";
-  j.outbound = true;
+  j.outbound = j.outWan = true;
   ATF_REQUIRE_EQ(natMode(l, host(), j, p), std::string());
   for (const auto &y : lines(p)) ATF_REQUIRE(y.find("epair") == std::string::npos);
 }
@@ -341,6 +429,7 @@ ATF_TEST_CASE_BODY(whose_rule)
 ATF_INIT_TEST_CASES(tcs)
 {
   ATF_ADD_TEST_CASE(tcs, whose_rule);   // 1.1.148
+  ATF_ADD_TEST_CASE(tcs, outbound_is_the_list);   // 1.1.149
   ATF_ADD_TEST_CASE(tcs, pool_isolation);   // 1.1.147
   ATF_ADD_TEST_CASE(tcs, epair_isolation);   // 1.1.128
   ATF_ADD_TEST_CASE(tcs, nat_mode_rules);
