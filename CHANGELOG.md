@@ -29,6 +29,11 @@ neither root's pairs nor a user's.
   client that sends no `run_pid` with `create_epair`, and one made by an
   earlier crate, which `ifconfig epair<N>a destroy` removes.
 - The smoke check `killedrun` kills a run as a user and one as root.
+  Verified in CI (FreeBSD 14.4): on 1.1.149 the user's pair took a place
+  in a quota of 3 and `crate clean` left the user's and root's pairs;
+  with the fix three more `create_epair` pass and both go. A pair whose
+  jail still runs, an operator's and an unmarked one stay. Not run there:
+  the pairs crated frees at startup, and one on a bridge.
 
 ## [1.1.149] — 2026-12-22
 
