@@ -5,6 +5,7 @@
 #include "run_pure.h"
 #include "jail_query.h"   // 1.1.82
 #include "bridge_pure.h"   // 1.1.82
+#include "epair_run_pure.h"   // 1.1.150
 #include "spec.h"
 #include "net.h"
 #include "ctx.h"
@@ -188,7 +189,7 @@ createEpairPrivopsOrLocal() {
   std::string sock = PrivOpsClient::detectSocketPath();
   if (!sock.empty()) {
     auto resp = PrivOpsClient::sendRequest(sock,
-        PrivOpsClient::buildCreateEpair());
+        PrivOpsClient::buildCreateEpair((unsigned)::getpid()));
     if (!resp.transportError.empty())
       ERR2("run_net", "privops create_epair transport error: "
            << resp.transportError)
@@ -203,7 +204,15 @@ createEpairPrivopsOrLocal() {
            "fields: " << resp.body)
     return {a, b};
   }
-  return IfconfigOps::createEpair();
+  auto pair = IfconfigOps::createEpair();
+  // 1.1.150: whose it is, for `crate clean` once this run is killed
+  // (crated marks the pairs it makes, from run_pid)
+  try {
+    IfconfigOps::setDescription(pair.first, EpairRunPure::mark((unsigned)::getpid(), (uint32_t)::geteuid()));
+  } catch (const std::exception &e) {
+    WARN(pair.first << " not marked as this run's: " << e.what())
+  }
+  return pair;
 }
 
 // 0.9.25: privops-aware setInetAddr.
@@ -360,8 +369,8 @@ EpairInfo createEpair(int jid, const std::string &jidStr,
 }
 
 // 1.1.39: privops-aware interface destroy. Teardown path: warn-only,
-// like the other teardown wrappers — an orphaned epair is reported by
-// `crate doctor`/`crate clean`, and a thrown exception here would mask
+// like the other teardown wrappers — an orphaned epair goes with
+// `crate clean` (1.1.150), and a thrown exception here would mask
 // the real teardown error. PrivOpsClient::buildTeardownIface existed
 // since 0.9.x but had no caller: every bridge/NAT teardown shelled out
 // to ifconfig directly and EACCES'd under rootless, leaking one epair

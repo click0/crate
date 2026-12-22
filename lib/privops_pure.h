@@ -431,9 +431,14 @@ struct SetIfaceInetAddrReq {
   bool        inet6 = false;
 };
 
-// 0.9.26: create epair pair. No request fields — kernel picks
-// the next free unit number (epair<N>a / epair<N>b).
+// 0.9.26: create epair pair — the kernel picks the next free unit
+// number (epair<N>a / epair<N>b).
 struct CreateEpairReq {
+  // 1.1.150: the pid of the `crate run` the pair is for: once that
+  // process is gone and no jail has the pair, crated may destroy it
+  // (EpairRunPure). 0, or not sent (an older crate(1)): it stays until
+  // teardown_iface.
+  unsigned runPid = 0;
 };
 
 // 1.1.39: no request fields — the target uid is the connection's

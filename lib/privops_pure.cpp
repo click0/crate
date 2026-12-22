@@ -13,6 +13,7 @@
 #include "auto_fw_pure.h"    // 1.1.122: set_jail_pf
 #include "netaddr_pure.h"
 #include "run_pure.h"       // 1.1.121: epairUnit
+#include "epair_run_pure.h" // 1.1.150: kPidMax
 
 #include <cctype>
 #include <cerrno>   // 1.1.101: execFailureText
@@ -883,9 +884,10 @@ std::string validateSetIfaceInetAddr(const SetIfaceInetAddrReq &r, bool perUser)
   return "";
 }
 
-std::string validateCreateEpair(const CreateEpairReq &) {
-  // No fields — kernel picks the unit number. Validator is here
-  // for symmetry with the rest of the verb set; always succeeds.
+std::string validateCreateEpair(const CreateEpairReq &r) {
+  // The kernel picks the unit number. 1.1.150: run_pid, when sent
+  if (r.runPid > EpairRunPure::kPidMax)
+    return "run_pid: above the highest pid (" + std::to_string(EpairRunPure::kPidMax) + ")";
   return "";
 }
 

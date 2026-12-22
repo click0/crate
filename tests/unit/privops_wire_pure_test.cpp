@@ -534,6 +534,19 @@ ATF_TEST_CASE_BODY(format_create_epair_response_extracts) {
   ATF_REQUIRE_EQ(b, std::string("epair17b"));
 }
 
+// 1.1.150: create_epair's run_pid, absent from an older crate(1)
+ATF_TEST_CASE_WITHOUT_HEAD(parse_create_epair_run_pid);
+ATF_TEST_CASE_BODY(parse_create_epair_run_pid) {
+  PrivOpsPure::CreateEpairReq r;
+  ATF_REQUIRE_EQ(parseCreateEpair("{}", r), std::string());
+  ATF_REQUIRE_EQ(r.runPid, 0u);
+  ATF_REQUIRE_EQ(parseCreateEpair("", r), std::string());
+  ATF_REQUIRE_EQ(parseCreateEpair(R"({"run_pid":4242})", r), std::string());
+  ATF_REQUIRE_EQ(r.runPid, 4242u);
+  ATF_REQUIRE(!parseCreateEpair(R"({"run_pid":-1})", r).empty());
+  ATF_REQUIRE(!parseCreateEpair(R"({"run_pid":"x"})", r).empty());
+}
+
 // --- parseValidateAndDispatch ---
 
 ATF_TEST_CASE_WITHOUT_HEAD(dispatch_unknown_returns_404);
@@ -1041,6 +1054,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, format_create_jail_success);
   ATF_ADD_TEST_CASE(tcs, format_destroy_jail_success);
   ATF_ADD_TEST_CASE(tcs, format_create_epair_response_extracts);
+  ATF_ADD_TEST_CASE(tcs, parse_create_epair_run_pid);
 
   ATF_ADD_TEST_CASE(tcs, dispatch_unknown_returns_404);
   ATF_ADD_TEST_CASE(tcs, dispatch_parse_error_returns_400);

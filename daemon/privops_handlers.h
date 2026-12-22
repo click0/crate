@@ -16,6 +16,7 @@
 #include "../lib/per_user_env_pure.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -355,6 +356,11 @@ void setJidOwnerRegistry(::JidOwnerRegistry *registry);
 // the pair); consulted by the authz gate for the interface-named verbs
 // through OwnerLookup::byIface. nullptr keeps those verbs host-wide.
 void setIfaceOwnerRegistry(::IfaceOwnerRegistry *registry);
+
+// 1.1.150: destroy the epair pairs of per-user callers' `crate run`s that
+// are gone and that no jail holds: `uid`'s, or everyone's. At startup, and
+// before a create_epair counts the caller's pairs. How many went.
+size_t destroyEpairsOfGoneRuns(std::optional<uint32_t> uid);
 
 // 1.1.57: register the firewall-lease registry (lib/fw_lease_registry.h).
 // Fed by acquire_fw_lease / release_fw_lease and by destroy_jail (a jail

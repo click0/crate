@@ -233,6 +233,7 @@ static void usageClean() {
   std::cout << "" << std::endl;
   std::cout << "Clean up orphaned resources from crashed or interrupted crate sessions." << std::endl;
   std::cout << "Removes stale jail directories, interface records, context entries," << std::endl;
+  std::cout << "epair pairs of killed runs (since 1.1.150)," << std::endl;
   std::cout << "and (since 0.8.34) spec-registry entries pointing at deleted .crate files." << std::endl;
   std::cout << "" << std::endl;
   std::cout << "Options:" << std::endl;

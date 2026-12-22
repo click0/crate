@@ -442,6 +442,18 @@ ATF_TEST_CASE_BODY(parse_1141_verbs_and_rctl_limits) {
   ATF_REQUIRE(q.limits);
 }
 
+// 1.1.150: create_epair's run_pid, absent from an older crate(1)
+ATF_TEST_CASE_WITHOUT_HEAD(create_epair_run_pid);
+ATF_TEST_CASE_BODY(create_epair_run_pid) {
+  PrivOpsPure::CreateEpairReq r;
+  ATF_REQUIRE_EQ(PrivOpsNvPure::parseCreateEpair({{"verb", "create_epair"}}, r), std::string());
+  ATF_REQUIRE_EQ(r.runPid, 0u);
+  ATF_REQUIRE_EQ(PrivOpsNvPure::parseCreateEpair({{"run_pid", "4242"}}, r), std::string());
+  ATF_REQUIRE_EQ(r.runPid, 4242u);
+  ATF_REQUIRE(!PrivOpsNvPure::parseCreateEpair({{"run_pid", "-1"}}, r).empty());
+  ATF_REQUIRE(!PrivOpsNvPure::parseCreateEpair({{"run_pid", ""}}, r).empty());
+}
+
 // --- 1.1.43: nvlist header pre-check ---
 
 ATF_TEST_CASE_WITHOUT_HEAD(nvlist_header_parse_and_limits);
@@ -634,5 +646,6 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, parsers_same_required_field_set_as_json);
   ATF_ADD_TEST_CASE(tcs, parse_exec_in_jail);
   ATF_ADD_TEST_CASE(tcs, parse_1141_verbs_and_rctl_limits);
+  ATF_ADD_TEST_CASE(tcs, create_epair_run_pid);
   ATF_ADD_TEST_CASE(tcs, nvlist_header_parse_and_limits);
 }

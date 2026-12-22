@@ -6,6 +6,8 @@
 #include "args.h"
 #include "auto_fw_pure.h"
 #include "ctx.h"
+#include "epair_run_pure.h"   // 1.1.150: a killed run's epair pair
+#include "run_net.h"
 #include "ipfw_ops.h"
 #include "jail_query.h"
 #include "locs.h"
@@ -262,6 +264,47 @@ bool cleanCrates(const Args &args) {
       }
       ::closedir(dir);
     }
+  }
+
+  // 1.1.150: the epair pairs of runs that are gone. A run destroys its
+  // pair when it ends; one killed with -9 left it on the host for good.
+  // Only the pairs a run marked as its own (EpairRunPure), with both
+  // halves on the host: while a jail has the other half, the pair is in
+  // use. A user's own pairs go through crated; root's go here.
+  std::cout << rang::style::bold << "Scanning for epair pairs of runs that are gone..."
+            << rang::style::reset << std::endl;
+  try {
+    const auto left = EpairRunPure::leftBehind(
+      Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, "-a"}, "list the host's interfaces"),
+      [](unsigned pid) { return ::kill((pid_t)pid, 0) == 0 || errno == EPERM; });
+    for (const auto &p : left) {
+      if (::geteuid() != 0 && p.uid != (uint32_t)::geteuid()) continue;   // another user's
+      const std::string what = STR("epair pair " << p.host << " of a crate run that is gone (pid " << p.pid
+                                   << ", uid " << p.uid << ")");
+      if (dryRun) {
+        std::cout << "  [dry-run] would destroy the " << what << std::endl;
+        continue;
+      }
+      std::cout << "  destroying the " << what << std::endl;
+      try {
+        if (p.bridge.empty()) {
+          RunNet::teardownIface(p.host);
+        } else {
+          RunNet::BridgeInfo b;
+          b.ifaceA = p.host;
+          b.bridgeIface = p.bridge;
+          RunNet::destroyBridgeEpair(b);
+          RunNet::destroyAutoBridgeIfUnused(p.bridge, "");   // the last member out takes a bridge crate made
+        }
+      } catch (const std::exception &e) {
+        std::cerr << rang::fg::yellow << "  warning: " << p.host << ": " << e.what()
+                  << rang::style::reset << std::endl;
+      }
+      if (!Util::interfaceExists(p.host)) cleaned++;
+    }
+  } catch (const std::exception &e) {
+    std::cerr << rang::fg::yellow << "  skipping the epair scan: " << e.what()
+              << rang::style::reset << std::endl;
   }
 
   // 3. Clean stale PID entries in ctx files

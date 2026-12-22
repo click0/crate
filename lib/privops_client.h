@@ -144,7 +144,7 @@ PrivOpsNvPure::FieldMap buildSetIfaceInetAddr(const std::string &ifname,
 // (in Response.body) is a JSON object with `a` and `b` fields
 // holding the kernel-assigned A/B iface names; clients parse
 // them via PrivOpsWirePure::extractStringField.
-PrivOpsNvPure::FieldMap buildCreateEpair();
+PrivOpsNvPure::FieldMap buildCreateEpair(unsigned runPid);   // 1.1.150: this `crate run`
 
 // 1.1.39: ensure_user_root. No fields; the daemon creates and chowns
 // /var/run/crate/<peer uid> and returns it in "path".
