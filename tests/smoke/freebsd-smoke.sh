@@ -72,7 +72,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # commit with tests/smoke/repro (check names, one per line: untraced,
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
 # vnetback, counts, cpus, wire, caps, dataplane,
-# stackrules, outbound) runs those checks the other way round: a check that
+# stackrules, outbound, killedrun) runs those checks the other way round: a check that
 # sees the bug passes with "reproduced", one that sees the fix fails. A
 # check that cannot tell (it broke) fails either way. The file goes with
 # the fix; release.yml refuses a tree that has it.
@@ -1220,6 +1220,128 @@ EOF
   esac
 }
 
+# killedrun: 1.1.150 — the epair pair of a `crate run` that was killed
+# (-9) goes once no jail has it. Up to 1.1.149 it stayed on the host:
+# crated destroyed a pair with its jail only while it remembered the move
+# (not across a restart), the pair counted toward its owner's
+# rootless.quotas.epairs for good, and `crate clean` left root's and
+# everyone's alone. The NAT-mode crate of the outbound check, killed as
+# the user (crated restarted, then crate stop) and as root; the epairs
+# quota is 3 since dataplane. A pair whose jail still runs, and one that
+# no `crate run` made, must stay.
+killedrun() {
+  _u=$D/user/ob _ktook= _kbad=
+  say "the epair pairs of a killed crate run, $(id -un)'s and root's"
+  sudo -n true 2> /dev/null || fail "the killedrun check needs sudo -n for the host side"
+  [ -s "$_u/smokenet.crate" ] || fail "the killedrun check needs smokenet.crate (outbound makes it)"
+  pair() { ifconfig "$1" > /dev/null 2>&1 && ifconfig "${1%a}b" > /dev/null 2>&1; }
+  half() { echo "$1" | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p'; }
+  # krun <root|user>: a run, killed; its jail stays: J, its pair's a half: _ka
+  krun() {
+    if [ "$1" = root ]; then
+      _as="sudo -n" _dir=/var/run/crate/0 _log=/var/log/crate/smokenet/console.log
+    else
+      _as= _dir=/var/run/crate/$(id -u) _log=/var/run/crate/$(id -u)/logs/smokenet/console.log
+    fi
+    sudo -n rm -f "$_log"
+    # shellcheck disable=SC2086
+    nohup $_as crate run --var OUT=none -f "$_u/smokenet.crate" > "$_u/killed.log" 2>&1 &
+    _pid=$!
+    waitfor 60 findjail "$_dir/jail-smokenet-" && waitfor 60 sudo -n grep -q smoke-ok "$_log" ||
+      { cat "$_u/killed.log"; fail "crate run of smokenet as $1"; }
+    _ka=$(sudo -n ifconfig -j "$J" -l | tr ' ' '\n' | sed -n 's/^\(epair[0-9]*\)b$/\1a/p')
+    [ -n "$_ka" ] && ifconfig "$_ka" > /dev/null || fail "no epair of jail $J on the host"
+    sudo -n pkill -9 -f '^crate run .*smokenet\.crate' || fail "no crate run of smokenet to kill"
+    waitfor 30 gone "$_pid" || fail "crate run ($_pid) still running after kill -9"
+    ! nojail "$J" || fail "jail $J went with its crate run"
+    echo "$1: crate run killed, jail $J stays with $_ka"
+  }
+  # kstop: the killed run's jail stops; its pair is all on the host
+  kstop() {
+    # shellcheck disable=SC2086
+    $_as crate stop "$J" > /dev/null
+    waitfor 60 nojail "$J" || fail "jail $J still there 60 s after crate stop"
+    # what the killed run mounted for it is the operator's to unmount
+    for _m in $(mount -p | awk '$2 ~ /\/jail-smokenet-/ { print $2 }' | sort -r); do
+      sudo -n umount "$_m" || true
+    done
+    waitfor 30 pair "$_ka" || fail "$_ka and ${_ka%a}b are not both on the host after jail $J"
+  }
+
+  # as the user, through a crated that does not remember the jail's pair
+  krun user
+  _old=$(cat /var/run/crate/crated.pid)
+  sudo -n kill "$_old"
+  waitfor 30 sh -c "! sudo -n kill -0 $_old 2> /dev/null" || fail "crated $_old did not stop"
+  waitfor 10 test ! -S /var/run/crate/crated-privops.sock || fail "crated $_old left its privops socket"
+  sudo -n /usr/local/sbin/crated -c "$CONF"
+  waitfor 30 test -S /var/run/crate/crated-privops.sock ||
+    { sudo -n tail -n 20 "$D/crated.log"; fail "crated did not come back"; }
+  # its jail has the pair: another create_epair does not take it
+  _r=$(req verb=create_epair)
+  _k1=$(half "$_r")
+  [ -n "$_k1" ] || fail "create_epair from $(id -un): $_r"
+  ifconfig "$_ka" > /dev/null 2>&1 && [ "$_k1" != "$_ka" ] || fail "$_ka went while jail $J has its other half"
+  [ "$(st "$(req verb=teardown_iface ifname="$_k1")")" = 200 ] || fail "teardown_iface $_k1"
+  kstop
+  # three more against a quota of 3; no crate run made these
+  _ks= _k1= _k2= _k3=
+  for _i in 1 2 3; do
+    _r=$(req verb=create_epair)
+    echo "create_epair $_i of 3: $_r"
+    _ks="$_ks $(st "$_r")"
+    _k=$(half "$_r")
+    [ -z "$_k" ] || eval "_k$_i=\$_k"
+  done
+  case "$_ks" in
+  ' 200 200 200') pair "$_k1" && pair "$_k2" && pair "$_k3" || _kbad="$_kbad a-pair-of-no-run-went" ;;
+  ' 200 200 429') _ktook="$_ktook quota($_ka)" ;;
+  *) _kbad="$_kbad quota:$_ks" ;;
+  esac
+  for _k in "$_k1" "$_k2" "$_ka" "$_k3"; do
+    [ -z "$_k" ] || req verb=teardown_iface ifname="$_k" > /dev/null
+  done
+
+  # crate clean of the user's, on a pair of a run that is gone
+  sleep 0 & _dead=$!
+  wait "$_dead"
+  _r=$(req verb=create_epair)
+  _k2=$(half "$_r")
+  _r=$(req verb=create_epair run_pid="$_dead")
+  _k1=$(half "$_r")
+  [ -n "$_k1" ] && [ -n "$_k2" ] || fail "create_epair from $(id -un): $_r"
+  crate clean > "$_u/clean.log" 2>&1 || echo "crate clean of $(id -un): exit $?"
+  grep epair "$_u/clean.log" || true
+  ! ifconfig "$_k1" > /dev/null 2>&1 || _ktook="$_ktook clean-user($_k1)"
+  pair "$_k2" || _kbad="$_kbad clean-user-took($_k2)"
+  for _k in "$_k1" "$_k2"; do req verb=teardown_iface ifname="$_k" > /dev/null; done
+
+  # as root
+  krun root
+  _own=$(sudo -n ifconfig epair create)   # the operator's
+  sudo -n crate clean > "$_u/clean.log" 2>&1 || { cat "$_u/clean.log"; fail "crate clean"; }
+  ifconfig "$_ka" > /dev/null 2>&1 || _kbad="$_kbad clean-took-a-jail's($_ka)"
+  kstop
+  sudo -n crate clean -n > "$_u/clean.log" 2>&1 || { cat "$_u/clean.log"; fail "crate clean -n"; }
+  grep epair "$_u/clean.log" || true
+  pair "$_ka" || _kbad="$_kbad dry-run-took($_ka)"
+  sudo -n crate clean > "$_u/clean.log" 2>&1 || { cat "$_u/clean.log"; fail "crate clean"; }
+  grep epair "$_u/clean.log" || true
+  ! ifconfig "$_ka" > /dev/null 2>&1 || _ktook="$_ktook clean-root($_ka)"
+  pair "$_own" || _kbad="$_kbad clean-took-the-operator's($_own)"
+  for _k in "$_ka" "$_own"; do
+    ! ifconfig "$_k" > /dev/null 2>&1 || sudo -n ifconfig "$_k" destroy
+  done
+
+  [ -z "$_kbad" ] || fail "the pairs of a killed crate run:$_kbad${_ktook:+; left:$_ktook}"
+  case "$_ktook" in
+  '') fixed killedrun ;;
+  ' quota('*' clean-user('*' clean-root('*)
+      vulnerable killedrun "the epair pair of a killed crate run stayed:$_ktook" ;;
+  *)  fail "the epair pair of a killed crate run stayed:$_ktook" ;;
+  esac
+}
+
 # vnetback <jid>: 1.1.137 — what the vnet of a tenant's jail gives the
 # host. In the jail its root names the interfaces. Up to 1.1.136
 # reclaim_iface_from_vnet took from the tenant its own jail and the name
@@ -1449,6 +1571,7 @@ user)
   dataplane # 1.1.147: restarts crated with a network_pool, ipfw loaded
   stackrules # 1.1.148: after dataplane (ipfw); restarts crated
   outbound  # 1.1.149: after dataplane (ipfw); the host's default route is its own meanwhile
+  killedrun # 1.1.150: after outbound (its crate); restarts crated
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
   ;;
 
