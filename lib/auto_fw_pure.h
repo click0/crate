@@ -286,8 +286,10 @@ std::vector<std::string> buildIpfwHostLoopbackNatArgv(unsigned ruleId,
 // drives both surfaces.
 
 // Parse `ipfw -q list` output and return rule numbers in the
-// auto-fw reserved range (40000..59999) whose derived jid
+// auto-fw reserved range (40000..49999) whose derived jid
 // ((rulenum - 40000) / 2, 1.1.38 layout) is NOT in `runningJids`.
+// 1.1.148: only that layout's rules, each `nat <30000..39999> ...`; the
+// range is where a stack's network_policy (allow / deny) lives now.
 // Tolerates blank lines, lines without a leading numeric (skipped),
 // CRLF.
 std::vector<unsigned> pickOrphanIpfwRulesByJid(

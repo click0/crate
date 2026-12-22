@@ -6,6 +6,7 @@
 #include "err.h"
 #include "commands.h"
 #include "jail_query.h"
+#include "ipfw_jail_pure.h"   // 1.1.148: ruleLines
 #include "ipfw_ops.h"
 #include "net.h"
 #include "pathnames.h"
@@ -501,19 +502,23 @@ static RunAtEnd applyNetworkPolicies(
   if (policy.rules.empty() && policy.defaultAction == "allow")
     return RunAtEnd();
 
-  // Use a high rule number range for stack policies: 30000-39999.
+  // Use a high rule number range for stack policies: 40000-49999
+  // (1.1.148: not crated's 30000-39999).
   // 1.1.45: the block is chosen from the LIVE rule list, not from a
   // per-process counter (which restarted at 30000 in every `stack up`,
   // so two stacks shared numbers and one's cleanup deleted the other's).
+  size_t ruleCount = nameToIp.size() + otherStackSubnets.size();   // the most it can be
+  for (auto &rule : policy.rules) ruleCount += rule.ports.size();
   unsigned slotBase = 0;
   try {
     auto listing = Util::execCommandGetOutput({CRATE_PATH_IPFW, "list"}, "ipfw list");
-    slotBase = StackPure::freePolicySlot(StackPure::ipfwRuleNumbers(listing));
+    slotBase = StackPure::freePolicySlot(StackPure::ipfwRuleNumbers(listing), 40000, 49999,
+                                         StackPure::policyBlockWidth(ruleCount));
   } catch (const std::exception &e) {
     ERR("network_policy: cannot read the ipfw rule list to pick a free slot: " << e.what())
   }
   if (slotBase == 0)
-    ERR("network_policy: no free 100-rule block in 30000..39999 — run `crate stack down` "
+    ERR("network_policy: no free block for " << ruleCount << " rules in ipfw's 40000..49999 — run `crate stack down` "
         "for stacks that are gone, or `ipfw list` and clean up by hand")
 
   // Host ipfw only sees bridged (L2) traffic when the bridge hands it
@@ -1313,7 +1318,17 @@ bool stackCommand(const Args &args) {
       try {
         auto listing = Util::execCommandGetOutput({CRATE_PATH_IPFW, "list"}, "ipfw list");
         for (auto r : StackPure::policyRulesForBridge(listing, net.bridge)) {
-          try { IpfwOps::deleteRule(r); } catch (...) {}
+          // 1.1.148: with what else has the number kept — a stack of an
+          // older crate shares the range with crated's isolation
+          const auto lines = IpfwJailPure::ruleLines(listing, r, [&net](const std::string &line) {
+            return !StackPure::policyRulesForBridge(line, net.bridge).empty();
+          });
+          try {
+            IpfwOps::deleteRuleKeeping(r, lines.others);
+          } catch (const std::exception &ex) {
+            WARN("network_policy rule " << r << " (via " << net.bridge << "): " << ex.what())
+            continue;
+          }
           std::cout << rang::fg::cyan << "  [stack] " << rang::style::reset
                     << "Removed network_policy rule " << r << " (via " << net.bridge << ")" << std::endl;
         }

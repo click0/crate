@@ -363,6 +363,14 @@ std::vector<unsigned> pickOrphanIpfwRulesByJid(
     if (!line.empty() && line.back() == '\r') line.pop_back();
     long n = parseLeadingNumber(line);
     if (n < (long)kIpfwRuleBase || n >= (long)kIpfwRuleRangeEnd) continue;
+    {   // 1.1.148: a rule of that layout hands packets to its NAT instance
+      std::istringstream words(line);
+      std::string number, action;
+      unsigned long nat = 0;
+      if (!(words >> number >> action >> nat) || action != "nat"
+          || nat < kIpfwNatBase || nat >= kIpfwRuleBase)
+        continue;
+    }
     // 1.1.38 layout: main rule 40000+2*jid, loopback 40001+2*jid. Both
     // halves of a pair map back to the same jid by integer division.
     int jid = static_cast<int>((n - kIpfwRuleBase) / 2);

@@ -985,6 +985,10 @@ EOF
   _r=$(req verb=create_epair)
   _a=$(echo "$_r" | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
   [ -n "$_a" ] || fail "create_epair from $(id -un): $_r"
+  # a policy rule where a stack of an older crate has it, at the number of
+  # this epair's
+  _on=${_a#epair}; _on=$((30001 + ${_on%a}))
+  sudo -n ipfw -q add "$_on" deny ip from 10.90.9.0/24 to any via bridge94
   _r=$(req verb=configure_iface jid="$(jls -j smokestk jid)" ifname="${_a%a}b")
   [ "$(st "$_r")" = 200 ] || fail "configure_iface ${_a%a}b from $(id -un): $_r"
   policy "with $_a isolated"
@@ -998,7 +1002,15 @@ EOF
   [ "$(st "$_r")" = 200 ] || fail "create_bridge bridge79 from $(id -un): $_r"
   policy "with $_a gone and bridge79 of $(id -un)"
   ! grep " $_a" "$D/user/ipfw.list" || fail "the isolation rules of $_a stayed"
+  _older=$(grep ' via bridge94' "$D/user/ipfw.list") || true
+  echo "the policy rule of an older crate: ${_older:-gone}"
+  [ -z "$_older" ] || sudo -n ipfw -q delete "$_on"
   grep 'crate_own_bridges' "$D/user/ipfw.list" || _stook="$_stook own-bridge-open"
+  sudo -n ifconfig bridge79 destroy
+  # and once more: crated knows its own rule again
+  _r=$(req verb=create_bridge name=bridge79)
+  [ "$(st "$_r")" = 200 ] || fail "create_bridge bridge79 again from $(id -un): $_r"
+  _own=$(sudo -n ipfw list | grep -c 'crate_own_bridges') || true
   sudo -n ifconfig bridge79 destroy
 
   _old=$(cat /var/run/crate/crated.pid)
@@ -1020,7 +1032,9 @@ EOF
   [ -z "$_bi" ] || sudo -n sysctl "net.link.bridge.ipfw=$_bi" > /dev/null
 
   case "$_stook" in
-  '') fixed stackrules ;;
+  '') fixed stackrules
+      [ -n "$_older" ] || fail "the isolation of $_a took the policy rule of an older crate at $_on"
+      [ "$_own" = 1 ] || fail "$_own rules on the bridges of per-user callers, not one" ;;
   ' isolate('*' own-bridge-open restart('*)
       vulnerable stackrules "crated's isolation and a stack's policy took each other's rules:$_stook" ;;
   *)  fail "crated's isolation and a stack's policy took each other's rules:$_stook" ;;

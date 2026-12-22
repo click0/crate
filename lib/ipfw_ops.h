@@ -25,6 +25,9 @@ void addRule(unsigned ruleNum, const std::string &rule);
 
 // Delete a rule by number.
 void deleteRule(unsigned ruleNum);
+// 1.1.148: the same, and put back what else had that number (the texts of
+// IpfwJailPure::ruleLines).
+void deleteRuleKeeping(unsigned ruleNum, const std::vector<std::string> &others);
 
 // Delete all rules matching a table/set.
 //

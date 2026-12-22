@@ -270,33 +270,45 @@ ATF_TEST_CASE_BODY(policy_rule_numbers_and_free_slot) {
 	  "00100 allow ip from any to any via lo0\n"
 	  "30000 deny tcp from 10.99.0.2 to 10.99.0.3 5432 via bridge99\n"
 	  "30001 deny ip from 10.99.0.2 to any via bridge99\n"
-	  "30150 deny ip from 10.88.0.5 to any via bridge88\n"
-	  "40002 allow ip from any to any via epair1a\n"
+	  "40050 deny ip from 10.88.0.5 to any via bridge88\n"
+	  "40150 deny ip from 10.99.0.9 to any via bridge99\n"
+	  "50002 allow ip from any to any via epair1a\n"
 	  "65535 deny ip from any to any\n"
 	  "garbage line\n";
 	auto nums = StackPure::ipfwRuleNumbers(listing);
-	ATF_REQUIRE_EQ(nums.size(), 6u);
+	ATF_REQUIRE_EQ(nums.size(), 7u);
 	ATF_REQUIRE_EQ(nums[0], 100u);
 	ATF_REQUIRE_EQ(nums[1], 30000u);
-	ATF_REQUIRE_EQ(nums[5], 65535u);
-	// blocks 30000 and 30100 are taken (30150 lies in the second) -> 30200
-	ATF_REQUIRE_EQ(StackPure::freePolicySlot(nums), 30200u);
+	ATF_REQUIRE_EQ(nums[6], 65535u);
+	// 1.1.148: from 40000, clear of crated's isolation; blocks 40000 and
+	// 40100 are taken -> 40200
+	ATF_REQUIRE_EQ(StackPure::freePolicySlot(nums), 40200u);
 	// empty host -> first block
-	ATF_REQUIRE_EQ(StackPure::freePolicySlot({}), 30000u);
+	ATF_REQUIRE_EQ(StackPure::freePolicySlot({}), 40000u);
 	// full range -> 0
 	std::vector<unsigned> full;
-	for (unsigned b = 30000; b < 40000; b += 100) full.push_back(b + 7);
+	for (unsigned b = 40000; b < 50000; b += 100) full.push_back(b + 7);
 	ATF_REQUIRE_EQ(StackPure::freePolicySlot(full), 0u);
 	// width 0 / inverted range -> 0
 	ATF_REQUIRE_EQ(StackPure::freePolicySlot({}, 30000, 39999, 0), 0u);
 	ATF_REQUIRE_EQ(StackPure::freePolicySlot({}, 40000, 39999), 0u);
-	// rules for one bridge only, within the policy range, whole-token match
+	// 1.1.148: a block as wide as the policy
+	ATF_REQUIRE_EQ(StackPure::policyBlockWidth(0), 100u);
+	ATF_REQUIRE_EQ(StackPure::policyBlockWidth(100), 100u);
+	ATF_REQUIRE_EQ(StackPure::policyBlockWidth(101), 200u);
+	ATF_REQUIRE_EQ(StackPure::policyBlockWidth(10000), 10000u);
+	ATF_REQUIRE_EQ(StackPure::policyBlockWidth(10001), 0u);
+	ATF_REQUIRE_EQ(StackPure::freePolicySlot(nums, 40000, 49999, StackPure::policyBlockWidth(150)), 40200u);
+	ATF_REQUIRE_EQ(StackPure::freePolicySlot({}, 40000, 49999, 10000), 40000u);
+	// rules for one bridge only, within the policy range (and the one before
+	// 1.1.148), whole-token match
 	auto br99 = StackPure::policyRulesForBridge(listing, "bridge99");
-	ATF_REQUIRE_EQ(br99.size(), 2u);
+	ATF_REQUIRE_EQ(br99.size(), 3u);
 	ATF_REQUIRE_EQ(br99[0], 30000u);
 	ATF_REQUIRE_EQ(br99[1], 30001u);
+	ATF_REQUIRE_EQ(br99[2], 40150u);
 	ATF_REQUIRE_EQ(StackPure::policyRulesForBridge(listing, "bridge9").size(), 0u);   // not bridge99
-	ATF_REQUIRE_EQ(StackPure::policyRulesForBridge(listing, "epair1a").size(), 0u);   // outside 30000..39999
+	ATF_REQUIRE_EQ(StackPure::policyRulesForBridge(listing, "epair1a").size(), 0u);   // outside 30000..49999
 	ATF_REQUIRE_EQ(StackPure::policyRulesForBridge(listing, "").size(), 0u);
 }
 

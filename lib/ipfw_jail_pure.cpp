@@ -305,6 +305,63 @@ void ownBridgesUp(const Layout &l, Plan &out) {
   noteRule(out, isolationBase(l));
 }
 
+// --- 1.1.148: whose rule is it ---
+
+namespace {
+std::vector<std::string> words(const std::string &line) {
+  std::istringstream in(line);
+  std::vector<std::string> out;
+  std::string w;
+  while (in >> w) out.push_back(w);
+  return out;
+}
+// the word after the first `key`, "" when there is none
+std::string wordAfter(const std::vector<std::string> &ws, const std::string &key) {
+  for (size_t i = 0; i + 1 < ws.size(); i++)
+    if (ws[i] == key) return ws[i + 1];
+  return "";
+}
+}
+
+RuleLines ruleLines(const std::string &listing, unsigned rule,
+                    const std::function<bool(const std::string &)> &mine) {
+  RuleLines out;
+  std::istringstream in(listing);
+  std::string line;
+  while (std::getline(in, line)) {
+    const auto ws = words(line);
+    if (ws.size() < 2 || !allDigits(ws[0]) || std::stoul(ws[0]) != rule) continue;
+    if (mine(line)) {
+      out.mine = true;
+      continue;
+    }
+    std::string rest;
+    for (size_t i = 1; i < ws.size(); i++) rest += (i > 1 ? " " : "") + ws[i];
+    out.others.push_back(rest);
+  }
+  return out;
+}
+
+bool isEpairIsolationLine(const std::string &line, unsigned unit) {
+  const auto ws = words(line);
+  const std::string stem = "epair" + std::to_string(unit);
+  for (const char *key : {"recv", "xmit"}) {
+    const auto iface = wordAfter(ws, key);
+    if (iface == stem + "a" || iface == stem + "b") return true;
+  }
+  return false;
+}
+
+bool isOwnBridgesLine(const std::string &line) {
+  return wordAfter(words(line), "recv") == std::string("table(") + kOwnBridgesTable + ")";
+}
+
+bool isPoolIsolationLine(const std::string &line) {
+  const auto ws = words(line);
+  const auto in = wordAfter(ws, "recv");
+  return !in.empty() && in == wordAfter(ws, "xmit");
+}
+
 std::string sharedNatUp(const Layout &l, const Host &h, Plan &out) {
   out = Plan();
   if (auto e = AutoFwPure::validateExternalIface(h.iface); !e.empty()) return "host interface: " + e;

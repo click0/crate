@@ -437,7 +437,7 @@ void checkAuditLog(Report &r) {
 //
 // crate's auto-features each reserve a high rule-number range:
 //   throttle (0.7.7):       pipe 10000+jid*2,    rule 20000+jid*2
-//   auto-fw   (0.8.2/0.8.3): nat  30000+jid,     rule 40000+jid
+//   auto-fw   (0.8.2..1.1.82): nat 30000+jid,    rule 40000+2*jid
 // Operator's manual ipfw rules SHOULD live at low numbers (<10000)
 // to avoid colliding. Doctor scans `ipfw list` for entries in the
 // reserved ranges that didn't come from crate (no matching jail) —
@@ -459,45 +459,15 @@ void checkIpfwReservedRanges(Report &r) {
       std::string("ipfw list failed: ") + e.what()));
     return;
   }
-  // Look at first column (rule number) of each line. Flag rules
-  // in the reserved ranges that don't correspond to a running jail.
-  std::vector<JailQuery::JailInfo> jails;
+  // 1.1.148: what `crate clean` would delete. The loop here counted any
+  // rule in 40000..49999 (a stack's network_policy is there now) and
+  // looked for the numbers of the layout before 1.1.38.
+  std::set<int> runningJids;
   try {
-    jails = JailQuery::getAllJails(/*crateOnly=*/true);
+    for (const auto &j : JailQuery::getAllJails(/*crateOnly=*/true)) runningJids.insert(j.jid);
   } catch (...) {}
-
-  std::set<unsigned> validNatRuleIds;
-  std::set<unsigned> validThrottleRuleIds;
-  for (const auto &j : jails) {
-    validNatRuleIds.insert(40000u + (unsigned)j.jid);  // auto-fw
-    validNatRuleIds.insert(41000u + (unsigned)j.jid);  // 0.8.39 host-loopback
-    validThrottleRuleIds.insert(20000u + (unsigned)j.jid * 2u);
-    validThrottleRuleIds.insert(20000u + (unsigned)j.jid * 2u + 1u);
-  }
-
-  std::istringstream is(out);
-  std::string line;
-  unsigned orphanCount = 0;
-  while (std::getline(is, line)) {
-    // First whitespace-separated token is the rule number.
-    std::size_t sp = line.find(' ');
-    if (sp == std::string::npos) continue;
-    auto ruleNumStr = line.substr(0, sp);
-    unsigned n = 0;
-    bool digits = !ruleNumStr.empty();
-    for (char c : ruleNumStr) {
-      if (c < '0' || c > '9') { digits = false; break; }
-      n = n * 10 + (unsigned)(c - '0');
-    }
-    if (!digits) continue;
-    if (n >= 20000 && n < 30000) {
-      // throttle range
-      if (!validThrottleRuleIds.count(n)) orphanCount++;
-    } else if (n >= 40000 && n < 50000) {
-      // auto-fw NAT-rule range
-      if (!validNatRuleIds.count(n)) orphanCount++;
-    }
-  }
+  const size_t orphanCount = AutoFwPure::pickOrphanIpfwRulesByJid(out, runningJids).size()
+                           + AutoFwPure::pickOrphanIpfwThrottleRulesByJid(out, runningJids).size();
   if (orphanCount == 0) {
     r.checks.push_back(passCheck("network", "ipfw",
       "no orphan rules in crate-reserved ranges (20000+, 40000+)"));

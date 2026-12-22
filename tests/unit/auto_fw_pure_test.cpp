@@ -501,9 +501,14 @@ ATF_TEST_CASE_BODY(orphan_rules_skips_out_of_range) {
   std::string out =
     "100 allow ip from any to any\n"
     "39999 allow ip from any to any\n"   // below crate range
-    "40000 allow ip from any to any\n"   // jid 0 main = orphan
-    "40011 allow ip from any to any\n"   // jid 5 loopback = orphan
-    "49999 allow ip from any to any\n"   // jid 4999 loopback = orphan
+    "40000 nat 30000 ip from 10.66.0.1 to any out via em0\n"   // jid 0 main = orphan
+    // 1.1.148: a stack's network_policy, and an operator's own NAT
+    "40001 allow tcp from 10.99.0.2 to 10.99.0.3 5432 via bridge99\n"
+    "40002 deny ip from 10.99.0.2 to any via bridge99\n"
+    "40003 nat 5 ip from any to any\n"
+    "40004 nat tablearg ip from any to any\n"
+    "40011 nat 30005 tcp from me to me\n"   // jid 5 loopback = orphan
+    "49999 nat 34999 tcp from me to me\n"   // jid 4999 loopback = orphan
     "50000 nat 50000 ip from any to 10.0.2.15 in recv vtnet0\n"     // the shared NAT
     "50001 nat 50000 ip from 10.0.0.101 to any out xmit vtnet0\n"   // slot 0 OUT
     "59999 allow ip from any to any\n"

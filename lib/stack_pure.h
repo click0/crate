@@ -61,22 +61,28 @@ std::string leaseName(const std::string &stackId, const std::string &member);
 // The member of a stack lease name; false for any other lease.
 bool leaseMember(const std::string &lease, std::string &memberOut);
 
-// 1.1.45: network_policy rule numbering. Rules live in 30000..39999 in
-// blocks of `width`; the block is chosen from the LIVE rule list so two
+// 1.1.45: network_policy rule numbering. Rules live in 40000..49999
+// (1.1.148; it was 30000..39999, where crated keeps its isolation since
+// 1.1.128 and deletes by number) in blocks of `width`; the block is chosen from the LIVE rule list so two
 // stacks (two processes) never share numbers — the old static counter
 // restarted at 0 in every process, and `ipfw delete 30000` then removed
 // another stack's rules.
 //   ipfwRuleNumbers():   leading rule number of every `ipfw list` line
 //   freePolicySlot():    first block base in [base, end] with no rule
 //                        inside it; 0 when the range is full
+//   policyBlockWidth():  the block for `rules` rules: 100, or as many
+//                        hundreds as they need (1.1.148: past 100 they ran
+//                        into the next stack's block)
 //   policyRulesForBridge(): rule numbers in [lo, hi] whose text ends the
-//                        match "via <bridge>" — what `stack down` deletes
+//                        match "via <bridge>" — what `stack down` deletes;
+//                        from 30000, for a stack an older crate brought up
 std::vector<unsigned> ipfwRuleNumbers(const std::string &ipfwListOutput);
 unsigned freePolicySlot(const std::vector<unsigned> &used,
-                        unsigned base = 30000, unsigned end = 39999, unsigned width = 100);
+                        unsigned base = 40000, unsigned end = 49999, unsigned width = 100);
+unsigned policyBlockWidth(size_t rules);
 std::vector<unsigned> policyRulesForBridge(const std::string &ipfwListOutput,
                                            const std::string &bridge,
-                                           unsigned lo = 30000, unsigned hi = 39999);
+                                           unsigned lo = 30000, unsigned hi = 49999);
 
 // 1.1.68: the pieces `stack up` injects into a member's spec, built here
 // so the text is unit-tested and the sink-guards (validateStackName /

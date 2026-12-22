@@ -190,6 +190,11 @@ unsigned freePolicySlot(const std::vector<unsigned> &used,
   return 0;
 }
 
+unsigned policyBlockWidth(size_t rules) {
+  if (rules > 10000) return 0;   // more than the range holds
+  return rules <= 100 ? 100u : (unsigned)((rules + 99) / 100 * 100);
+}
+
 std::vector<unsigned> policyRulesForBridge(const std::string &ipfwListOutput,
                                            const std::string &bridge,
                                            unsigned lo, unsigned hi) {

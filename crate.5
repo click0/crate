@@ -2362,8 +2362,9 @@ and
 .Sy ports
 list, and an
 .Sy action .
-Rule numbers are taken from a free block above the live rules and
-removed by
+Rule numbers are taken from a free block in 40000 to 49999
+.Pq 30000 to 39999 before 1.1.148 , where Xr crated 8 No numbers its own ,
+and the rules are removed by
 .Cm stack down .
 .El
 .Pp

@@ -184,6 +184,11 @@ void deleteRule(unsigned ruleNum) {
     "delete ipfw rule");
 }
 
+void deleteRuleKeeping(unsigned ruleNum, const std::vector<std::string> &others) {
+  deleteRule(ruleNum);
+  for (const auto &o : others) addRule(ruleNum, o);
+}
+
 void deleteRulesInSet(unsigned setNum) {
   if (useNativeApi()) {
     PerfTimer timer("deleteRulesInSet", true);
