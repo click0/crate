@@ -5,6 +5,7 @@
 #include <net/if.h>          // 1.1.128: if_nametoindex
 #include "args.h"
 #include "auto_fw_pure.h"
+#include "clean_pure.h"   // 1.1.151: a killed run's jail and socket directories
 #include "ctx.h"
 #include "epair_run_pure.h"   // 1.1.150: a killed run's epair pair
 #include "run_net.h"
@@ -30,8 +31,13 @@
 #include <rang.hpp>
 
 #include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <dirent.h>
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -55,9 +61,121 @@ static std::set<std::string> getRunningJailPaths() {
   return paths;
 }
 
+// 1.1.151: the jails of runs that are gone. A run removes its jail when it
+// ends; one killed with -9 leaves it (persist). A run is gone when nobody
+// holds the lock it keeps on the jail directory (DirLock) and the pid in
+// the jail's kernel name, when it has one, is no process. With a unionfs
+// cow the lock is under the overlay: the run's lock on the upper layer
+// says it then.
+static void cleanJails(bool dryRun, unsigned &cleaned) {
+  std::cout << rang::style::bold << "Scanning for jails of runs that are gone..."
+            << rang::style::reset << std::endl;
+  const bool root = ::geteuid() == 0;
+  for (const auto &j : JailQuery::getAllJails(/*crateOnly=*/true)) {
+    if (j.dying) continue;
+    const auto owner = RuntimePathsPure::crateJailOwnerUid(j.path);
+    if (!root && owner != (int64_t)::geteuid()) continue;
+    if (RuntimePathsPure::crateJailDirName(j.path).compare(0, 5, "jail-") != 0) continue;
+    CleanPure::JailState s;
+    s.callerRoot = root;
+    s.dirLocked = DirLock::isLocked(j.path) || DirLock::isLocked(CowPure::unionUpperEphemeral(j.path))
+        || DirLock::isLocked(CowPure::unionUpperPersistent(RunPure::containerNameOfJail(j.name, j.path)));
+    long pid = 0;
+    if (RunPure::jailXnamePid(j.name, pid)) {
+      s.pidKnown = true;
+      s.pidAlive = ::kill((pid_t)pid, 0) == 0 || errno == EPERM;
+    }
+    s.processes = JailQuery::processCount(j.jid);
+    const auto kids = JailQuery::getJailParam(j.jid, "children.cur");
+    s.children = kids == "0" ? 0 : 1;   // not told: not none
+    const auto fate = CleanPure::jailFate(s);
+    if (fate == CleanPure::JailFate::Live) continue;
+    const std::string what = STR("jail " << j.name << " (jid " << j.jid << ", " << j.path << ")");
+    if (fate == CleanPure::JailFate::LeftAlone) {
+      std::cout << "  the " << what << " runs on without its crate run — `crate stop " << j.jid
+                << "` ends it" << std::endl;
+    } else if (dryRun) {
+      std::cout << "  [dry-run] would remove the empty " << what << ": its crate run is gone" << std::endl;
+    } else {
+      std::cout << "  removing the empty " << what << ": its crate run is gone" << std::endl;
+      try {
+        Util::execCommand(RunPure::jailRemoveArgv(std::to_string(j.jid), /*force=*/false), "remove the jail");
+        cleaned++;
+      } catch (const std::exception &e) {
+        std::cerr << rang::fg::yellow << "  warning: " << e.what() << rang::style::reset << std::endl;
+      }
+    }
+  }
+}
+
+// 1.1.151: the directories runs that are gone made for host sockets
+// (Wayland, sound, X11, shared ones) in `parent`. Taken: a directory with
+// the name of one, the caller's (root: anyone's), that no process has
+// locked (run_gui.cpp holdSocketDir), no nullfs mount shows (a jail may
+// still have it, and a crate before 1.1.151 did not lock), and that holds
+// nothing but sockets. Those are hard links, or dead with their run: the
+// host's own socket stays. By descriptor: no symlink is followed.
+static void cleanSocketDirs(const std::string &parent, bool dryRun, unsigned &cleaned) {
+  const int pfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (pfd < 0) return;
+  DIR *dir = ::fdopendir(pfd);
+  if (!dir) { ::close(pfd); return; }
+  std::vector<std::string> names;
+  while (struct dirent *ent = ::readdir(dir))
+    if (CleanPure::isSocketDirName(ent->d_name)) names.push_back(ent->d_name);
+  for (const auto &name : names) {
+    const std::string path = parent + "/" + name;
+    const int fd = ::openat(pfd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) continue;
+    DIR *d = ::fdopendir(fd);   // closes fd, and with it the lock
+    if (!d) { ::close(fd); continue; }
+    struct stat sb;
+    std::vector<std::string> mounted;
+    bool take = ::fstat(fd, &sb) == 0 && (::geteuid() == 0 || sb.st_uid == ::geteuid())
+        && ::time(nullptr) - sb.st_mtime >= CleanPure::kSocketDirMinAge
+        && ::flock(fd, LOCK_EX | LOCK_NB) == 0
+        && Util::Fs::mountSources("nullfs", mounted);
+    for (const auto &m : mounted)
+      if (CleanPure::leafOf(m) == name) take = false;
+    std::vector<std::string> socks;
+    if (take)
+      while (struct dirent *ent = ::readdir(d)) {
+        const std::string leaf = ent->d_name;
+        if (leaf == "." || leaf == "..") continue;
+        if (::fstatat(fd, leaf.c_str(), &sb, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISSOCK(sb.st_mode)) {
+          std::cout << "  " << path << " holds more than sockets — left alone" << std::endl;
+          take = false;
+          break;
+        }
+        socks.push_back(leaf);
+      }
+    if (take && dryRun) {
+      std::cout << "  [dry-run] would remove: " << path << std::endl;
+    } else if (take) {
+      std::cout << "  removing: " << path << std::endl;
+      for (const auto &leaf : socks) ::unlinkat(fd, leaf.c_str(), 0);
+      if (::unlinkat(pfd, name.c_str(), AT_REMOVEDIR) == 0)
+        cleaned++;
+      else
+        std::cerr << rang::fg::yellow << "  warning: " << path << ": " << ::strerror(errno)
+                  << rang::style::reset << std::endl;
+    }
+    ::closedir(d);
+  }
+  ::closedir(dir);
+}
+
 bool cleanCrates(const Args &args) {
   bool dryRun = args.cleanDryRun;
   unsigned cleaned = 0;
+
+  // 0. 1.1.151: first — what a jail held is free for the steps below
+  try {
+    cleanJails(dryRun, cleaned);
+  } catch (const std::exception &e) {
+    std::cerr << rang::fg::yellow << "  skipping the jail scan: " << e.what()
+              << rang::style::reset << std::endl;
+  }
 
   auto runningPaths = getRunningJailPaths();
 
@@ -264,6 +382,19 @@ bool cleanCrates(const Args &args) {
       }
       ::closedir(dir);
     }
+  }
+
+  // 1.1.151: where a run makes them: XDG_RUNTIME_DIR (the caller's), the
+  // X servers' directory, and for a shared socket the directory it is in —
+  // of those /var/run, where seatd has its own
+  std::cout << rang::style::bold << "Scanning for socket directories of runs that are gone..."
+            << rang::style::reset << std::endl;
+  {
+    std::set<std::string> parents{"/tmp/.X11-unix", "/var/run"};
+    if (const char *xdg = ::getenv("XDG_RUNTIME_DIR"); xdg && xdg[0] == '/')
+      parents.insert(CleanPure::withoutTrailingSlash(xdg));
+    for (const auto &p : parents)
+      cleanSocketDirs(p, dryRun, cleaned);
   }
 
   // 1.1.150: the epair pairs of runs that are gone. A run destroys its

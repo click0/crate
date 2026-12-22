@@ -38,6 +38,8 @@ extern "C" {
 #include <sys/ioctl.h>   // 1.1.111: TIOCSCTTY
 #include <sys/socket.h>  // 1.1.114: jailAddresses
 #include <sys/procctl.h> // 1.1.132: PROC_TRACE_CTL (attachUntraceable)
+#include <sys/sysctl.h>  // 1.1.151: processCount
+#include <sys/user.h>    // 1.1.151: struct kinfo_proc
 #include <net/if.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -364,6 +366,28 @@ std::optional<JailInfo> findContainer(const std::string &target, unsigned *match
   if (matches) *matches = c.matches;
   if (c.index < 0) return std::nullopt;
   return all[(size_t)c.index];
+}
+
+// 1.1.151
+int processCount(int jid) {
+  int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC};
+  for (int tries = 0; tries < 5; tries++) {
+    size_t len = 0;
+    if (::sysctl(mib, 3, nullptr, &len, nullptr, 0) != 0) return -1;
+    std::vector<struct kinfo_proc> procs(len / sizeof(struct kinfo_proc) + 64);
+    len = procs.size() * sizeof(struct kinfo_proc);
+    if (::sysctl(mib, 3, procs.data(), &len, nullptr, 0) != 0) {
+      if (errno == ENOMEM) continue;   // it grew meanwhile
+      return -1;
+    }
+    const size_t n = len / sizeof(struct kinfo_proc);
+    if (n == 0 || procs[0].ki_structsize != (int)sizeof(struct kinfo_proc)) return -1;
+    int in = 0;
+    for (size_t i = 0; i < n; i++)
+      if (procs[i].ki_jid == jid) in++;
+    return in;
+  }
+  return -1;
 }
 
 // 0.8.32: getJidByName(name) deleted — see jail_query.h for rationale.

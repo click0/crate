@@ -14,6 +14,7 @@
 #include "err.h"
 #include "fs_beneath.h"      // 1.1.76: writes into the tree never follow its symlinks
 #include "run_pure.h"        // 1.1.78: jailXnamePidSuffix
+#include "dir_lock.h"        // 1.1.151
 #include "wayland_security_context.h"   // 1.1.78
 
 #include <rang.hpp>
@@ -32,6 +33,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <list>
 #include <sstream>
 #include <string>
 
@@ -488,6 +490,21 @@ static RunAtEnd startWebsockify(unsigned vncPort, unsigned &actualWsPort,
   return RunAtEnd([wsPids, killAll]() { killAll(wsPids); });
 }
 
+// 1.1.151: a directory this run made on the host for sockets is flocked
+// until the process ends, however it ends: `crate clean` takes the ones
+// of a killed run, which nobody locks and no mount shows. Not worth
+// failing the run for.
+static void holdSocketDir(const std::string &dir) {
+  static std::list<DirLock::Guard> held;
+  try {
+    held.emplace_back();
+    held.back().acquire(dir);
+  } catch (const std::exception &e) {
+    held.pop_back();
+    WARN(dir << " is not locked against `crate clean`: " << e.what())
+  }
+}
+
 // 1.1.74: a private host directory holding a hard link to the socket of
 // the X server this run started, and nothing else; the jail's
 // /tmp/.X11-unix is mounted from it (RunGuiPure::ownXSocketDirTemplate
@@ -505,6 +522,7 @@ static std::string makeOwnXSocketDir(unsigned dispNum, bool hostDisplay = false)
                                 : RunGuiPure::ownXSocketDirTemplate();
   if (::mkdtemp(&dir[0]) == nullptr)
     ERR2("x11", "could not create a directory for the jail's X socket in /tmp/.X11-unix: " << strerror(errno))
+  holdSocketDir(dir);
   const auto link = STR(dir << "/" << name);
   if (::linkat(AT_FDCWD, sock.c_str(), AT_FDCWD, link.c_str(), 0) != 0) {
     const int e = errno;
@@ -553,6 +571,7 @@ static std::string makeHostSocketDir(const std::string &dirTemplate) {
   std::string dir = dirTemplate;
   if (::mkdtemp(&dir[0]) == nullptr)
     ERR("mkdtemp " << dirTemplate << ": " << strerror(errno))
+  holdSocketDir(dir);
   if (::chmod(dir.c_str(), 0711) != 0) {
     const int e = errno;
     ::rmdir(dir.c_str());
@@ -1190,6 +1209,7 @@ RunAtEnd setupX11(const Spec &spec, const std::string &jailPath,
           case RunGuiPure::WaylandBind::Restricted:
             bindSock = ctx.socketPath;
             removeWaylandContext.reset([ctx]() mutable { WaylandSecurityContext::destroy(ctx); });
+            holdSocketDir(ctx.dir);   // 1.1.151
             if (logProgress)
               std::cerr << rang::fg::gray << "gui: Wayland security context made (sandbox engine "
                         << "io.github.click0.crate, app " << appId << "): " << bindSock
