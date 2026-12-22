@@ -290,8 +290,57 @@ ATF_TEST_CASE_BODY(pool_isolation)
   ATF_REQUIRE(!poolIsolation(tight, "crate0", "10.66.0.0/16", "", p).empty());
 }
 
+// 1.1.148: a rule number says nothing of whose the rule is
+ATF_TEST_CASE_WITHOUT_HEAD(whose_rule);
+ATF_TEST_CASE_BODY(whose_rule)
+{
+  const std::string listing =
+    "00100 allow ip from any to any via lo0\n"
+    "30000 deny ip from 10.90.1.0/24 to any via bridge90\n"
+    "30000 deny ip from any to any in recv table(crate_own_bridges)\n"
+    "30001 deny ip from 10.90.2.0/24 to any via bridge90\n"
+    "30002 deny ip4 from not 10.0.0.103 to any in recv epair1a\n"
+    "30002 deny ip from any to any out recv epair1a xmit epair*\n"
+    "30002 deny ip from 10.90.3.0/24 to any via bridge90\n"
+    "30002 deny ip from any to any out recv crate0 xmit epair1a\n"
+    "30012 deny ip4 from not 10.0.0.123 to any in recv epair11a\n"
+    "39999 deny ip4 from any to 10.66.0.0/16 out recv crate0 xmit crate0\n"
+    "65535 deny ip from any to any\n";
+  auto unit = [](unsigned u) {
+    return [u](const std::string &l) { return isEpairIsolationLine(l, u); };
+  };
+  // a stack's rule at the number of epair0's: not crated's to delete
+  auto r = ruleLines(listing, 30001, unit(0));
+  ATF_REQUIRE(!r.mine);
+  ATF_REQUIRE_EQ(r.others.size(), 1u);
+  // shared: what is not crated's comes back as ipfw takes it
+  r = ruleLines(listing, 30002, unit(1));
+  ATF_REQUIRE(r.mine);
+  ATF_REQUIRE_EQ(r.others.size(), 1u);
+  ATF_REQUIRE_EQ(r.others[0], std::string("deny ip from 10.90.3.0/24 to any via bridge90"));
+  ATF_REQUIRE(!ruleLines(listing, 30012, unit(1)).mine);    // epair11a is not epair1a
+  ATF_REQUIRE(ruleLines(listing, 30012, unit(11)).mine);
+  ATF_REQUIRE(ruleLines(listing, 30000, isOwnBridgesLine).mine);
+  ATF_REQUIRE(!ruleLines("30000 deny ip from 10.90.1.0/24 to any via bridge90\n", 30000, isOwnBridgesLine).mine);
+  ATF_REQUIRE(ruleLines(listing, 39999, isPoolIsolationLine).mine);
+  ATF_REQUIRE(!isPoolIsolationLine("30002 deny ip from any to any out recv crate0 xmit epair1a"));
+  r = ruleLines("", 30000, isOwnBridgesLine);
+  ATF_REQUIRE(!r.mine && r.others.empty());
+
+  // every line the isolation makes is known for its own
+  const Layout l;
+  Plan p;
+  ATF_REQUIRE_EQ(epairIsolation(l, "epair2a", p, "crate0"), std::string());
+  for (const auto &x : lines(p)) ATF_REQUIRE(isEpairIsolationLine(x.substr(4), 2));
+  ownBridgesUp(l, p);
+  ATF_REQUIRE(isOwnBridgesLine(lines(p)[1].substr(4)));
+  ATF_REQUIRE_EQ(poolIsolation(l, "crate0", "10.66.0.0/16", "fd00:66::/64", p), std::string());
+  for (const auto &x : lines(p)) ATF_REQUIRE(isPoolIsolationLine(x.substr(4)));
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
+  ATF_ADD_TEST_CASE(tcs, whose_rule);   // 1.1.148
   ATF_ADD_TEST_CASE(tcs, pool_isolation);   // 1.1.147
   ATF_ADD_TEST_CASE(tcs, epair_isolation);   // 1.1.128
   ATF_ADD_TEST_CASE(tcs, nat_mode_rules);

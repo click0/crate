@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -159,6 +160,22 @@ unsigned poolIsolationRule(const Layout &l);
 extern const char *const kOwnBridgesTable;   // "crate_own_bridges"
 // The table (created if missing) and its one rule.
 void ownBridgesUp(const Layout &l, Plan &out);
+
+// 1.1.148 (TODO §4 MED): `ipfw delete N` takes every rule numbered N,
+// whoever made it, and "is there a rule N" says nothing of whose it is.
+// From `ipfw list`: whether one of rule `rule`'s lines is `mine`, and the
+// others without their number, to be put back after a delete.
+struct RuleLines {
+  bool mine = false;
+  std::vector<std::string> others;
+};
+RuleLines ruleLines(const std::string &listing, unsigned rule,
+                    const std::function<bool(const std::string &)> &mine);
+// The lines of the isolation above, told by what they match on: either
+// half of epair<unit>; the own-bridges table; the pool's `recv X xmit X`.
+bool isEpairIsolationLine(const std::string &line, unsigned unit);
+bool isOwnBridgesLine(const std::string &line);
+bool isPoolIsolationLine(const std::string &line);
 
 // Two maps claim the same host port (same proto, ranges intersect).
 bool hostPortsOverlap(const PortMap &a, const PortMap &b);

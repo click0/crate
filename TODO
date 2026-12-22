@@ -383,15 +383,6 @@ The bhyve/VM track is in TODO2.
 
 === 4. crate stack ===
 
-* (MED, found by 1.1.147, by reading) a stack's network_policy and
-  crated's isolation share rule numbers: applyNetworkPolicy
-  (lib/stack.cpp) takes the first free block of 100 in 30000..39999, and
-  since 1.1.128 crated numbers the rules of epair<N> 30001+N, with
-  `ipfw delete` by number when that epair goes, and at its start for
-  every N that has no epair. A stack brought up while the first block
-  was free loses the rules of its policy that way, a `deny` included,
-  and nothing says so; `stack down` in turn deletes a tenant's isolation.
-  The two need ranges of their own.
 * (LOW) no unit test round-trips every Spec field through mergeSpecs.
   Since 1.1.118 spec_parse_test links lib/spec.cpp and checks the merge
   of security (children_max, cpuset), limits / disk_quota, healthcheck,

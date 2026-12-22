@@ -6,6 +6,40 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.148] — 2026-12-22
+
+**A stack's `network_policy` and crated's isolation keep their own ipfw
+rules (TODO §4 MED, found by 1.1.147).** `crate stack up` numbered the
+rules of a policy from 30000, and since 1.1.128 crated numbers there the
+rules that isolate the epairs of per-user callers, and deletes them by
+number. On a host with both, the policy of a running stack lost a rule,
+a `deny` as well as an `allow`, with the first epair crated isolated
+under its number, and nearly all of them when crated started again.
+Nothing said so. And a policy rule at 30000 passed for crated's own rule
+on the bridges of per-user callers, which then stayed open to the host's
+IP stack.
+
+- **A range of its own**: a policy takes a free block in 40000..49999. A
+  policy of more than 100 rules takes a block that holds it; it ran into
+  the next one.
+- **crated goes by what a rule says, not by its number**: it deletes and
+  counts as there only the rules it made (`IpfwJailPure::ruleLines`).
+  What else has the number is put back. `crate stack down` does the same.
+- `crate clean` and `crate doctor` look in 40000..49999 for what crate
+  0.8.2 to 1.1.82 left behind: only `nat` rules to one of its instances
+  now, not any rule there. `crate doctor` uses the test `crate clean`
+  does; it had looked for the numbers of the layout before 1.1.38.
+- **After the upgrade**: the rules a stack has lost do not come back by
+  themselves. Run `crate stack down` and `up` for a stack with a
+  `network_policy` on a host whose crated has `rootless.per_user`.
+- Unit test `whose_rule`. Smoke check `stackrules`.
+- **Verified in CI (FreeBSD 14.4 VM).** 1.1.147: of the 12 rules of a
+  stack of four networks 11 were left with an epair isolated and one
+  after a restart of crated, and a caller's bridge went without its rule.
+  With the fix all 12 stay, the bridge has its rule, a policy rule put at
+  the number of the epair's own outlives it, and `crate stack down`
+  leaves none.
+
 ## [1.1.147] — 2026-12-21
 
 **No way from one tenant's jail to another's through the host (TODO §1

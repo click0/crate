@@ -71,7 +71,8 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # 1.1.133 that was a red run, and every red run mails the owner. Now a
 # commit with tests/smoke/repro (check names, one per line: untraced,
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
-# vnetback, counts, cpus, wire, caps, dataplane) runs those checks the other way round: a check that
+# vnetback, counts, cpus, wire, caps, dataplane,
+# stackrules) runs those checks the other way round: a check that
 # sees the bug passes with "reproduced", one that sees the fix fails. A
 # check that cannot tell (it broke) fails either way. The file goes with
 # the fix; release.yml refuses a tree that has it.
@@ -940,6 +941,106 @@ dataplane() {
   esac
 }
 
+# stackrules: 1.1.148 — a stack's network_policy and crated's isolation
+# of per-user epairs and bridges keep apart in ipfw. Up to 1.1.147 both
+# numbered their rules from 30000: the policy of a stack lost a rule with
+# the first epair crated isolated under its number, and most of them with
+# the next start of crated; and a policy rule at 30000 passed for crated's
+# own rule on a tenant's bridges, which then went without. Root's stack
+# with sudo -n (the smoke crate, four networks, default: deny — each
+# bridge refuses the three other subnets), the tenant through
+# privops-req. After dataplane, which loaded ipfw.
+stackrules() {
+  _t=/var/run/crate/$(id -u)/stk-smoke _y=$D/user/stack.yml _stook=
+  say "the network_policy of root's stack beside the isolation of $(id -un)'s epair and bridge"
+  sudo -n true 2> /dev/null || fail "the stackrules check needs sudo -n for the host side"
+  kldstat -q -m ipfw || fail "the stackrules check needs ipfw (dataplane loads it)"
+  _bi=$(sysctl -n net.link.bridge.ipfw 2> /dev/null) || _bi=
+  cat > "$_y" <<EOF
+containers:
+    $NAME:
+        crate: $D/$NAME.crate
+networks:
+    n0: { bridge: bridge90, subnet: 10.90.0.0/24 }
+    n1: { bridge: bridge91, subnet: 10.90.1.0/24 }
+    n2: { bridge: bridge92, subnet: 10.90.2.0/24 }
+    n3: { bridge: bridge93, subnet: 10.90.3.0/24 }
+network_policy:
+    default: deny
+EOF
+  # policy <when>: the policy's rules in ipfw now, their number in _pn
+  policy() {
+    sudo -n ipfw list > "$D/user/ipfw.list"
+    _pn=$(grep -c ' via bridge9[0-3]' "$D/user/ipfw.list") || true
+    echo "$1: $_pn rules of the stack's policy"
+  }
+  sudo -n crate stack up "$_y" > "$D/user/stack.log" 2>&1 || { cat "$D/user/stack.log"; fail "crate stack up"; }
+  policy "after stack up"
+  cat "$D/user/ipfw.list"
+  [ "$_pn" = 12 ] || { cat "$D/user/stack.log"; fail "the stack's policy has $_pn rules, not 12"; }
+
+  mkdir -p "$_t/j"
+  _r=$(req verb=create_jail name=smokestk path="$_t/j" vnet=true)
+  [ "$(st "$_r")" = 200 ] || fail "create_jail smokestk from $(id -un): $_r"
+  _r=$(req verb=create_epair)
+  _a=$(echo "$_r" | sed -n 's/^200 .*"a":"\(epair[0-9]*a\)".*/\1/p')
+  [ -n "$_a" ] || fail "create_epair from $(id -un): $_r"
+  # a policy rule where a stack of an older crate has it, at the number of
+  # this epair's
+  _on=${_a#epair}; _on=$((30001 + ${_on%a}))
+  sudo -n ipfw -q add "$_on" deny ip from 10.90.9.0/24 to any via bridge94
+  _r=$(req verb=configure_iface jid="$(jls -j smokestk jid)" ifname="${_a%a}b")
+  [ "$(st "$_r")" = 200 ] || fail "configure_iface ${_a%a}b from $(id -un): $_r"
+  policy "with $_a isolated"
+  grep " $_a" "$D/user/ipfw.list" || fail "no isolation rules for $_a"
+  [ "$_pn" = 12 ] || _stook="$_stook isolate($_pn)"
+  _r=$(req verb=destroy_jail name=smokestk)
+  [ "$(st "$_r")" = 200 ] || fail "destroy_jail smokestk from $(id -un): $_r"
+  rm -r "$_t"
+
+  _r=$(req verb=create_bridge name=bridge79)
+  [ "$(st "$_r")" = 200 ] || fail "create_bridge bridge79 from $(id -un): $_r"
+  policy "with $_a gone and bridge79 of $(id -un)"
+  ! grep " $_a" "$D/user/ipfw.list" || fail "the isolation rules of $_a stayed"
+  _older=$(grep ' via bridge94' "$D/user/ipfw.list") || true
+  echo "the policy rule of an older crate: ${_older:-gone}"
+  [ -z "$_older" ] || sudo -n ipfw -q delete "$_on"
+  grep 'crate_own_bridges' "$D/user/ipfw.list" || _stook="$_stook own-bridge-open"
+  sudo -n ifconfig bridge79 destroy
+  # and once more: crated knows its own rule again
+  _r=$(req verb=create_bridge name=bridge79)
+  [ "$(st "$_r")" = 200 ] || fail "create_bridge bridge79 again from $(id -un): $_r"
+  _own=$(sudo -n ipfw list | grep -c 'crate_own_bridges') || true
+  sudo -n ifconfig bridge79 destroy
+
+  _old=$(cat /var/run/crate/crated.pid)
+  sudo -n kill "$_old"
+  waitfor 30 sh -c "! sudo -n kill -0 $_old 2> /dev/null" || fail "crated $_old did not stop"
+  waitfor 10 test ! -S /var/run/crate/crated-privops.sock || fail "crated $_old left its privops socket"
+  sudo -n /usr/local/sbin/crated -c "$CONF"
+  waitfor 30 test -S /var/run/crate/crated-privops.sock ||
+    { sudo -n tail -n 20 "$D/crated.log"; fail "crated did not come back"; }
+  policy "after a restart of crated"
+  [ "$_pn" = 12 ] || _stook="$_stook restart($_pn)"
+
+  sudo -n crate stack down "$_y" > "$D/user/stack.log" 2>&1 || { cat "$D/user/stack.log"; fail "crate stack down"; }
+  policy "after stack down"
+  [ "$_pn" = 0 ] || { cat "$D/user/stack.log" "$D/user/ipfw.list"; fail "stack down left $_pn rules of the policy"; }
+  for _i in bridge90 bridge91 bridge92 bridge93; do
+    ! ifconfig "$_i" > /dev/null 2>&1 || sudo -n ifconfig "$_i" destroy
+  done
+  [ -z "$_bi" ] || sudo -n sysctl "net.link.bridge.ipfw=$_bi" > /dev/null
+
+  case "$_stook" in
+  '') fixed stackrules
+      [ -n "$_older" ] || fail "the isolation of $_a took the policy rule of an older crate at $_on"
+      [ "$_own" = 1 ] || fail "$_own rules on the bridges of per-user callers, not one" ;;
+  ' isolate('*' own-bridge-open restart('*)
+      vulnerable stackrules "crated's isolation and a stack's policy took each other's rules:$_stook" ;;
+  *)  fail "crated's isolation and a stack's policy took each other's rules:$_stook" ;;
+  esac
+}
+
 # vnetback <jid>: 1.1.137 — what the vnet of a tenant's jail gives the
 # host. In the jail its root names the interfaces. Up to 1.1.136
 # reclaim_iface_from_vnet took from the tenant its own jail and the name
@@ -1166,6 +1267,7 @@ user)
   cpus      # 1.1.140
   wire      # 1.1.145
   dataplane # 1.1.147: restarts crated with a network_pool, ipfw loaded
+  stackrules # 1.1.148: after dataplane (ipfw); restarts crated
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
   ;;
 

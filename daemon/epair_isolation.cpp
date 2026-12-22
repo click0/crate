@@ -15,6 +15,7 @@
 
 #include <net/if.h>
 
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <set>
@@ -45,6 +46,30 @@ std::string ipfw(const std::vector<std::string> &args) {
 
 void ipfwIgnoring(const std::vector<std::string> &args) {
   try { Util::execCommand(ipfwArgv(args), "ipfw (isolation)"); } catch (...) {}
+}
+
+std::string ipfwListing() {
+  try { return Util::execCommandGetOutput({CRATE_PATH_IPFW, "list"}, "list the ipfw rules"); }
+  catch (...) { return ""; }
+}
+
+// 1.1.148: rule `n` of the isolation goes, told by its text; what else has
+// the number (the policy of a stack an older crate brought up) stays.
+// false when there was none.
+bool ipfwDropOwn(const std::string &listing, unsigned n,
+                 const std::function<bool(const std::string &)> &mine) {
+  const auto lines = IpfwJailPure::ruleLines(listing, n, mine);
+  if (!lines.mine) return false;
+  ipfwIgnoring({"delete", std::to_string(n)});
+  for (const auto &o : lines.others) {
+    std::vector<std::string> args = {"add", std::to_string(n)};
+    std::istringstream in(o);
+    std::string w;
+    while (in >> w) args.push_back(w);
+    if (auto e = ipfw(args); !e.empty())
+      std::cerr << "crated: isolation: ipfw rule " << n << " '" << o << "' not put back: " << e << std::endl;
+  }
+  return true;
 }
 
 std::string pfLoad(const std::string &anchor, const std::string &text) {
@@ -96,7 +121,9 @@ void releaseEpairLocked(const std::string &half) {
   if (!isEpairHalf(half, unit)) return;
   if (IpfwOps::present())
     if (unsigned n = IpfwJailPure::epairIsolationRule(RunNet::ipfwLayout(), unit))
-      ipfwIgnoring({"delete", std::to_string(n)});
+      ipfwDropOwn(ipfwListing(), n, [unit](const std::string &line) {   // 1.1.148
+        return IpfwJailPure::isEpairIsolationLine(line, unit);
+      });
   if (PfctlOps::present()) {
     const std::string stem = "epair" + std::to_string(unit);
     for (const auto &name : pfIsolationAnchors()) {
@@ -147,15 +174,6 @@ void sayOnce(const std::string &what) {
   if (g_said.insert(what).second) std::cerr << "crated: isolation: " << what << std::endl;
 }
 
-bool ipfwRuleThere(unsigned rule) {
-  try {
-    Util::execCommandGetOutput({CRATE_PATH_IPFW, "list", std::to_string(rule)}, "look for an isolation rule");
-    return true;
-  } catch (...) {
-    return false;
-  }
-}
-
 std::string isolatePoolLocked(const Pool &p) {
   const bool fw = IpfwOps::present(), pf = PfctlOps::present();
   const std::string open = "the jails of different users on " + p.bridge + " can reach one another through it";
@@ -169,9 +187,10 @@ std::string isolatePoolLocked(const Pool &p) {
     if (auto e = IpfwJailPure::poolIsolation(layout, p.bridge, p.net4, p.net6, plan); !e.empty()) return e;
     const unsigned rule = IpfwJailPure::poolIsolationRule(layout);
     const std::string key = p.bridge + " " + p.net4 + " " + p.net6;
-    if (g_poolRule != key || !ipfwRuleThere(rule)) {
+    const auto listing = ipfwListing();
+    if (g_poolRule != key || !IpfwJailPure::ruleLines(listing, rule, IpfwJailPure::isPoolIsolationLine).mine) {
       g_poolRule.clear();
-      if (ipfwRuleThere(rule)) ipfwIgnoring({"delete", std::to_string(rule)});
+      ipfwDropOwn(listing, rule, IpfwJailPure::isPoolIsolationLine);
       for (const auto &c : plan.cmds)
         if (auto e = ipfw(c); !e.empty()) return "ipfw: " + e;
       g_poolRule = key;
@@ -276,7 +295,10 @@ std::string isolateBridge(const std::string &bridge) {
     if (up.cmds.size() != 2) return "the ipfw layout leaves no room for the isolation rules";
     // the table and its rule once (the rule stays while crated runs and after)
     if (auto e = ipfw(up.cmds.at(0)); !e.empty()) return "ipfw: " + e;
-    if (!ipfwRuleThere(IpfwJailPure::isolationBase(layout)))
+    // 1.1.148: its own rule, not any of that number — a stack's policy rule
+    // there left the bridge open to the host's IP stack
+    if (!IpfwJailPure::ruleLines(ipfwListing(), IpfwJailPure::isolationBase(layout),
+                                 IpfwJailPure::isOwnBridgesLine).mine)
       if (auto e = ipfw(up.cmds.at(1)); !e.empty()) return "ipfw: " + e;
     ipfwIgnoring({"table", IpfwJailPure::kOwnBridgesTable, "delete", bridge});
     if (auto e = ipfw({"table", IpfwJailPure::kOwnBridgesTable, "add", bridge}); !e.empty())
@@ -306,14 +328,7 @@ void reconcile(bool perUser) {
   const bool poolThere = !pool.bridge.empty() && onHost(pool.bridge);
   if (IpfwOps::present()) {
     const auto layout = RunNet::ipfwLayout();
-    const unsigned base = IpfwJailPure::isolationBase(layout);
-    const unsigned first = base + 1, last = layout.outBase - 10001;
-    std::string list;
-    if (base) try {
-      list = Util::execCommandGetOutput({CRATE_PATH_IPFW, "list",
-                                         std::to_string(first) + "-" + std::to_string(last)},
-                                        "list the isolation rules");
-    } catch (...) {}
+    const std::string list = ipfwListing();
     std::istringstream in(list);
     std::string line;
     unsigned lastSeen = 0;
@@ -322,16 +337,16 @@ void reconcile(bool perUser) {
       try { rule = (unsigned)std::stoul(line); } catch (...) { continue; }
       if (rule == IpfwJailPure::poolIsolationRule(layout) && rule != lastSeen && !poolThere) {   // 1.1.147
         lastSeen = rule;
-        ipfwIgnoring({"delete", std::to_string(rule)});
-        dropped++;
+        if (ipfwDropOwn(list, rule, IpfwJailPure::isPoolIsolationLine)) dropped++;
         continue;
       }
       if (rule == lastSeen || !IpfwJailPure::isolationRuleUnit(layout, rule, unit)) continue;
       lastSeen = rule;
       const std::string stem = "epair" + std::to_string(unit);
       if (onHost(stem + "a") || onHost(stem + "b")) continue;
-      ipfwIgnoring({"delete", std::to_string(rule)});
-      dropped++;
+      // 1.1.148: crated's own only; until then every rule of the range
+      if (ipfwDropOwn(list, rule, [unit](const std::string &l) { return IpfwJailPure::isEpairIsolationLine(l, unit); }))
+        dropped++;
     }
     std::string table;
     try {
