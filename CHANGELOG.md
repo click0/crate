@@ -29,6 +29,13 @@ and a user's counted toward `rootless.quotas`.
   `/var/run/crate`, which a user cannot read. Files a jail's root left
   there may still need root's `crate clean`.
 - `-n` prints what it would unmount and what that frees.
+- The smoke check `leftjail` covers it. Verified in CI (FreeBSD 14.4): on
+  1.1.151 root's five mounts and the user's stayed; with the fix one
+  `crate clean` takes them, the user's from the user's own too. A live
+  run's mounts, a busy one and an fdescfs stay, and the host's side of a
+  share is intact. Not run there: a unionfs `cow`, what a killed `crate
+  create` left, a user's shares, `-n` with such mounts, and a jail
+  directory replaced by a symlink.
 
 ## [1.1.151] — 2026-12-22
 
