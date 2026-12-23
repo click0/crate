@@ -1174,10 +1174,11 @@ pfctl -a 'crate/*' -sr | head                          # the policy and the nat/
 # destroy_numeric_name_is_gated_as_jid); with a libnv client at hand, destroy_jail
 # name=<another tenant's jid> answers 403
 
-# crate clean never deletes through a mount
+# crate clean never deletes through a mount (since 1.1.152 it unmounts a nullfs there that is not in use)
 mkdir -p /var/run/crate/0/jail-x-00000000/mnt && mount -t nullfs /tmp/keep /var/run/crate/0/jail-x-00000000/mnt
-crate clean | grep 'still has file systems mounted'   # refused; /tmp/keep intact
-umount /var/run/crate/0/jail-x-00000000/mnt && crate clean   # removed
+(cd /var/run/crate/0/jail-x-00000000/mnt && exec sleep 60) &
+crate clean 2>&1 | grep 'still has file systems mounted'   # refused; /tmp/keep intact
+kill $!; wait; crate clean   # unmounted and removed; /tmp/keep intact
 # a running root jail keeps its anchor
 crate run -f fetch.crate -- -o /dev/null https://www.freebsd.org/ & sleep 5; crate clean; pfctl -a 'crate/*' -s Anchors   # still listed
 

@@ -848,7 +848,7 @@ std::vector<std::string> mountsUnder(const std::string &path, const char *fstype
   return out;
 }
 
-bool mountSources(const char *fstype, std::vector<std::string> &out) {
+bool listMounts(std::vector<MountEntry> &out) {
   out.clear();
 #ifdef __FreeBSD__
   int n = ::getfsstat(nullptr, 0, MNT_NOWAIT);
@@ -856,12 +856,11 @@ bool mountSources(const char *fstype, std::vector<std::string> &out) {
   std::vector<struct statfs> buf((size_t)n + 16);
   n = ::getfsstat(buf.data(), (long)(buf.size() * sizeof(struct statfs)), MNT_NOWAIT);
   if (n < 0 || (size_t)n >= buf.size()) return false;   // it may have been cut short
-  for (int i = 0; i < n; i++)
-    if (std::strcmp(buf[(size_t)i].f_fstypename, fstype) == 0)
-      out.emplace_back(buf[(size_t)i].f_mntfromname);
+  for (size_t i = 0; i < (size_t)n; i++)
+    out.push_back({buf[i].f_fstypename, buf[i].f_mntonname, buf[i].f_mntfromname,
+                   "FSID:" + std::to_string(buf[i].f_fsid.val[0]) + ":" + std::to_string(buf[i].f_fsid.val[1])});
   return true;
 #else
-  (void)fstype;
   return false;
 #endif
 }

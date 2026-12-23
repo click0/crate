@@ -139,13 +139,20 @@ interface records, firewall rules, leases, registry entries, pf anchors.
 The ZFS clone of a
 .Cm run Fl -warm-base
 that was killed before its teardown is destroyed the way the run would
-have done it (1.1.106), once nothing is mounted inside it any more
-.Pq the killed run's devfs and shares are reported, not unmounted ;
+have done it (1.1.106), once nothing is mounted inside it any more;
 so is the dataset of a plain
 .Cm run
 .Pq 1.1.109 .
 Either is recognised by its name and its mountpoint, the jail
 directory.
+What a killed run left mounted there is unmounted first (since 1.1.152):
+its devfs, shares, tmpfs, socket directories and unionfs overlay.
+A mount in use, and one of a type
+.Nm crate
+does not mount for a jail, is reported and stays, and the directory with
+it.
+A user's own are unmounted by
+.Xr crated 8 .
 Use
 .Fl n
 for dry-run.
@@ -1460,8 +1467,7 @@ Those of a run that was killed go with
 .Cm crate clean
 .Pq since 1.1.151 ,
 run with the same
-.Ev XDG_RUNTIME_DIR ,
-once nothing mounts them.
+.Ev XDG_RUNTIME_DIR .
 .Pp
 The jail's
 .Ev DISPLAY ,

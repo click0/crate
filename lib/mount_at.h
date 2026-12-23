@@ -75,6 +75,11 @@ void nmount(const Point &at, const char *fstype,
 // is at `path` is not the root of a file system mounted there.
 int unmount(const std::string &path, Walk walk, int flags, std::string &err);
 
+// 1.1.152: unmount(2), without force, of the file system with this fsid
+// ("FSID:<n>:<n>", Util::Fs::listMounts) wherever it is: no path is
+// looked up. 0, or an errno with `err` saying what failed.
+int unmountFs(const std::string &fsid, std::string &err);
+
 // Run argv (argv[0] absolute) standing in the mount point — `devfs -m .`
 // on a devfs just mounted there. Throws when it does not exit 0.
 void runIn(const Point &at, const std::vector<std::string> &argv, const std::string &what);
