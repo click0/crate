@@ -15,6 +15,7 @@
 #include "commands.h"
 #include "config.h"
 #include "drm_session.h"
+#include "fw_lease_pure.h"   // 1.1.154: isAnchorOf
 #include "ifconfig_ops.h"
 #include "ipfw_ops.h"
 #include "run_net.h"   // 1.1.83
@@ -537,15 +538,13 @@ void checkRctlPresence(Report &r) {
 // operator, ipfw rules deleted — outbound traffic from the jail
 // silently breaks. doctor now surfaces the mismatch.
 //
-// For pf: invoke `pfctl -a crate/<jailXname> -s nat` and check
-// for at least one rule. If the anchor is empty when the jail's
-// spec uses mode:auto + bridge, that's a FAIL.
+// For pf: list the anchors under crate/ and look for the jail's.
 //
 // For ipfw: invoke `ipfw nat <natId> show` and check exit code.
 //
 // Caveat: we don't know the jail's spec at doctor time without
-// re-loading the .crate file. As a proxy, we check for ANY pf
-// anchor named crate/<jailXname>* with rules vs no anchor; the
+// re-loading the .crate file. As a proxy, we check whether the
+// jail has a pf anchor; the
 // presence/absence is informational rather than authoritative.
 // Operators who don't use mode:auto may legitimately have empty
 // anchors — those get a soft WARN, not FAIL.
@@ -574,12 +573,10 @@ void checkAutoFwRules(Report &r) {
   }
 
   for (const auto &j : jails) {
-    // Synthesise the same jail-x-name run.cpp uses for the anchor.
-    auto jailXname = j.name + "_pid?";  // doctor doesn't know the
-                                         // run.cpp pid; query by
-                                         // anchor list instead.
     if (pfLoaded) {
-      // List all pf anchors and look for one starting with crate/<j.name>_pid.
+      // 1.1.154: the anchor is named after the jail (FwLeasePure::
+      // isAnchorOf). Before, "_pid" was looked for after the kernel name,
+      // which had it already or was a jid: no anchor was ever found.
       std::string out;
       try {
         out = Util::execCommandGetOutput(
@@ -591,18 +588,9 @@ void checkAutoFwRules(Report &r) {
           + " — cannot verify auto-fw rule"));
         continue;
       }
-      // pfctl -s Anchors output: one anchor per line, prefixed by
-      // the parent. Look for a line containing "crate/<j.name>_pid".
-      std::string needle = "crate/" + j.name + "_pid";
       bool found = false;
-      std::istringstream is(out);
-      std::string line;
-      while (std::getline(is, line)) {
-        if (line.find(needle) != std::string::npos) {
-          found = true;
-          break;
-        }
-      }
+      for (const auto &rest : AutoFwPure::parseCrateAnchorJailNames(out))
+        found = found || FwLeasePure::isAnchorOf(rest, j.name);
       if (found) {
         r.checks.push_back(passCheck("auto-fw", j.name,
           "pf anchor present (auto-fw active)"));
@@ -610,7 +598,7 @@ void checkAutoFwRules(Report &r) {
         // Could be intentional (jail uses NAT mode without auto-fw,
         // or operator runs custom rules). Soft WARN.
         r.checks.push_back(warnCheck("auto-fw", j.name,
-          "no crate/" + j.name + "_pid* pf anchor — auto-fw "
+          "no crate/" + j.name + " pf anchor — auto-fw "
           "inactive (OK for jails not using mode:auto; FAIL for "
           "auto-mode jails — outbound traffic likely broken)"));
       }

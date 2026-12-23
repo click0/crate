@@ -868,8 +868,9 @@ bool cleanCrates(const Args &args) {
         if (FwLeasePure::tenantAnchor(name, tenantJail, tenantUid) && runningNames.count(tenantJail))
           continue;
         // 1.1.72: the anchor is crate/<name>_pid<N>, but a root-path jail
-        // is named by its jid in the kernel — the name test alone flushed
-        // the SNAT, rdr and firewall policy of every running root jail.
+        // may be named by its jid in the kernel (up to 1.1.153 each was) —
+        // the name test alone flushed the SNAT, rdr and firewall policy of
+        // every running root jail.
         // The anchor lives as long as its `crate run` (pid N) does; a
         // reused pid only keeps a stale anchor a little longer.
         long pid = 0;

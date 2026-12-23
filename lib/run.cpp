@@ -1347,7 +1347,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
 
   // 1.1.42: suffix via RunPure so crated (which knows our pid after
   // spawning us) can find this jail and record its owner.
-  auto jailXname = STR(nameComponent << RunPure::jailXnamePidSuffix(::getpid()));
+  const std::string jailXname = RunPure::jailXname(nameComponent, ::getpid());
 
   // environment in jail
   // 1.1.78: the value is quoted here (it went onto the `sh -c` line as
@@ -1620,10 +1620,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
 
   runScript("run:after-create-jail");
   LOG("jail " << jailXname << " has been created, jid=" << jid)
-  // 1.1.70: the name the kernel actually has. The privops path creates
-  // the jail as jailXname; the root path (jail_setv without "name")
-  // leaves it to the kernel, which names it by its jid — the event used
-  // to report jailXname there, a name no jail had.
+  // 1.1.70: the name the kernel actually has: jailXname, or the jid when
+  // another jail had that name (RunJail::createJail, 1.1.154).
   std::string kernelName = jailXname;
   if (auto created = JailQuery::getJailByJid(jid); created && !created->name.empty())
     kernelName = created->name;
@@ -2206,10 +2204,9 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     jailSideIface = ptInfo.iface;
 
     // CRITICAL: reclaim MUST happen before jail destruction
-    // 1.1.82: by jid. jailXname ("<name>_pid<N>") is the kernel's name
-    // of a rootless jail only; a root-path jail is named by its jid, so
-    // `ifconfig vtnet1 -vnet pt_pid4586` failed and the exception cut
-    // the teardown short.
+    // 1.1.82: by jid. The jail need not be named jailXname (a root-path
+    // jail was named by its jid), so `ifconfig vtnet1 -vnet pt_pid4586`
+    // failed and the exception cut the teardown short.
     // 1.1.83: armed before the MAC and the VLAN are set, not after.
     reclaimPassthroughAtEnd.reset([ptInfo, jidStr]() {
       RunNet::reclaimPassthroughInterface(ptInfo, jidStr);

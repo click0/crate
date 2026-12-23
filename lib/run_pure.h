@@ -48,6 +48,11 @@ std::string validateCrateFileJailName(const std::string &crateFile);
 // so it finds the jail by it to record the owner. Both sides use these
 // so the format cannot drift.
 std::string jailXnamePidSuffix(long pid);
+// 1.1.154: the kernel name of the jail of container `name` run by `pid`:
+// "<name>_pid<pid>", with '_' for a '.' (`--warm-base … --name my.app`).
+// In a jail's name '.' separates parent and child: the kernel looked for
+// a jail "my" and refused.
+std::string jailXname(const std::string &name, long pid);
 bool jailXnameHasPid(const std::string &jailName, long pid);
 
 // 1.1.142: `jail -f /dev/null -r|-R <target>` — remove a running jail by
@@ -84,9 +89,8 @@ std::string ifaceHasInet4Script();
 
 // 1.1.72: the <N> of "<name>_pid<N>" (the last well-formed _pid suffix,
 // as containerNameOf strips it); false when there is none. A pf anchor
-// crate/<name>_pid<N> belongs to the `crate run` with pid N — on the
-// root path the jail itself is named by its jid, so `crate clean` cannot
-// match anchors against kernel jail names.
+// crate/<name>_pid<N> belongs to the `crate run` with pid N, and so does
+// the jail of that name (root's jails are named so since 1.1.154).
 bool jailXnamePid(const std::string &jailName, long &pidOut);
 
 // 1.1.82: what `static-mac` hashes with the container's name: the
@@ -140,11 +144,12 @@ std::string dhclientLeaseAddress(const std::string &leasesText);
 // 52:54:00:aa:00:02"; not the "hwaddr" line), "" when there is none.
 std::string ifconfigEther(const std::string &ifconfigOut);
 
-// 1.1.70: the container name of a RUNNING jail. The privops path names
-// the jail "<name>_pid<N>" (containerNameOf); the root path creates it
-// without a name, so the kernel calls it by its jid ("12") — there the
-// jail directory "<root>/jail-<name>-<8 hex>" still carries the name.
-// Falls back to `jailName` when neither tells.
+// 1.1.70: the container name of a RUNNING jail, from its kernel name
+// "<name>_pid<N>" (containerNameOf). A jail named by its jid ("12": root's
+// up to 1.1.153, or when the name was taken) has it in its directory,
+// "<root>/jail-<name>-<8 hex>"; so has one whose name has a '.', which the
+// kernel name cannot hold (jailXname). Falls back to `jailName` when
+// neither tells.
 std::string containerNameOfJail(const std::string &jailName, const std::string &jailPath);
 
 // 1.1.77: JailQuery::findContainer's choice among the running jails, so
@@ -171,8 +176,7 @@ struct ContainerChoice {
 // 1.1.103: `j` is container `name` of `ownerUid`: a crate jail of that
 // owner (RuntimePathsPure::crateJailOwnerUid) whose container name is
 // `name` (containerNameOfJail: the kernel name "<name>_pid<N>", or the
-// jail directory for a jail named by its jid — root's runs without
-// crated). `crate stack` matched "<name>_pid<N>" only: on such a host it
+// jail directory for a jail named by its jid). `crate stack` matched "<name>_pid<N>" only: on such a host it
 // found no member, and it matched every user's jails of that name.
 bool jailIsContainer(const JailRef &j, const std::string &name, uint32_t ownerUid);
 ContainerChoice chooseContainer(const std::vector<JailRef> &jails, const std::string &target,

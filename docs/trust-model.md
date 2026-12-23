@@ -182,8 +182,8 @@ differs by transport:
   anchor). *1.1.122:* a per-user caller keeps `flush_pf_anchor` only;
   the text verbs are `DenyHostFirewall` (see 3 below). *1.1.127:* a
   per-user caller's anchor is `crate/<jail>_u<uid>` and it flushes only
-  those: a root run's anchor is `crate/<spec>_pid<pid>` while the kernel
-  names root's jail by its jid, so a tenant that named its jail so
+  those: a root run's anchor is `crate/<spec>_pid<pid>`, and root's jail
+  had no name then, so a tenant that named its jail so
   flushed (or, through `set_jail_pf`, replaced) root's anchor. `attach_zfs` /
   `detach_zfs` gate the `jid` end as well as
   the dataset. The jid→owner registry is **reconciled** against the
@@ -487,7 +487,10 @@ layers of defense:
    does not carry it is taken from the jail directory a privops tenant
    chooses; since 1.1.94 that name's pool must be visible too
    (`restartTargetVisible()`; the HTTP route checks the token against it
-   the same way).
+   the same way). *1.1.154:* the pool is read from the jail's name, and
+   the jail of a `crate run` by root (a `start` through this very socket
+   among them) has one since; before it was named by its jid, had no
+   pool, and only a socket with `*` reached it.
 
 Result: alice's socket (`pools: ["alice"]`) cannot observe, patch, or
 start/stop a jail in bob's pool. This is the mechanism a multi-tenant

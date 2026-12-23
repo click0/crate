@@ -897,6 +897,12 @@ ATF_TEST_CASE_BODY(crated_slots_and_tenant_anchors) {
   for (auto bad : {"web_pid12", "u1002_pid5", "x_u1002_pid5", "_u1002", "web_u", "web_u01",
                    "web_u12a", "web_u99999999999", "web_u4294967296", "web"})
     ATF_REQUIRE(!tenantAnchor(bad, jail, uid));
+  // 1.1.154: the anchor of a running jail, for crate doctor
+  ATF_REQUIRE(FwLeasePure::isAnchorOf("web_pid12", "web_pid12"));          // root's
+  ATF_REQUIRE(FwLeasePure::isAnchorOf("web_pid12_u1002", "web_pid12"));    // a user's
+  ATF_REQUIRE(!FwLeasePure::isAnchorOf("web_pid123", "web_pid12"));
+  ATF_REQUIRE(!FwLeasePure::isAnchorOf("web_pid12", "web"));
+  ATF_REQUIRE(!FwLeasePure::isAnchorOf("", ""));
 }
 
 namespace {

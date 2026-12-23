@@ -854,7 +854,7 @@ static inline std::vector<StackEntry> topoSort(const std::vector<StackEntry> &en
 // 1.1.103: a running jail is the stack member `name` when it is one of
 // this user's crate jails with that container name (RunPure::
 // jailIsContainer) — by its directory when the kernel named it by its
-// jid (root without crated), not by "<name>_pid<N>" alone.
+// jid, not by "<name>_pid<N>" alone.
 static bool isMemberJail(const JailQuery::JailInfo &j, const std::string &name) {
   RunPure::JailRef r;
   r.jid = j.jid; r.name = j.name; r.path = j.path; r.dying = j.dying;

@@ -142,6 +142,10 @@ ATF_TEST_CASE_BODY(crate_file_jail_name_rejected)
 ATF_TEST_CASE_WITHOUT_HEAD(jail_xname_pid_suffix);
 ATF_TEST_CASE_BODY(jail_xname_pid_suffix) {
 	ATF_REQUIRE_EQ(RunPure::jailXnamePidSuffix(4242), std::string("_pid4242"));
+	// 1.1.154: a '.' in a jail's name would make it another jail's child
+	ATF_REQUIRE_EQ(RunPure::jailXname("web", 4242), std::string("web_pid4242"));
+	ATF_REQUIRE_EQ(RunPure::jailXname("my.app-2.x", 7), std::string("my_app-2_x_pid7"));
+	ATF_REQUIRE(RunPure::jailXnameHasPid(RunPure::jailXname("my.app", 7), 7));
 	ATF_REQUIRE(RunPure::jailXnameHasPid("web_pid4242", 4242));
 	ATF_REQUIRE(RunPure::jailXnameHasPid("my.app-2_pid1", 1));
 	// a different pid, a pid that is only a prefix of the real one, no
@@ -186,6 +190,12 @@ ATF_TEST_CASE_BODY(container_name_of_running_jail) {
 	ATF_REQUIRE_EQ(containerNameOfJail("12", "/var/run/crate/1001/jail-my.app-2-deadbeef"), std::string("my.app-2"));
 	ATF_REQUIRE_EQ(containerNameOfJail("13", "/var/run/crate/jail-a-b-c-00ff00ff"), std::string("a-b-c"));
 	// nothing to go by: the kernel name as it is
+	// 1.1.154: a name with a '.' is in the directory; the kernel name says '_'
+	ATF_REQUIRE_EQ(containerNameOfJail("my_app-2_pid7", "/var/run/crate/0/jail-my.app-2-deadbeef"), std::string("my.app-2"));
+	ATF_REQUIRE_EQ(containerNameOfJail("my_app_pid7", "/var/run/crate/0/jail-my_app-deadbeef"), std::string("my_app"));
+	// ... and a directory of another name does not rename a named jail
+	ATF_REQUIRE_EQ(containerNameOfJail("web_pid7", "/var/run/crate/1001/jail-db-deadbeef"), std::string("web"));
+	ATF_REQUIRE_EQ(containerNameOfJail("web_pid7", ""), std::string("web"));
 	ATF_REQUIRE_EQ(containerNameOfJail("12", "/usr/jails/www"), std::string("12"));
 	ATF_REQUIRE_EQ(containerNameOfJail("12", "/var/run/crate/jail-web-xyz"), std::string("12"));
 	ATF_REQUIRE_EQ(containerNameOfJail("12", "/var/run/crate/jail--0a1b2c3d"), std::string("12"));

@@ -1055,7 +1055,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" http://localhost:9800/api/v1/c
 tar tJf /var/run/crate/<name>-*.crate | grep -c usr/local/share/doc      # 0
 
 # 5. targets by container name; restart decides before it stops
-crate run -f nginx.crate & sleep 10; crate list                           # nginx_pid<N> (privops) or <jid> (root)
+crate run -f nginx.crate & sleep 10; crate list                           # nginx_pid<N> (up to 1.1.153 root's: <jid>)
 crate restart nginx                                                       # stops and starts again (new jail)
 crate restart nginx_pid<N>                                                # the same by kernel name
 crate stop nginx                                                          # stops it
@@ -1075,8 +1075,8 @@ crate -p stack up /tmp/stk2/stack.yml; crate stack down /tmp/stk2/stack.yml
 #    (scripts: {run:after-execute: "exit 1"} in the spec)
 crate run --status-fd 3 -f /tmp/ae.crate 3>/tmp/ae.jsonl; grep -c '"event":"\(exited\|failed\)"' /tmp/ae.jsonl   # 1
 
-# 9. jail_created names the jail the kernel has (root path, no crated: its jid)
-crate run --status-fd 3 -f /tmp/e.crate 3>/tmp/e.jsonl; grep jail_created /tmp/e.jsonl   # "name" = the jid jls showed
+# 9. jail_created names the jail the kernel has (<container>_pid<N>)
+crate run --status-fd 3 -f /tmp/e.crate 3>/tmp/e.jsonl; grep jail_created /tmp/e.jsonl   # "name" = what `jls name` shows
 ```
 
 Pass criteria: a jailed process holds nothing above fd 2; ruleset 4 is

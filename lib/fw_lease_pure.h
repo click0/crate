@@ -179,8 +179,8 @@ bool isJailAnchor(const std::string &anchor);
 
 // 1.1.127 (the privops audit): the anchor crated loads for a jail. A
 // per-user caller's is crate/<name>_u<uid>: root's runs name their anchor
-// crate/<spec>_pid<pid> while the kernel names root's jail by its jid, so
-// a tenant that named its own jail <spec>_pid<pid> had set_jail_pf replace
+// crate/<spec>_pid<pid>, and a tenant that named its own jail
+// <spec>_pid<pid> (root's had no name then) had set_jail_pf replace
 // root's anchor and flush_pf_anchor flush it. Root's anchors end in
 // _pid<digits>, a tenant's in _u<digits> — neither can be the other.
 std::string jailAnchor(const std::string &jailName, bool perUser, unsigned long uid);
@@ -188,6 +188,9 @@ std::string jailAnchor(const std::string &jailName, bool perUser, unsigned long 
 // 1.1.127: the jail name and uid of a per-user anchor, given the part
 // after "crate/" ("<jail>_u<uid>"); false for any other.
 bool tenantAnchor(const std::string &rest, std::string &jail, unsigned long &uid);
+// 1.1.154: whether that part is the anchor of the running jail `jailName`,
+// root's or a per-user one.
+bool isAnchorOf(const std::string &rest, const std::string &jailName);
 
 // On-disk form (TSV):
 //   # crate fw leases v1

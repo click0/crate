@@ -247,8 +247,8 @@ Decision authorize(PrivOpsPure::Verb v,
     // below): the anchor was the tenant's, its text was not checked.
     // 1.1.127: a per-user caller's anchors are crate/<jail>_u<uid>
     // (FwLeasePure::jailAnchor). crate/<jail> let a tenant that named
-    // its jail like a root run's anchor (crate/<spec>_pid<pid> — the
-    // kernel names root's jail by its jid) flush that anchor.
+    // its jail like a root run's anchor (crate/<spec>_pid<pid>) flush
+    // that anchor.
     case V::FlushPfAnchor: {
       std::string jail;
       unsigned long uid = 0;

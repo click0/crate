@@ -4,7 +4,7 @@
 #include "gui_registry.h"
 #include "json_pure.h"
 #include "pathnames.h"
-#include "run_pure.h"   // 1.1.107: containerNameOf
+#include "run_pure.h"   // 1.1.107: containerNameOfJail
 #include "run_gui_pure.h"   // 1.1.107: xephyrWindowNamePattern
 #include "util.h"
 #include "x11_ops.h"
@@ -45,7 +45,7 @@ static Ctx::GuiEntry findSession(const std::string &target) {
     if (matches > 1) {
       std::string names;
       for (const auto &x : entries)
-        if (RunPure::containerNameOf(x.jailName) == target)
+        if (RunPure::containerNameOfJail(x.jailName, x.jailPath) == target)
           names += (names.empty() ? "" : ", ") + x.jailName;
       ERR("'" << target << "' names " << matches << " GUI sessions (" << names
           << "); give the jail's name or its jid")
