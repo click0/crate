@@ -54,6 +54,12 @@ bool isUnder(const std::string &path, const std::string &dir);
 // or .crate-sock- and 8 letters or digits (the templates of RunGuiPure).
 bool isSocketDirName(const std::string &name);
 
+// 1.1.153: the socket directory of the host a mount shows ("" when it
+// shows none): what a nullfs is made from, when its name is one crate
+// gives. Not one inside a crate jail: crated's view mirrors a mount from
+// the user's tree, and its source there is the jail's own directory.
+std::string socketDirShown(const Util::Fs::MountEntry &m);
+
 // The last component of `path` ("/x/crate-au-AbCdEfGh/" -> "crate-au-AbCdEfGh")
 std::string leafOf(const std::string &path);
 

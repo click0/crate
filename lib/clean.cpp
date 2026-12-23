@@ -47,6 +47,7 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -122,8 +123,12 @@ static void cleanJails(bool dryRun, unsigned &cleaned) {
 // Root unmounts by fsid, so what a user makes of the path (a symlink to
 // another jail) does not matter; a user asks crated, for the user's own.
 // Dry run: what would go is added to `wouldGo`.
+// 1.1.153: `socketDirs` gets the socket directories of the host those
+// mounts showed, with the uid whose jail it was. The mount table alone says
+// where a run made them: beside a shared socket, that can be anywhere.
 static void unmountLeftovers(const std::vector<std::string> &jailDirs, const std::set<std::string> &runningPaths,
-                             bool dryRun, std::multiset<std::string> &wouldGo) {
+                             bool dryRun, std::multiset<std::string> &wouldGo,
+                             std::map<std::string, uid_t> &socketDirs) {
   std::vector<Util::Fs::MountEntry> all;
   if (!Util::Fs::listMounts(all)) return;
   const bool root = ::geteuid() == 0;
@@ -158,6 +163,8 @@ static void unmountLeftovers(const std::vector<std::string> &jailDirs, const std
     if (used || left.empty() || DirLock::isLocked(dir)) continue;
     std::set<std::string> asked;
     for (const auto &m : left) {
+      if (const auto shown = CleanPure::socketDirShown(m); !shown.empty())
+        socketDirs.emplace(shown, (uid_t)owner);   // takeSocketDir sees whether it is still mounted
       if (dryRun) {
         std::cout << "  [dry-run] would unmount: " << m.on << " (" << m.fstype << ")" << std::endl;
         wouldGo.insert(m.on);
@@ -198,63 +205,107 @@ static time_t madeAt(const struct stat &sb) {
   return sb.st_mtime;
 }
 
-// 1.1.151: the directories runs that are gone made for host sockets
-// (Wayland, sound, X11, shared ones) in `parent`. Taken: a directory with
-// the name of one, the caller's (root: anyone's), that no process has
-// locked (run_gui.cpp holdSocketDir), no nullfs mount shows (a jail may
-// still have it, and a crate before 1.1.151 did not lock), and that holds
-// nothing but sockets. Those are hard links, or dead with their run: the
-// host's own socket stays. By descriptor: no symlink is followed.
+// 1.1.151: a directory a run that is gone made for host sockets (Wayland,
+// sound, X11, shared ones): `name` in the directory open as `pfd`. Taken:
+// one that is `owner`'s, that no process has locked (run_gui.cpp
+// holdSocketDir), no nullfs mount shows (a jail may still have it, and a
+// crate before 1.1.151 did not lock), and that holds nothing but sockets.
+// Those are hard links, or dead with their run: the host's own socket
+// stays. By descriptor: no symlink is followed.
 // 1.1.152: `wouldGo` are the mount points a dry run would have freed.
-static void cleanSocketDirs(const std::string &parent, bool dryRun, const std::multiset<std::string> &wouldGo,
-                            unsigned &cleaned) {
+static void takeSocketDir(int pfd, const std::string &parent, const std::string &name, std::optional<uid_t> owner,
+                          long minAge, bool dryRun, const std::multiset<std::string> &wouldGo, unsigned &cleaned) {
+  const std::string path = parent + "/" + name;
+  const int fd = ::openat(pfd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return;
+  DIR *d = ::fdopendir(fd);   // closes fd, and with it the lock
+  if (!d) { ::close(fd); return; }
+  struct stat sb;
+  std::vector<Util::Fs::MountEntry> mounted;
+  bool take = ::fstat(fd, &sb) == 0 && (!owner || sb.st_uid == *owner)
+      && ::time(nullptr) - madeAt(sb) >= minAge
+      && ::flock(fd, LOCK_EX | LOCK_NB) == 0
+      && Util::Fs::listMounts(mounted);
+  for (const auto &m : mounted)
+    if (m.fstype == "nullfs" && CleanPure::leafOf(m.from) == name && !wouldGo.count(m.on)) take = false;
+  std::vector<std::string> socks;
+  if (take)
+    while (struct dirent *ent = ::readdir(d)) {
+      const std::string leaf = ent->d_name;
+      if (leaf == "." || leaf == "..") continue;
+      if (::fstatat(fd, leaf.c_str(), &sb, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISSOCK(sb.st_mode)) {
+        std::cout << "  " << path << " holds more than sockets — left alone" << std::endl;
+        take = false;
+        break;
+      }
+      socks.push_back(leaf);
+    }
+  if (take && dryRun) {
+    std::cout << "  [dry-run] would remove: " << path << std::endl;
+  } else if (take) {
+    std::cout << "  removing: " << path << std::endl;
+    for (const auto &leaf : socks) ::unlinkat(fd, leaf.c_str(), 0);
+    if (::unlinkat(pfd, name.c_str(), AT_REMOVEDIR) == 0)
+      cleaned++;
+    else
+      std::cerr << rang::fg::yellow << "  warning: " << path << ": " << ::strerror(errno)
+                << rang::style::reset << std::endl;
+  }
+  ::closedir(d);
+}
+
+// Every one in `parent` (the caller's; root: anyone's), but those in
+// `done`, seen already (1.1.153)
+static void cleanSocketDirs(const std::string &parent, const std::set<std::string> &done, bool dryRun,
+                            const std::multiset<std::string> &wouldGo, unsigned &cleaned) {
   const int pfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (pfd < 0) return;
   DIR *dir = ::fdopendir(pfd);
   if (!dir) { ::close(pfd); return; }
   std::vector<std::string> names;
   while (struct dirent *ent = ::readdir(dir))
-    if (CleanPure::isSocketDirName(ent->d_name)) names.push_back(ent->d_name);
-  for (const auto &name : names) {
-    const std::string path = parent + "/" + name;
-    const int fd = ::openat(pfd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) continue;
-    DIR *d = ::fdopendir(fd);   // closes fd, and with it the lock
-    if (!d) { ::close(fd); continue; }
-    struct stat sb;
-    std::vector<Util::Fs::MountEntry> mounted;
-    bool take = ::fstat(fd, &sb) == 0 && (::geteuid() == 0 || sb.st_uid == ::geteuid())
-        && ::time(nullptr) - madeAt(sb) >= CleanPure::kSocketDirMinAge
-        && ::flock(fd, LOCK_EX | LOCK_NB) == 0
-        && Util::Fs::listMounts(mounted);
-    for (const auto &m : mounted)
-      if (m.fstype == "nullfs" && CleanPure::leafOf(m.from) == name && !wouldGo.count(m.on)) take = false;
-    std::vector<std::string> socks;
-    if (take)
-      while (struct dirent *ent = ::readdir(d)) {
-        const std::string leaf = ent->d_name;
-        if (leaf == "." || leaf == "..") continue;
-        if (::fstatat(fd, leaf.c_str(), &sb, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISSOCK(sb.st_mode)) {
-          std::cout << "  " << path << " holds more than sockets — left alone" << std::endl;
-          take = false;
-          break;
-        }
-        socks.push_back(leaf);
-      }
-    if (take && dryRun) {
-      std::cout << "  [dry-run] would remove: " << path << std::endl;
-    } else if (take) {
-      std::cout << "  removing: " << path << std::endl;
-      for (const auto &leaf : socks) ::unlinkat(fd, leaf.c_str(), 0);
-      if (::unlinkat(pfd, name.c_str(), AT_REMOVEDIR) == 0)
-        cleaned++;
-      else
-        std::cerr << rang::fg::yellow << "  warning: " << path << ": " << ::strerror(errno)
+    if (CleanPure::isSocketDirName(ent->d_name) && !done.count(parent + "/" + ent->d_name))
+      names.push_back(ent->d_name);
+  const auto owner = ::geteuid() == 0 ? std::nullopt : std::optional<uid_t>(::geteuid());
+  for (const auto &name : names)
+    takeSocketDir(pfd, parent, name, owner, CleanPure::kSocketDirMinAge, dryRun, wouldGo, cleaned);
+  ::closedir(dir);
+}
+
+// 1.1.153: the ones the mounts of a run that is gone showed, wherever they
+// are. A user chooses what a mount of theirs shows: root takes only a
+// directory of the user whose jail it was, on a path with no symlink in
+// it. (A user's own rights bound what the user takes; the walk without
+// symlinks would need every directory on the way to be readable.)
+// Their run is known to be gone, so their age does not matter.
+// Returns the ones it could look at.
+static std::set<std::string> cleanShownSocketDirs(const std::map<std::string, uid_t> &socketDirs, bool dryRun,
+                                                  const std::multiset<std::string> &wouldGo, unsigned &cleaned) {
+  std::set<std::string> seen;
+  for (const auto &[path, owner] : socketDirs) {
+    const auto name = CleanPure::leafOf(path);
+    const auto parent = path.substr(0, path.size() - name.size() - 1);
+    if (parent.empty()) continue;   // in "/": crate makes none there
+    if (::geteuid() != 0) {
+      const int pfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      if (pfd < 0) continue;
+      takeSocketDir(pfd, parent, name, owner, 0, dryRun, wouldGo, cleaned);
+      ::close(pfd);
+      seen.insert(path);
+      continue;
+    }
+    try {
+      const MountAt::Point at(parent, MountAt::Walk::NoSymlinks);
+      if (!at.isDir()) continue;
+      takeSocketDir(at.dirFd(), parent, name, owner, 0, dryRun, wouldGo, cleaned);
+      seen.insert(path);
+    } catch (const std::exception &e) {
+      if (::access(path.c_str(), F_OK) == 0)
+        std::cerr << rang::fg::yellow << "  warning: " << path << ": " << e.what()
                   << rang::style::reset << std::endl;
     }
-    ::closedir(d);
   }
-  ::closedir(dir);
+  return seen;
 }
 
 bool cleanCrates(const Args &args) {
@@ -302,7 +353,8 @@ bool cleanCrates(const Args &args) {
   // 1.1.152: first what is mounted in them. stillMounted: the mount points
   // at or under a path, less what a dry run would have unmounted.
   std::multiset<std::string> wouldGo;
-  unmountLeftovers(jailDirs, runningPaths, dryRun, wouldGo);
+  std::map<std::string, uid_t> socketDirs;   // 1.1.153
+  unmountLeftovers(jailDirs, runningPaths, dryRun, wouldGo, socketDirs);
   auto stillMounted = [&wouldGo](const std::string &path) {
     auto gone = wouldGo;
     std::vector<std::string> out;
@@ -503,15 +555,17 @@ bool cleanCrates(const Args &args) {
 
   // 1.1.151: where a run makes them: XDG_RUNTIME_DIR (the caller's), the
   // X servers' directory, and for a shared socket the directory it is in —
-  // of those /var/run, where seatd has its own
+  // of those /var/run, where seatd has its own.
+  // 1.1.153: first where the mounts just taken say
   std::cout << rang::style::bold << "Scanning for socket directories of runs that are gone..."
             << rang::style::reset << std::endl;
   {
     std::set<std::string> parents{"/tmp/.X11-unix", "/var/run"};
     if (const char *xdg = ::getenv("XDG_RUNTIME_DIR"); xdg && xdg[0] == '/')
       parents.insert(CleanPure::withoutTrailingSlash(xdg));
+    const auto seen = cleanShownSocketDirs(socketDirs, dryRun, wouldGo, cleaned);
     for (const auto &p : parents)
-      cleanSocketDirs(p, dryRun, wouldGo, cleaned);
+      cleanSocketDirs(p, seen, dryRun, wouldGo, cleaned);
   }
 
   // 1.1.150: the epair pairs of runs that are gone. A run destroys its

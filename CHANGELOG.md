@@ -6,6 +6,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.153] — 2026-12-23
+
+**`crate clean` takes the socket directories a killed `crate run` made,
+wherever they are (TODO §7 LOW, left open by 1.1.151).** For a socket in
+`socket_proxy/share` a run makes a directory `.crate-sock-*` beside it.
+Killed with -9 it left that directory, and `crate clean` looked only in
+`XDG_RUNTIME_DIR`, `/tmp/.X11-unix` and `/var/run`.
+
+- What the run left mounted says where its socket directories are.
+  `crate clean` reads that as it unmounts, and then takes them. The ones
+  for Wayland and sound go this way too, so it no longer has to be run
+  with the `XDG_RUNTIME_DIR` of the killed run.
+- **Root takes one only when it belongs to the user whose jail it was**,
+  and only on a path with no symlink in it: a user chooses what a mount
+  of theirs shows. The other conditions of 1.1.151 hold: not locked, not
+  mounted, nothing but sockets in it. The shared socket itself stays.
+- When the mounts are gone as well, as after a crash of the host, only
+  the three directories above are looked through (TODO §7).
+
 ## [1.1.152] — 2026-12-23
 
 **`crate clean` unmounts what a killed `crate run` left mounted (TODO §7
