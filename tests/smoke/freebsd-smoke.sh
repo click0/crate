@@ -1362,7 +1362,10 @@ leftjail() {
   _u=$D/user/lj _x=$D/user/lj/xdg _ltook= _lbad=
   say "the jail, the mounts and the socket directories of a killed crate run"
   sudo -n true 2> /dev/null || fail "the leftjail check needs sudo -n for the host side"
-  mkdir -p "$_u/share" "$_u/svc" "$_u/usvc"
+  # the user's socket: crated mounts for a user what is in the user's own
+  # directory (or home), not /var/tmp
+  _us=/var/run/crate/$(id -u)/ljsock
+  mkdir -p "$_u/share" "$_u/svc" "$_us"
   echo keep > "$_u/share/file"   # 1.1.152: what a mount shows is not crate clean's
   cat > "$_u/smokegui.yml" <<EOF
 base:
@@ -1395,23 +1398,23 @@ run:
     command: "/bin/sh -c 'echo smoke-ok; exec /bin/sleep 900'"
 socket_proxy:
     share:
-        - $_u/usvc/user.sock
+        - $_us/user.sock
 EOF
   sudo -n crate create -s "$_u/smokesock.yml" -o "$_u/smokesock.crate" > "$_u/create.log" 2>&1 ||
     { tail -n 20 "$_u/create.log"; fail "crate create of the socket crate"; }
   sudo -n chmod 0644 "$_u/smokesock.crate"
   # a socket gets its directory's group, and crated sets
   # security.bsd.hardlink_check_gid
-  chgrp "$(id -g)" "$_u/usvc"
+  chgrp "$(id -g)" "$_us"
   sudo -n mkdir -p -m 0700 "$_x"
   sudo -n mkdir -m 0700 "$_x/pulse" "$_x/crate-wl-mine"   # the last: no name crate gives
   sudo -n nc -l -k -d -U "$_x/wayland-0" > /dev/null 2>&1 &
   sudo -n nc -l -k -d -U "$_x/pulse/native" > /dev/null 2>&1 &
   sudo -n nc -l -k -d -U "$_u/svc/host.sock" > /dev/null 2>&1 &
-  nc -l -k -d -U "$_u/usvc/user.sock" > /dev/null 2>&1 &
+  nc -l -k -d -U "$_us/user.sock" > /dev/null 2>&1 &
   waitfor 10 sudo -n test -S "$_x/pulse/native" && waitfor 10 sudo -n test -S "$_x/wayland-0" &&
-    waitfor 10 test -S "$_u/svc/host.sock" && waitfor 10 test -S "$_u/usvc/user.sock" ||
-    fail "no sockets in $_x, $_u/svc or $_u/usvc"
+    waitfor 10 test -S "$_u/svc/host.sock" && waitfor 10 test -S "$_us/user.sock" ||
+    fail "no sockets in $_x, $_u/svc or $_us"
   # socks: the directories crate made there, in _sd, their number in _sn
   socks() {
     _sd=$(sudo -n ls "$_x" | grep -E '^crate-(wl|wlraw|au)-[0-9A-Za-z]{8}$' | tr '\n' ' ') || true
@@ -1525,8 +1528,8 @@ EOF
     lkill 'smokesock\.crate'
     mounts smokesock
     echo "user: jail $J, $_mn mounts, for the crate clean of $_w"
-    shared "$_u/usvc"
-    [ "$_mn" -ge 2 ] && [ "$_hn" = 1 ] || fail "$_mn mounts for jail $J, $_hn directories .crate-sock-* in $_u/usvc"
+    shared "$_us"
+    [ "$_mn" -ge 2 ] && [ "$_hn" = 1 ] || fail "$_mn mounts for jail $J, $_hn directories .crate-sock-* in $_us"
     crate clean > "$_u/clean.log" 2>&1 || echo "crate clean of $(id -un): exit $?"
     grep ' jail ' "$_u/clean.log" || true
     lclean
@@ -1539,7 +1542,7 @@ EOF
       crate clean > "$_u/clean.log" 2>&1 || echo "crate clean of $(id -un): exit $?"
       grep -e ' jail ' -e mount "$_u/clean.log" || true
       mounts smokesock
-      shared "$_u/usvc"
+      shared "$_us"
       _h1=$_hn
       # files of the jail's root may keep the directory: root's to remove
       [ "$_mn" != 0 ] || lclean
@@ -1548,11 +1551,11 @@ EOF
       lclean
       waitfor 5 nojail "$J" || fail "crate clean left jail $J, which has no process"
     fi
-    shared "$_u/usvc"
+    shared "$_us"
     [ "$_w" = root ] || _hn=$_h1
     lgone smokesock "mounts-$_w's-clean"
-    [ "$_hn" = 0 ] || { _ltook="$_ltook shared-$_w's-clean"; sudo -n rm -rf "$_u/usvc/${_hd% }"; }
-    test -S "$_u/usvc/user.sock" || _lbad="$_lbad user's-socket"
+    [ "$_hn" = 0 ] || { _ltook="$_ltook shared-$_w's-clean"; sudo -n rm -rf "$_us/${_hd% }"; }
+    test -S "$_us/user.sock" || _lbad="$_lbad user's-socket"
     lclean
   done
 
@@ -1560,9 +1563,9 @@ EOF
   P=/var/run/crate/0/jail-smokeplant-0badcafe
   # .crate-sock-Plant0Ed is the user's, the jail directory root's: a
   # source like that is not taken on the mount's word
-  mkdir -p "$_u/usvc/.crate-sock-Plant0Ed"
+  mkdir -p "$_us/.crate-sock-Plant0Ed"
   sudo -n mkdir -p "$P/share" "$P/scratch" "$P/fd" "$P/sock"
-  sudo -n mount -t nullfs "$_u/usvc/.crate-sock-Plant0Ed" "$P/sock" || fail "mounts in $P"
+  sudo -n mount -t nullfs "$_us/.crate-sock-Plant0Ed" "$P/sock" || fail "mounts in $P"
   sudo -n mount -t nullfs "$_u/share" "$P/share" && sudo -n mount -t tmpfs tmpfs "$P/scratch" &&
     sudo -n mount -t fdescfs null "$P/fd" || fail "mounts in $P"
   sudo -n sh -c "cd $P/share && exec sleep 617" > /dev/null 2>&1 &
@@ -1584,9 +1587,11 @@ EOF
   lclean
   lgone smokeplant planted
   lkeep planted
-  test -d "$_u/usvc/.crate-sock-Plant0Ed" || _lbad="$_lbad another-owner's"
-  rmdir "$_u/usvc/.crate-sock-Plant0Ed" 2> /dev/null || true
+  test -d "$_us/.crate-sock-Plant0Ed" || _lbad="$_lbad another-owner's"
+  rmdir "$_us/.crate-sock-Plant0Ed" 2> /dev/null || true
   sudo -n pkill -f "^nc -l -k -d -U $_u/" || true
+  sudo -n pkill -f "^nc -l -k -d -U $_us/" || true
+  rm -rf "$_us"
   lclean
 
   [ -z "$_lbad" ] || fail "crate clean after a killed crate run took what is in use:$_lbad${_ltook:+; left:$_ltook}"
