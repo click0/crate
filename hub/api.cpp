@@ -259,9 +259,11 @@ void registerApiRoutes(httplib::Server &srv, Store &store, Poller &poller,
   // Prune old data periodically (called by main loop or as endpoint).
   // 1.1.114: the poller prunes every hour by itself now.
   // 1.1.49: destructive and CSRF-able from any web page when the hub is
-  // reachable — accept it only from loopback.
+  // reachable — accept it only from loopback. 1.1.155: and not from a web
+  // page open on this host or through a reverse proxy on it, whose
+  // requests come from loopback as well.
   srv.Post("/api/v1/admin/prune", [&store, retentionHours](const httplib::Request &req, httplib::Response &res) {
-    if (req.remote_addr != "127.0.0.1" && req.remote_addr != "::1") {
+    if (!AggregatorPure::fromThisHost(req.remote_addr, [&req](const char *h) { return req.has_header(h); })) {
       res.status = 403;
       res.set_content("{\"status\":\"error\",\"error\":\"admin endpoints are loopback-only\"}",
                       "application/json");

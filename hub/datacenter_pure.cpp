@@ -1,29 +1,13 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "datacenter_pure.h"
+#include "../lib/json_pure.h"
 
 #include <algorithm>
 #include <map>
 #include <sstream>
 
 namespace DatacenterPure {
-
-std::string validateName(const std::string &name) {
-  if (name.empty()) return "datacenter name is empty";
-  if (name.size() > 32) return "datacenter name longer than 32 chars";
-  for (char c : name) {
-    bool ok = (c >= 'a' && c <= 'z')
-           || (c >= 'A' && c <= 'Z')
-           || (c >= '0' && c <= '9')
-           || c == '.' || c == '_' || c == '-';
-    if (!ok) {
-      std::ostringstream os;
-      os << "invalid character '" << c << "' in datacenter name";
-      return os.str();
-    }
-  }
-  return "";
-}
 
 std::string canonicalName(const std::string &raw) {
   return raw.empty() ? std::string("default") : raw;
@@ -56,7 +40,7 @@ std::string renderJson(const std::vector<DcSummary> &dcs) {
   for (size_t i = 0; i < dcs.size(); i++) {
     auto &d = dcs[i];
     if (i) os << ",";
-    os << "{\"name\":\""        << d.name << "\""
+    os << "{\"name\":"          << JsonPure::quote(d.name)   // 1.1.155: it was not escaped
        << ",\"nodes_total\":"     << d.nodesTotal
        << ",\"nodes_reachable\":" << d.nodesReachable
        << ",\"nodes_down\":"      << d.nodesDown

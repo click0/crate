@@ -231,6 +231,14 @@ int main(int argc, char **argv) {
   ::signal(SIGINT, signalHandler);
   ::signal(SIGTERM, signalHandler);
 
+  // 1.1.155: the config holds the nodes' tokens
+  {
+    struct stat st;
+    if (::stat(configPath.c_str(), &st) == 0 && (st.st_mode & S_IROTH) != 0)
+      std::cerr << "crate-hub: warning: " << configPath << " holds the nodes' tokens and any user can read it"
+                << " — chmod o-r it" << std::endl;
+  }
+
   // Load node configuration
   unsigned pollIntervalSec = 15;
   auto nodes = CrateHub::loadNodes(configPath, &pollIntervalSec);
@@ -291,6 +299,7 @@ int main(int argc, char **argv) {
 
   // Start HTTP server
   httplib::Server srv;
+  srv.set_payload_max_length(64 * 1024);   // 1.1.155: no endpoint takes a body
   CrateHub::registerApiRoutes(srv, store, poller, haSpecs, haThresholdSeconds, retentionHours);
 
   // Serve static web dashboard

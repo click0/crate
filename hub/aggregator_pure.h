@@ -10,6 +10,7 @@
 //
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -49,9 +50,7 @@ std::string renderSummaryJson(const Summary &s);
 // parser. Recognises:
 //   - empty array `[]` → 0
 //   - `[{...},{...}]` → 2
-// Limitation (acceptable here): does not handle bracket characters
-// embedded in strings — the daemon's container-list response uses
-// safe field names. Returns 0 on malformed input.
+// Returns 0 on malformed input.
 unsigned countTopLevelObjects(const std::string &jsonArray);
 
 // 1.1.49: normalise a node's `GET /api/v1/containers` body to the bare
@@ -64,12 +63,28 @@ unsigned countTopLevelObjects(const std::string &jsonArray);
 //   {"status":..,"data":[ ... ]}               -> data
 //   {"status":..,"data":{"jail-information":{"jail":[ ... ]}}} -> jail
 //   {"jail-information":{"jail":[ ... ]}}      -> jail
-// Anything else (non-JSON error page, missing array) -> "[]".
+// Anything else (non-JSON error page, missing array) -> "[]". 1.1.155: so
+// is an array that is not JSON all through: the hub puts it into one
+// document with every other node's.
 std::string extractContainerArray(const std::string &body);
+
+// 1.1.155: `body` is one JSON value and nothing else.
+bool isJson(const std::string &body);
 
 // 1.1.49: "host:port", "[v6]:port", "v6" or "host" -> host + port.
 // Returns false when the port part is not a number 1..65535.
 bool splitHostPort(const std::string &spec, std::string &host, int &port,
                    int defaultPort = 9800);
+
+// 1.1.155: a node's `host:` with its `port:`. A host that names a port
+// ("alpha:9800", "[fd00::5]:9800") keeps it. For an IPv6 address the key
+// was ignored: it was taken for a host with a port, having a ':'.
+std::string joinHostPort(const std::string &host, const std::string &port);
+
+// 1.1.155: whether a request was made on this host by something other
+// than a web page: from loopback, with no header a browser (Origin,
+// Sec-Fetch-Site) or a reverse proxy adds. A proxy that adds none cannot
+// be told from a local client.
+bool fromThisHost(const std::string &remoteAddr, const std::function<bool(const char *)> &hasHeader);
 
 } // namespace AggregatorPure

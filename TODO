@@ -739,18 +739,6 @@ The bhyve/VM track is in TODO2.
   orders from the hub's own view only (hub-side partition → orders
   while the primary is healthy; mitigated because `crate migrate`
   needs the source).
-* (LOW, bug hunt 1.1.71) the datacenter name is not JSON-escaped
-  (datacenter_pure.cpp:59; validateName at :11 is never called;
-  poller.cpp:71): a quote breaks the document, Promise.all (app.js:129)
-  fails and the dashboard is empty, and a crafted name injects an object
-  whose nodes_total app.js:78-81 renders unescaped (config-sourced).
-  extractContainerArray counts [ and { together
-  (aggregator_pure.cpp:79-90). The config file (node tokens) has its
-  mode never checked. /admin/prune's
-  loopback check (api.cpp:231) is no origin check behind a reverse
-  proxy; no set_payload_max_length. crate-hub.8: `schedule` runs `crate
-  migrate` unless --dry-run, and SYNOPSIS lacks -b. `port:` is ignored
-  when the host contains ':' (poller.cpp:65).
 
 === 9. crate-snmpd ===
 

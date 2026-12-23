@@ -6,6 +6,37 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.155] — 2026-12-23
+
+**The `crate-hub` dashboard no longer goes empty because of one node or
+one name (TODO §8 LOW, bug hunt 1.1.71).** The page needs four answers
+from the hub, and one that is not valid JSON left it empty.
+
+- **A node's answer is checked before the hub passes it on.** Only its
+  brackets were counted, so `[{"jid":1]}` or `[foo]` from one node broke
+  `/api/v1/containers` for all of them. Such an answer is a failed poll
+  now: the node keeps its last list, marked stale, and shows the error. A
+  `null` in a valid list stopped the page too.
+- **A datacenter name is any text.** With a quote in it
+  `/api/v1/datacenters` broke. A crafted name in the hub's config could
+  also run a script in the dashboard; its numbers are escaped as well now.
+- `port:` applies to a node whose `host:` is an IPv6 address; it was
+  ignored, and the node was polled on 9800.
+- The hub warns when any user can read its config, which holds the nodes'
+  tokens.
+- `POST /api/v1/admin/prune` refuses a request with a header that a
+  browser or a reverse proxy adds: such requests come from loopback too.
+  A proxy that adds none cannot be told apart, so do not let it pass
+  `/api/v1/admin/` on. A request body is limited to 64 KB.
+- crate-hub.8: `schedule` moves the jail with `crate migrate` unless
+  `--dry-run` is given (it was said to print a recommendation), and `-b`
+  is in the synopsis.
+
+Checked with the hub built on Linux and the dashboard in Chromium, old
+code against new: a quoted and a crafted name, three broken answers, the
+prune headers, a large body, the config warning. The IPv6 port is covered
+by unit tests only. The hub was not run on FreeBSD; CI compiles it there.
+
 ## [1.1.154] — 2026-12-23
 
 **The jail of root's `crate run` is named after its container,
