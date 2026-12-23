@@ -127,55 +127,57 @@ JailInfo createJail(const Spec &spec, const std::string &jailPath, const std::st
     return info;
   }
 
-  // Root path: libjail. jail_setv() is variadic, so the call with the
-  // host UUID / hostid pair (privacy/hostid) and the one without it are
-  // spelled out; a spec without `privacy:` gets exactly the pre-1.1.67
-  // jail, whose host=new copies kern.hostuuid/kern.hostid from the host.
-  const char *hostUuidC = hostuuid.empty() ? nullptr : hostuuid.c_str();
-  const char *hostIdC = hostidDec.empty() ? nullptr : hostidDec.c_str();
+  // Root path: libjail. jail_setv() is variadic: what every jail gets is
+  // spelled out once, and `extra` is the rest — the host UUID / hostid
+  // pair (privacy/hostid; a spec without `privacy:` gets exactly the
+  // pre-1.1.67 jail, whose host=new copies kern.hostuuid/kern.hostid from
+  // the host), the name, FreeBSD 15's descriptor.
+  auto create = [&](int flags, auto... extra) {
+    return ::jail_setv(flags,
+        "path", jailPath.c_str(),
+        "host.hostname", hostname.c_str(),
+        "persist", nullptr,
+        "allow.raw_sockets", optRawSockets,
+        "allow.socket_af", optNet,
+        "allow.sysvipc", optSysvipc,
+        "allow.mount", optZfsMount,
+        "allow.mount.zfs", optZfsMount,
+        "allow.quotas", optAllowQuotas,
+        "allow.set_hostname", optSetHostname,
+        "allow.chflags", optAllowChflags,
+        "allow.mlock", optAllowMlock,
+        "enforce_statfs", optEnforceStatfs,
+        "vnet", nullptr,
+        extra...,
+        nullptr);
+  };
+  auto createWithHost = [&](int flags, auto... extra) {
+    return hostuuid.empty()
+      ? create(flags, extra...)
+      : create(flags, "host.hostuuid", hostuuid.c_str(), "host.hostid", hostidDec.c_str(), extra...);
+  };
+  // 1.1.154: the jail has a name here too, <container>_pid<N> as through
+  // privops. Without one the kernel named it by its jid: `crate list`
+  // showed "16", `crate stop` said "Container 16 stopped". A name another
+  // jail has (one that a run with this pid left, or a tenant's, who names
+  // jails freely) does not stop the run: its jail is named by the jid.
+  auto createNamed = [&](int flags, auto... extra) {
+    int jid = createWithHost(flags, "name", jailName.c_str(), extra...);
+    std::string why = jid == -1 ? jail_errmsg : "";   // the lookup overwrites it
+    if (jid == -1 && JailQuery::getJailByName(jailName)) {
+      WARN("the jail name " << jailName << " is taken: this run's jail is named by its jid")
+      jid = createWithHost(flags, extra...);
+      why = jail_errmsg;
+    }
+    if (jid == -1)
+      ERR("failed to create jail: " << why)
+    return jid;
+  };
 
 #ifdef JAIL_OWN_DESC
   if (Util::getFreeBSDMajorVersion() >= 15) {
     char descBuf[32] = {0};
-    res = hostUuidC
-      ? ::jail_setv(JAIL_CREATE | JAIL_OWN_DESC,
-          "path", jailPath.c_str(),
-          "host.hostname", hostname.c_str(),
-          "host.hostuuid", hostUuidC,
-          "host.hostid", hostIdC,
-          "persist", nullptr,
-          "allow.raw_sockets", optRawSockets,
-          "allow.socket_af", optNet,
-          "allow.sysvipc", optSysvipc,
-          "allow.mount", optZfsMount,
-          "allow.mount.zfs", optZfsMount,
-          "allow.quotas", optAllowQuotas,
-          "allow.set_hostname", optSetHostname,
-          "allow.chflags", optAllowChflags,
-          "allow.mlock", optAllowMlock,
-          "enforce_statfs", optEnforceStatfs,
-          "vnet", nullptr,
-          "desc", descBuf,
-          nullptr)
-      : ::jail_setv(JAIL_CREATE | JAIL_OWN_DESC,
-          "path", jailPath.c_str(),
-          "host.hostname", hostname.c_str(),
-          "persist", nullptr,
-          "allow.raw_sockets", optRawSockets,
-          "allow.socket_af", optNet,
-          "allow.sysvipc", optSysvipc,
-          "allow.mount", optZfsMount,
-          "allow.mount.zfs", optZfsMount,
-          "allow.quotas", optAllowQuotas,
-          "allow.set_hostname", optSetHostname,
-          "allow.chflags", optAllowChflags,
-          "allow.mlock", optAllowMlock,
-          "enforce_statfs", optEnforceStatfs,
-          "vnet", nullptr,
-          "desc", descBuf,
-          nullptr);
-    if (res == -1)
-      ERR("failed to create jail: " << jail_errmsg)
+    res = createNamed(JAIL_CREATE | JAIL_OWN_DESC, "desc", (char *)descBuf);
     info.jid = res;
     info.jailFd = std::atoi(descBuf);
     if (logProgress)
@@ -183,43 +185,7 @@ JailInfo createJail(const Spec &spec, const std::string &jailPath, const std::st
   } else
 #endif
   {
-    res = hostUuidC
-      ? ::jail_setv(JAIL_CREATE,
-          "path", jailPath.c_str(),
-          "host.hostname", hostname.c_str(),
-          "host.hostuuid", hostUuidC,
-          "host.hostid", hostIdC,
-          "persist", nullptr,
-          "allow.raw_sockets", optRawSockets,
-          "allow.socket_af", optNet,
-          "allow.sysvipc", optSysvipc,
-          "allow.mount", optZfsMount,
-          "allow.mount.zfs", optZfsMount,
-          "allow.quotas", optAllowQuotas,
-          "allow.set_hostname", optSetHostname,
-          "allow.chflags", optAllowChflags,
-          "allow.mlock", optAllowMlock,
-          "enforce_statfs", optEnforceStatfs,
-          "vnet", nullptr,
-          nullptr)
-      : ::jail_setv(JAIL_CREATE,
-          "path", jailPath.c_str(),
-          "host.hostname", hostname.c_str(),
-          "persist", nullptr,
-          "allow.raw_sockets", optRawSockets,
-          "allow.socket_af", optNet,
-          "allow.sysvipc", optSysvipc,
-          "allow.mount", optZfsMount,
-          "allow.mount.zfs", optZfsMount,
-          "allow.quotas", optAllowQuotas,
-          "allow.set_hostname", optSetHostname,
-          "allow.chflags", optAllowChflags,
-          "allow.mlock", optAllowMlock,
-          "enforce_statfs", optEnforceStatfs,
-          "vnet", nullptr,
-          nullptr);
-    if (res == -1)
-      ERR("failed to create jail: " << jail_errmsg)
+    res = createNamed(JAIL_CREATE);
     info.jid = res;
   }
   if (logProgress && !hostuuid.empty())
@@ -232,9 +198,8 @@ JailInfo createJail(const Spec &spec, const std::string &jailPath, const std::st
 void removeJail(const JailInfo &info) {
   // 0.9.21: prefer privops `destroy_jail` verb when crated's
   // unix-socket listener is detected. Pass `std::to_string(jid)`
-  // as the name — for kernel-auto-named jails (no explicit
-  // `name=` in jail_setv() above), the FreeBSD kernel uses the
-  // jid as the name, so `jail -r <jid-as-string>` works.
+  // as the name — jail(8) reads an all-digit name as a jid,
+  // whatever the jail is called.
   // Falls back to libjail jail_remove_jd / jail_remove on any
   // missing socket / privops error / non-FreeBSD test build.
   std::string privopsSocket = PrivOpsClient::detectSocketPath();
@@ -298,9 +263,8 @@ RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {
   std::string privopsSocket = PrivOpsClient::detectSocketPath();
   bool privopsActive = !privopsSocket.empty();
 
-  // 1.1.141: the jail's name, the key of its rules in the kernel (on the
-  // direct path crate(1) left the jail named by its jid; through privops
-  // it has a name, and crated keys on it since 1.1.139)
+  // 1.1.141: the jail's name, the key of its rules in the kernel (crated
+  // keys on it since 1.1.139)
   const std::string subject = JailQuery::rctlSubjectOfJid(jid);
   for (auto &lim : spec.limits) {
     if (logProgress) {

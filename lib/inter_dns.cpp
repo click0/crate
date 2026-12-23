@@ -6,6 +6,7 @@
 #include "args.h"
 #include "commands.h"
 #include "jail_query.h"
+#include "run_pure.h"   // 1.1.154: containerNameOfJail
 #include "util.h"
 #include "err.h"
 
@@ -80,7 +81,8 @@ std::vector<InterDnsPure::Entry> collectEntries() {
     // dead. Use the <name> part, and the first ip4 address (jailparam
     // comma-joins arrays, which unbound/hosts would choke on).
     std::string host = InterDnsPure::hostnameFromJailName(j.name);
-    if (host.empty()) host = j.name;
+    // 1.1.154: a jail named by its jid was entered as "16"
+    if (host.empty()) host = RunPure::containerNameOfJail(j.name, j.path);
     if (!InterDnsPure::validateHostname(host).empty()) continue;
     InterDnsPure::Entry e;
     e.name = host;

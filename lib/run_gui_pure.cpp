@@ -2,7 +2,7 @@
 
 #include "run_gui_pure.h"
 #include "spec.h"
-#include "run_pure.h"   // 1.1.107: containerNameOf
+#include "run_pure.h"   // 1.1.107: containerNameOfJail
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -469,7 +469,7 @@ GuiTargetMatch findGuiTarget(const std::vector<Ctx::GuiEntry> &entries, const st
     return true;
   };
   if (level([&](const Ctx::GuiEntry &e) { return e.jailName == target; })) return m;
-  if (level([&](const Ctx::GuiEntry &e) { return RunPure::containerNameOf(e.jailName) == target; })) return m;
+  if (level([&](const Ctx::GuiEntry &e) { return RunPure::containerNameOfJail(e.jailName, e.jailPath) == target; })) return m;
   if (target[0] == ':') {
     const int disp = guiTargetJid(target.substr(1));
     if (disp > 0 || target == ":0")

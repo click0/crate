@@ -6,6 +6,39 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.154] — 2026-12-23
+
+**The jail of root's `crate run` is named after its container,
+`<name>_pid<N>`, as a user's is (TODO §7 LOW, found by 1.1.80).** It was created without a name, and the kernel then names a
+jail by its jid: `crate list` showed "16", `crate stop` said "Container
+16 stopped".
+
+- `crate stop`, `info`, `logs` and the rest take the container name, the
+  jail's name or the jid, as before. A jail that an older crate started
+  and that still runs keeps its number and is found the same ways.
+- When another jail already has the name, the run says so and goes on,
+  and its jail is named by the jid.
+- **A control socket with `pools` now sees these jails.** A pool is read
+  from the jail's name, and a number has none. A container that a pool's
+  user started through such a socket was therefore missing from its list
+  and refused by it. This goes for every jail root runs under a name in
+  that pool (`dev-web` in `dev`), whoever started it: check the names of
+  root's containers if you give out such sockets.
+- A container name with a `.` (`--warm-base … --name my.app`) gives a jail
+  `my_app_pid<N>`: in a jail's name a dot means a jail inside another, so
+  through crated such a run failed. The container is still `my.app`.
+- `crate doctor` finds the jail's pf anchor. It looked for a name no
+  anchor has and always reported the outbound rules as missing.
+- `crate inter-dns` enters such a jail under its container's name; it had
+  been entered under its jid.
+- The smoke check `rootname` covers the name in `jls`, `crate list` and
+  `crate stop`, and a run whose name is taken. Verified in CI (FreeBSD
+  14.4): on 1.1.153 root's jail 1 was named "1"; with the fix it is
+  `smoke_pid1815` in all three, and with the name taken the run starts and
+  its jail has its jid. Not run on FreeBSD: a name with a `.` (it needs
+  ZFS), a socket with `pools`, the `crate doctor` and `inter-dns` changes,
+  and FreeBSD 15, where the jail is made with a descriptor.
+
 ## [1.1.153] — 2026-12-23
 
 **`crate clean` takes the socket directories a killed `crate run` made,

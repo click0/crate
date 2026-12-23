@@ -751,6 +751,11 @@ ATF_TEST_CASE_BODY(gui_target)
   ATF_REQUIRE_EQ(idx("-1"), -1);
   ATF_REQUIRE_EQ(idx("1e3"), -1);
   ATF_REQUIRE_EQ(idx("99999999999"), -1);        // no overflow into some pid
+  // 1.1.154: a container name with a '.', and a jail named by its jid
+  es.push_back(guiEntry(7171, 13, "headless", "my_app_pid7171", "/var/run/crate/0/jail-my.app-44ee44ee"));
+  es.push_back(guiEntry(8181, 14, "headless", "33", "/var/run/crate/0/jail-gimp-55ff55ff"));
+  ATF_REQUIRE_EQ(idx("my.app"), 4);
+  ATF_REQUIRE_EQ(idx("gimp"), 5);
   // an entry from before 1.1.107 has no path: a jid cannot reach it
   es[0].jailPath.clear();
   ATF_REQUIRE_EQ(idx("7", ""), -1);

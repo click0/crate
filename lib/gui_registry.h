@@ -26,7 +26,7 @@ struct GuiEntry {
   std::string xauthFile;
   // 1.1.107: the jail's directory, the optional 9th field (the 8th is
   // then "-" when there is no xauthFile) — how `crate gui focus <jid>`
-  // finds the session of a jail the kernel names by its jid.
+  // finds its session, whatever the jail is called.
   std::string jailPath;
 };
 

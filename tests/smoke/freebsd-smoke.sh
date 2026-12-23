@@ -72,7 +72,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # commit with tests/smoke/repro (check names, one per line: untraced,
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
 # vnetback, counts, cpus, wire, caps, dataplane,
-# stackrules, outbound, killedrun, leftjail) runs those checks the other way
+# stackrules, outbound, killedrun, leftjail, rootname) runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
 # file goes with the fix; release.yml refuses a tree that has it.
@@ -1666,6 +1666,50 @@ vnetback_after() {
 }
 
 # run_and_stop <jails dir> <console log> <run log>: one detached
+# rootname <jid> <pid of its crate run>: 1.1.154 — root's jail has the
+# container's name and the run's pid for a name, as a user's has. Up to
+# 1.1.153 it had none, and the kernel named it by its jid: `crate list`
+# showed "16", `crate stop` said "Container 16 stopped".
+rootname() {
+  _kn=$(jls -j "$1" name)
+  crate list > "$D/list.out" 2>&1 || { cat "$D/list.out"; fail "crate list"; }
+  cat "$D/list.out"
+  echo "jail $1 is named $_kn"
+  case "$_kn" in
+  "$1") vulnerable rootname "root's jail $1 has its jid for a name" ;;
+  "${NAME}_pid$2")
+    grep -q "$_kn" "$D/list.out" || fail "crate list does not show $_kn"
+    fixed rootname ;;
+  *) fail "root's jail $1 is named $_kn, not ${NAME}_pid$2" ;;
+  esac
+}
+
+# takenname: 1.1.154 — another jail has the name the run would give its
+# own (a jail an earlier run with that pid left, say): the run starts all
+# the same, its jail named by the jid. The shell takes the name and
+# becomes the crate run, with the same pid.
+takenname() {
+  say "crate run as root, its jail's name taken"
+  _log=/var/log/crate/$NAME/console.log
+  _had=$(grep -c smoke-ok "$_log") || true
+  more() { [ "$(grep -c smoke-ok "$_log")" -gt "$_had" ]; }
+  nohup /bin/sh -c 'jail -c name="$0_pid$$" path=/ persist && exec crate run -f "$1"' \
+    "$NAME" "$D/$NAME.crate" > "$D/taken.log" 2>&1 &
+  _pid=$!
+  waitfor 300 findjail "/var/run/crate/0/jail-$NAME-" || { cat "$D/taken.log"; fail "no jail when ${NAME}_pid$_pid is taken"; }
+  _kn=$(jls -j "$J" name)
+  echo "jail $J is named $_kn"
+  jls -j "${NAME}_pid$_pid" name || fail "the jail that took ${NAME}_pid$_pid is gone"
+  [ "$_kn" = "$J" ] || fail "jail $J is named $_kn: the name was not taken"
+  waitfor 120 more || { cat "$D/taken.log"; fail "no smoke-ok from jail $J"; }
+  reproing rootname || grep "${NAME}_pid$_pid is taken" "$D/taken.log" || { cat "$D/taken.log"; fail "crate run does not say that the name is taken"; }
+  jail -r "${NAME}_pid$_pid"
+  crate stop "$NAME"
+  waitfor 120 nojail "$J" || fail "jail $J still there 120 s after crate stop"
+  waitfor 120 gone "$_pid" || fail "crate run ($_pid) still running 120 s after the jail went"
+  wait "$_pid" || true
+}
+
 # `crate run`, its jail, its console log, `crate logs`, `crate stop`, and
 # nothing left behind
 run_and_stop() {
@@ -1685,9 +1729,13 @@ run_and_stop() {
   [ "$(id -u)" = 0 ] || quotas "$J"
   [ "$(id -u)" = 0 ] || rctlname "$J"   # 1.1.141
   [ "$(id -u)" = 0 ] || vnetback "$J"
+  [ "$(id -u)" != 0 ] || rootname "$J" "$_pid"   # 1.1.154
 
   say "crate stop $J"
-  crate stop "$J"
+  _jn=$(jls -j "$J" name)
+  crate stop "$J" > "$_out.stop" 2>&1 || { cat "$_out.stop"; fail "crate stop $J"; }
+  cat "$_out.stop"
+  grep -q "Container $_jn stopped" "$_out.stop" || fail "crate stop $J does not say that $_jn stopped"
   waitfor 120 nojail "$J" || fail "jail $J still there 120 s after crate stop"
   [ "$(id -u)" = 0 ] || vnetback_after
   waitfor 120 gone "$_pid" || fail "crate run ($_pid) still running 120 s after the jail went"
@@ -1766,6 +1814,7 @@ root)
   [ "$(id -u)" = 0 ] || fail "root runs as root"
   say "crate run as root"
   run_and_stop /var/run/crate/0 "/var/log/crate/$NAME/console.log" "$D/root.run.log"
+  takenname # 1.1.154
   ;;
 
 crated)
@@ -1850,7 +1899,7 @@ clean)
   ;;
 
 report)
-  for f in "$D"/create.log "$D"/root.run.log "$D"/user/run.log "$D"/crated.log \
+  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/user/run.log "$D"/crated.log \
            /var/log/crate/$NAME/console.log /var/run/crate/*/logs/$NAME/console.log; do
     [ -f "$f" ] || continue
     echo "----- $f"; tail -n 60 "$f"

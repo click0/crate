@@ -318,7 +318,7 @@ SharedDisplayWarnings sharedDisplayWarnings(bool isAutoFlow, bool isWaylandFlow,
 
 // 1.1.107: which GUI session `crate gui <subcommand> <target>` means.
 //   1. the jail's name ("web_pid4242"), exactly;
-//   2. the container name ("web", RunPure::containerNameOf) — two
+//   2. the container name ("web", RunPure::containerNameOfJail) — two
 //      running sessions of one container are ambiguous;
 //   3. ":N" — display N;
 //   4. a number N — the session of the running jail with jid N (the

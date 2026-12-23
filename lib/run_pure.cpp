@@ -71,6 +71,13 @@ std::string jailXnamePidSuffix(long pid) {
   return "_pid" + std::to_string(pid);
 }
 
+std::string jailXname(const std::string &name, long pid) {
+  std::string n = name;
+  for (char &c : n)
+    if (c == '.') c = '_';
+  return n + jailXnamePidSuffix(pid);
+}
+
 bool jailXnameHasPid(const std::string &jailName, long pid) {
   const std::string suffix = jailXnamePidSuffix(pid);
   if (jailName.size() <= suffix.size()) return false;   // needs a non-empty <name>
@@ -186,7 +193,6 @@ std::string ngctlShowName(const std::string &out) {
 
 std::string containerNameOfJail(const std::string &jailName, const std::string &jailPath) {
   const std::string byName = containerNameOf(jailName);
-  if (byName != jailName) return byName;
   // "jail-<name>-<hex>": `crate run` appends Util::randomHex(4), 8 hex digits
   const std::string dir = RuntimePathsPure::crateJailDirName(jailPath);
   const size_t kHex = 8;
@@ -194,9 +200,14 @@ std::string containerNameOfJail(const std::string &jailName, const std::string &
     bool hex = true;
     for (size_t i = dir.size() - kHex; i < dir.size(); i++)
       if (!std::isxdigit((unsigned char)dir[i])) { hex = false; break; }
-    if (hex) return dir.substr(5, dir.size() - 5 - kHex - 1);
+    if (hex) {
+      const std::string byDir = dir.substr(5, dir.size() - 5 - kHex - 1);
+      if (byName == jailName) return byDir;
+      // 1.1.154: "my_app_pid42" in jail-my.app-<hex> is my.app's
+      if (jailXname(byDir, 0) == byName + jailXnamePidSuffix(0)) return byDir;
+    }
   }
-  return jailName;
+  return byName;
 }
 
 bool jailIsContainer(const JailRef &j, const std::string &name, uint32_t ownerUid) {

@@ -193,6 +193,14 @@ bool tenantAnchor(const std::string &rest, std::string &jail, unsigned long &uid
   return true;
 }
 
+bool isAnchorOf(const std::string &rest, const std::string &jailName) {
+  if (jailName.empty()) return false;
+  if (rest == jailName) return true;
+  std::string jail;
+  unsigned long uid = 0;
+  return tenantAnchor(rest, jail, uid) && jail == jailName;
+}
+
 namespace {
 
 std::string csv(const std::vector<unsigned> &v) {

@@ -543,12 +543,6 @@ The bhyve/VM track is in TODO2.
   the registry does not record the addresses. root's `crate gui list`,
   crated's metrics and /api routes read root's registry only — a
   user's sessions are in /var/run/crate/<uid>/ctx-gui-registry.
-* (LOW, found by 1.1.80) the root path creates its jails without a
-  name (run_jail.cpp: no "name" in jail_setv), so the kernel name is
-  the jid: `crate list` shows "16" in the NAME column and `crate stop`
-  says "Container 16 stopped". The rootless path names them
-  <name>_pid<N>. Name root's the same way (1.1.77's chooseContainer
-  already handles both).
 * (LOW, left open by 1.1.81) `crate audit` takes the jail's mounts
   from the host since 1.1.81; interfaces, routes, sockets and
   processes are still read with the jail's own tools and are
