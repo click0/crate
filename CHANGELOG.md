@@ -24,6 +24,13 @@ Killed with -9 it left that directory, and `crate clean` looked only in
   mounted, nothing but sockets in it. The shared socket itself stays.
 - When the mounts are gone as well, as after a crash of the host, only
   the three directories above are looked through (TODO §7).
+- The smoke check `leftjail` covers it. Verified in CI (FreeBSD 14.4): on
+  1.1.152 the directories beside root's and the user's shared socket
+  stayed, and root's for Wayland and sound with another
+  `XDG_RUNTIME_DIR`; with the fix they go, the user's with the user's own
+  `crate clean` too. A live run's, one of another owner and the shared
+  sockets stay. Not run there: `-n` for such a directory, and a path with
+  a symlink in it.
 
 ## [1.1.152] — 2026-12-23
 
