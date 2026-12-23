@@ -149,7 +149,68 @@ ATF_TEST_CASE_BODY(split_host_port_forms) {
   ATF_REQUIRE(!splitHostPort(":9800", h, p));                  // empty host
 }
 
+// 1.1.155: what one node says is JSON or it is "[]"
+ATF_TEST_CASE_WITHOUT_HEAD(container_array_strict);
+ATF_TEST_CASE_BODY(container_array_strict) {
+  using AggregatorPure::extractContainerArray;
+  for (std::string good : {R"([])", R"([ ])", R"([{"jid":1,"a":[1,2,{"b":null}],"c":"\"]}\u00e9\n"}])",
+                           R"([-0, 10, 1.5, 2e+3, 0.1E-2, true, false, null, "", {}])",
+                           "[ { \"a\" :\t1 ,\r\n\"b\" : [ ] } ]", "[\"\xd1\x96\"]"}) {
+    ATF_REQUIRE_EQ(extractContainerArray(good), good);
+    ATF_REQUIRE_EQ(extractContainerArray("{\"status\":\"ok\",\"data\":" + good + "}"), good);
+  }
+  for (std::string bad : {R"([{"jid":1]})", R"([foo])", R"([1,])", R"([,1])", R"([1 2])", R"([{"a"}])",
+                          R"([{"a":}])", R"([{"a":1,}])", R"([{a:1}])", R"([{1:2}])", R"([01])", R"([-])",
+                          R"([1.])", R"([.5])", R"([1e])", R"([+1])", R"([tru])", R"(["\x"])", R"(["\u12g4"])",
+                          R"(["\u12)", R"(["a)", R"([")", R"(["\)", R"([)", R"([1)", R"([1,)", R"([{)",
+                          R"([{"a")", R"([{"a":)", "[\"a\nb\"]", R"([NaN])"}) {
+    ATF_REQUIRE_EQ(extractContainerArray(bad), std::string("[]"));
+    ATF_REQUIRE_EQ(extractContainerArray("{\"status\":\"ok\",\"data\":" + bad + "}"), std::string("[]"));
+  }
+  ATF_REQUIRE(AggregatorPure::isJson(" {\"status\":\"ok\",\"data\":[]}\n"));
+  ATF_REQUIRE(!AggregatorPure::isJson("{\"status\":\"ok\",\"data\":[foo]}"));
+  ATF_REQUIRE(!AggregatorPure::isJson("[] x"));
+  ATF_REQUIRE(!AggregatorPure::isJson(""));
+  ATF_REQUIRE(!AggregatorPure::isJson("<html>"));
+  // deep nesting ends the reading, not the stack
+  ATF_REQUIRE_EQ(extractContainerArray(std::string(60, '[') + std::string(60, ']')),
+                 std::string(60, '[') + std::string(60, ']'));
+  ATF_REQUIRE_EQ(extractContainerArray(std::string(1000000, '[')), std::string("[]"));
+  ATF_REQUIRE_EQ(extractContainerArray(std::string(100000, '[') + std::string(100000, ']')), std::string("[]"));
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(join_host_port);
+ATF_TEST_CASE_BODY(join_host_port) {
+  using AggregatorPure::joinHostPort;
+  ATF_REQUIRE_EQ(joinHostPort("alpha", "9801"), std::string("alpha:9801"));
+  ATF_REQUIRE_EQ(joinHostPort("alpha:9800", "9801"), std::string("alpha:9800"));
+  ATF_REQUIRE_EQ(joinHostPort("fd00::5", "9801"), std::string("[fd00::5]:9801"));
+  ATF_REQUIRE_EQ(joinHostPort("::1", "9801"), std::string("[::1]:9801"));
+  ATF_REQUIRE_EQ(joinHostPort("[fd00::5]", "9801"), std::string("[fd00::5]:9801"));
+  ATF_REQUIRE_EQ(joinHostPort("[fd00::5]:9800", "9801"), std::string("[fd00::5]:9800"));
+  std::string h; int p = 0;
+  ATF_REQUIRE(AggregatorPure::splitHostPort(joinHostPort("fd00::5", "9801"), h, p));
+  ATF_REQUIRE_EQ(h, std::string("fd00::5"));
+  ATF_REQUIRE_EQ(p, 9801);
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(from_this_host);
+ATF_TEST_CASE_BODY(from_this_host) {
+  auto with = [](const std::string &addr, const std::string &header) {
+    return AggregatorPure::fromThisHost(addr, [&](const char *h) { return header == h; });
+  };
+  ATF_REQUIRE(with("127.0.0.1", ""));
+  ATF_REQUIRE(with("::1", ""));
+  ATF_REQUIRE(!with("10.0.0.1", ""));
+  ATF_REQUIRE(!with("", ""));
+  for (auto h : {"Origin", "Sec-Fetch-Site", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "Via"})
+    ATF_REQUIRE(!with("127.0.0.1", h));
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, container_array_strict);
+  ATF_ADD_TEST_CASE(tcs, join_host_port);
+  ATF_ADD_TEST_CASE(tcs, from_this_host);
   ATF_ADD_TEST_CASE(tcs, summarise_empty);
   ATF_ADD_TEST_CASE(tcs, summarise_mixed_reachability);
   ATF_ADD_TEST_CASE(tcs, summarise_unreachable_count_excluded_from_total);

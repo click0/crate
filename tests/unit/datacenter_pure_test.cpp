@@ -13,28 +13,6 @@ using DatacenterPure::DcView;
 using DatacenterPure::canonicalName;
 using DatacenterPure::groupAndSummarise;
 using DatacenterPure::renderJson;
-using DatacenterPure::validateName;
-
-// --- validateName ---
-
-ATF_TEST_CASE_WITHOUT_HEAD(name_typical_accepted);
-ATF_TEST_CASE_BODY(name_typical_accepted) {
-  ATF_REQUIRE_EQ(validateName("dc1"),       std::string());
-  ATF_REQUIRE_EQ(validateName("default"),   std::string());
-  ATF_REQUIRE_EQ(validateName("eu-west-1"), std::string());
-  ATF_REQUIRE_EQ(validateName("us.east"),   std::string());
-  ATF_REQUIRE_EQ(validateName(std::string(32, 'a')), std::string());
-}
-
-ATF_TEST_CASE_WITHOUT_HEAD(name_invalid_rejected);
-ATF_TEST_CASE_BODY(name_invalid_rejected) {
-  ATF_REQUIRE(!validateName("").empty());
-  ATF_REQUIRE(!validateName(std::string(33, 'a')).empty());
-  ATF_REQUIRE(!validateName("foo bar").empty());
-  ATF_REQUIRE(!validateName("foo/bar").empty());
-  ATF_REQUIRE(!validateName("foo;rm").empty());
-  ATF_REQUIRE(!validateName("foo$bar").empty());
-}
 
 // --- canonicalName ---
 
@@ -146,9 +124,18 @@ ATF_TEST_CASE_BODY(render_json_multiple_dcs_comma_separated) {
   ATF_REQUIRE(j.back()  == ']');
 }
 
+// 1.1.155: a name is any text
+ATF_TEST_CASE_WITHOUT_HEAD(render_json_name_escaped);
+ATF_TEST_CASE_BODY(render_json_name_escaped) {
+  auto j = renderJson({{"eu \"west\"\\\n", 1, 1, 0, 0}});
+  ATF_REQUIRE(j.find(R"({"name":"eu \"west\"\\\n","nodes_total":1,)") != std::string::npos);
+  j = renderJson({{R"(x"},{"name":"y)", 1, 1, 0, 0}});
+  ATF_REQUIRE(j.find("},{") != std::string::npos);            // in the string only
+  ATF_REQUIRE_EQ(AggregatorPure::countTopLevelObjects(j), 1u);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
-  ATF_ADD_TEST_CASE(tcs, name_typical_accepted);
-  ATF_ADD_TEST_CASE(tcs, name_invalid_rejected);
+  ATF_ADD_TEST_CASE(tcs, render_json_name_escaped);
   ATF_ADD_TEST_CASE(tcs, canonical_empty_becomes_default);
   ATF_ADD_TEST_CASE(tcs, group_empty_input);
   ATF_ADD_TEST_CASE(tcs, group_single_dc);

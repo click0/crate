@@ -62,8 +62,8 @@ std::vector<NodeConfig> loadNodes(const std::string &configPath,
         NodeConfig nc;
         nc.host = n["host"].as<std::string>();
         // Documented `port:` key (crate-hub.8) — folded into host:port.
-        if (n["port"] && nc.host.find(':') == std::string::npos)
-          nc.host += ":" + n["port"].as<std::string>();
+        if (n["port"])
+          nc.host = AggregatorPure::joinHostPort(nc.host, n["port"].as<std::string>());   // 1.1.155
         nc.name = n["name"].as<std::string>(nc.host);
         nc.tlsCert = n["tls_cert"].as<std::string>("");
         nc.tlsKey = n["tls_key"].as<std::string>("");
@@ -223,6 +223,10 @@ void Poller::pollNode(const NodeConfig &node, NodeStatus &status) {
     int ctStatus = 0;
     std::string ctBody, ctErr;
     bool ctOk = hostOk && fetch(*cli, "/api/v1/containers", ctStatus, ctBody, ctErr) && ctStatus == 200;
+    if (ctOk && !AggregatorPure::isJson(ctBody)) {   // 1.1.155
+      ctOk = false;
+      ctErr = "/api/v1/containers: the answer is not JSON";
+    }
     std::string hostInfoCopy, containersCopy;
     bool reachable = false;
     long count = -1;

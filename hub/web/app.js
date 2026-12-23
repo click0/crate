@@ -75,10 +75,10 @@ function renderDatacenters(dcs) {
   body.innerHTML = dcs.map(d => `
     <tr>
       <td><strong>${escapeHtml(d.name)}</strong></td>
-      <td>${d.nodes_total}</td>
-      <td class="status-ok">${d.nodes_reachable}</td>
-      <td class="${d.nodes_down ? 'status-error' : 'muted'}">${d.nodes_down}</td>
-      <td>${d.containers_total}</td>
+      <td>${escapeHtml(d.nodes_total)}</td>
+      <td class="status-ok">${escapeHtml(d.nodes_reachable)}</td>
+      <td class="${d.nodes_down ? 'status-error' : 'muted'}">${escapeHtml(d.nodes_down)}</td>
+      <td>${escapeHtml(d.containers_total)}</td>
     </tr>`).join('');
 }
 
@@ -97,6 +97,7 @@ function renderContainers(grouped) {
     } catch (_) { /* ignore */ }
     if (!Array.isArray(containers)) continue;
     for (const c of containers) {
+      if (!c || typeof c !== 'object') continue;   // 1.1.155: a node's [null] stopped the page
       // 1.1.114: crated lists crate jails with `container` (the container
       // name), `name` (the kernel's jail name, unique), `ipv4` / `ipv6`
       // (a vnet jail's own addresses). Before, it passed `jls --libxo

@@ -2,6 +2,8 @@
 
 #include "aggregator_pure.h"
 
+#include <cctype>
+#include <cstring>
 #include <sstream>
 
 namespace AggregatorPure {
@@ -74,19 +76,80 @@ unsigned countTopLevelObjects(const std::string &json) {
 
 namespace {
 
-// Position just past the matching ']' of the array starting at `open`
-// (json[open] == '['), honouring strings. npos when unbalanced.
-size_t arrayEnd(const std::string &json, size_t open) {
-  int depth = 0; bool inStr = false, esc = false;
-  for (size_t i = open; i < json.size(); i++) {
-    char c = json[i];
-    if (esc) { esc = false; continue; }
-    if (inStr) { if (c == '\\') esc = true; else if (c == '"') inStr = false; continue; }
-    if (c == '"') { inStr = true; continue; }
-    if (c == '[' || c == '{') depth++;
-    else if (c == ']' || c == '}') { depth--; if (depth == 0) return i + 1; }
+// 1.1.155: position just past the JSON value that starts at `i` (RFC 8259,
+// nested at most kMaxDepth), npos when it is none. Up to 1.1.154 only
+// the brackets were counted, '[' and '{' as one: `[{"jid":1]}` and `[foo]`
+// from one node went as they were into the hub's answer for all of them.
+constexpr int kMaxDepth = 64;
+
+size_t skipWs(const std::string &j, size_t i) {
+  while (i < j.size() && (j[i] == ' ' || j[i] == '\t' || j[i] == '\n' || j[i] == '\r')) i++;
+  return i;
+}
+
+size_t stringEnd(const std::string &j, size_t i) {
+  for (i++; i < j.size(); i++) {
+    const unsigned char c = (unsigned char)j[i];
+    if (c == '"') return i + 1;
+    if (c < 0x20) return std::string::npos;
+    if (c != '\\') continue;
+    if (++i >= j.size()) break;
+    if (j[i] == 'u') {
+      for (int k = 0; k < 4; k++)
+        if (++i >= j.size() || !std::isxdigit((unsigned char)j[i])) return std::string::npos;
+    } else if (!std::strchr("\"\\/bfnrt", j[i]) || j[i] == '\0') {
+      return std::string::npos;
+    }
   }
   return std::string::npos;
+}
+
+size_t numberEnd(const std::string &j, size_t i) {
+  auto digits = [&j](size_t &p) {
+    const size_t from = p;
+    while (p < j.size() && j[p] >= '0' && j[p] <= '9') p++;
+    return p > from;
+  };
+  if (i < j.size() && j[i] == '-') i++;
+  if (i < j.size() && j[i] == '0') i++;
+  else if (!digits(i)) return std::string::npos;
+  if (i < j.size() && j[i] == '.' && !digits(++i)) return std::string::npos;
+  if (i < j.size() && (j[i] == 'e' || j[i] == 'E')) {
+    i++;
+    if (i < j.size() && (j[i] == '+' || j[i] == '-')) i++;
+    if (!digits(i)) return std::string::npos;
+  }
+  return i;
+}
+
+size_t valueEnd(const std::string &j, size_t i, int depth = 0) {
+  constexpr size_t bad = std::string::npos;
+  if (i >= j.size() || depth > kMaxDepth) return bad;
+  for (const char *w : {"true", "false", "null"})
+    if (j.compare(i, std::strlen(w), w) == 0) return i + std::strlen(w);
+  if (j[i] == '"') return stringEnd(j, i);
+  if (j[i] != '[' && j[i] != '{') return numberEnd(j, i);
+  const bool object = j[i] == '{';
+  const char close = object ? '}' : ']';
+  i = skipWs(j, i + 1);
+  if (i < j.size() && j[i] == close) return i + 1;
+  for (;;) {
+    if (object) {
+      if (i >= j.size() || j[i] != '"') return bad;
+      i = stringEnd(j, i);
+      if (i == bad) return bad;
+      i = skipWs(j, i);
+      if (i >= j.size() || j[i] != ':') return bad;
+      i = skipWs(j, i + 1);
+    }
+    i = valueEnd(j, i, depth + 1);
+    if (i == bad) return bad;
+    i = skipWs(j, i);
+    if (i >= j.size()) return bad;
+    if (j[i] == close) return i + 1;
+    if (j[i] != ',') return bad;
+    i = skipWs(j, i + 1);
+  }
 }
 
 // Value start after `"key":` at or after `from`; npos when absent.
@@ -103,12 +166,17 @@ size_t valueAfterKey(const std::string &json, const std::string &key, size_t fro
 
 std::string arrayAt(const std::string &json, size_t p) {
   if (p == std::string::npos || p >= json.size() || json[p] != '[') return {};
-  size_t e = arrayEnd(json, p);
+  size_t e = valueEnd(json, p);
   if (e == std::string::npos) return {};
   return json.substr(p, e - p);
 }
 
 } // namespace
+
+bool isJson(const std::string &body) {
+  const size_t e = valueEnd(body, skipWs(body, 0));
+  return e != std::string::npos && skipWs(body, e) == body.size();
+}
 
 std::string extractContainerArray(const std::string &body) {
   size_t a = 0;
@@ -164,6 +232,25 @@ bool splitHostPort(const std::string &spec, std::string &host, int &port, int de
     if (v < 1 || v > 65535) return false;
     port = (int)v;
   }
+  return true;
+}
+
+std::string joinHostPort(const std::string &host, const std::string &port) {
+  const size_t first = host.find(':');
+  if (first == std::string::npos)
+    return host + ":" + port;
+  if (host[0] == '[')                                    // [v6] or [v6]:port
+    return host.back() == ']' ? host + ":" + port : host;
+  if (first != host.rfind(':'))                          // a bare IPv6 address
+    return "[" + host + "]:" + port;
+  return host;                                           // host:port
+}
+
+bool fromThisHost(const std::string &remoteAddr, const std::function<bool(const char *)> &hasHeader) {
+  if (remoteAddr != "127.0.0.1" && remoteAddr != "::1") return false;
+  for (const char *h : {"Origin", "Sec-Fetch-Site", "Forwarded", "X-Forwarded-For",
+                        "X-Forwarded-Host", "X-Real-IP", "Via"})
+    if (hasHeader(h)) return false;
   return true;
 }
 

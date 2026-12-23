@@ -10,7 +10,7 @@
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
 .\"
-.Dd May 3, 2026
+.Dd December 23, 2026
 .Dt CRATE-HUB 8
 .Os
 .Sh NAME
@@ -21,9 +21,19 @@
 .Op Fl f
 .Op Fl c Ar config
 .Op Fl p Ar port
+.Op Fl b Ar address
 .Op Fl w Ar webdir
 .Nm
 .Fl V
+.Nm
+.Cm schedule
+.Ar jail
+.Fl Fl from Ar host : Ns Ar port
+.Fl Fl from-token-file Ar path
+.Fl Fl to-token-file Ar path
+.Op Fl Fl current Ar node
+.Op Fl Fl hub-url Ar url
+.Op Fl Fl dry-run
 .Sh DESCRIPTION
 .Nm
 polls
@@ -73,9 +83,21 @@ and exit.
 .El
 .Pp
 .Nm Cm schedule
-.Op Ar args
-runs the placement recommendation once and prints it
-.Pq same logic as Pa /api/v1/scheduling/least-loaded .
+asks a running hub
+.Pq Fl Fl hub-url , default Pa http://localhost:9810
+for the least-loaded node
+.Pq Pa /api/v1/scheduling/least-loaded
+and
+.Em moves the jail there :
+it runs
+.Ic crate migrate
+with the two admin-token files.
+With
+.Fl Fl dry-run
+it prints the command and runs nothing.
+With
+.Fl Fl current Ar node
+the jail stays when that node is the answer.
 .Sh ENDPOINTS
 .Bl -tag -width "POST /api/v1/admin/prune                  "
 .It GET Pa /healthz
@@ -115,7 +137,10 @@ Drop store entries older than
 .Va retention_hours
 .Pq 48 before 1.1.114 ;
 the poller does it every hour by itself.
-Accepted from loopback only.
+Accepted from loopback only, and
+.Pq since 1.1.155
+not with a header that a browser or a reverse proxy adds
+.Pq Li Origin , Sec-Fetch-Site , Forwarded , X-Forwarded-For , X-Forwarded-Host , X-Real-IP , Via .
 .El
 .Pp
 Node entries in
@@ -126,6 +151,10 @@ carry
 .Va stale: true
 when the last poll failed and the container list shown is the previous
 good snapshot.
+An answer that is not valid JSON is a failed poll
+.Pq since 1.1.155 ;
+before, one such node broke the answer for all of them, and the
+dashboard was empty.
 .Ss Polling and the store
 Each node is polled on its own schedule, by its own thread: every
 request has a 5 s connection timeout, a 10 s read timeout, a 20 s
@@ -182,6 +211,14 @@ ha:
       partners: [beta]
 .Ed
 .Pp
+.Va datacenter
+is a label, any text; without one a node is in
+.Dq default .
+.Va port
+applies unless
+.Va host
+names a port itself.
+.Pp
 The node's server certificate is always verified when TLS is used
 .Pq against Va ca_cert when set, else the system store .
 Without
@@ -199,6 +236,15 @@ trusted operators can reach.
 exposes node host:port values and last-error strings;
 .Pa /api/v1/admin/prune
 is accepted from loopback only.
+A reverse proxy on the same host also connects from loopback: one that
+adds none of the headers listed above should not pass
+.Pa /api/v1/admin/
+on.
+.Pp
+The configuration file holds the nodes' tokens; the hub warns when any
+user can read it
+.Pq since 1.1.155 .
+.Pp
 The dashboard is read-only and holds no token
 .Pq since 1.1.115 .
 .Sh WEB DASHBOARD

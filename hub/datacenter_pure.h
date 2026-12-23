@@ -43,16 +43,6 @@ struct DcSummary {
   unsigned containersTotal = 0;
 };
 
-// Validate a datacenter name. Used at config-load time so a
-// typo doesn't silently route a node into a phantom DC.
-//   - non-empty, ≤ 32 chars
-//   - allowed: [A-Za-z0-9._-]
-//   - reserved: nothing right now (we accept "default" since that's
-//     the implicit fallback and operators may want to make it
-//     explicit).
-// Returns "" on success.
-std::string validateName(const std::string &name);
-
 // Map an empty `datacenter:` string to the default sentinel name
 // the hub uses internally. Centralises the "no-DC = default"
 // convention so the runtime and tests agree.
@@ -71,7 +61,9 @@ std::vector<DcSummary> groupAndSummarise(const std::vector<DcView> &views);
 //     ...
 //   ]
 //
-// Field order is stable for diff-friendly responses.
+// Field order is stable for diff-friendly responses. The name is any
+// text the config has (1.1.155: escaped; a quote in it broke the
+// document, and with it the dashboard).
 std::string renderJson(const std::vector<DcSummary> &dcs);
 
 } // namespace DatacenterPure
