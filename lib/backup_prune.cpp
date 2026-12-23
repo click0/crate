@@ -17,6 +17,8 @@
 #include <rang.hpp>
 
 #include <sys/stat.h>
+#include <errno.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <filesystem>
@@ -124,18 +126,20 @@ bool backupPruneCrate(const Args &args) {
                  " --delete-orphans to remove)"
               << rang::style::reset << std::endl;
 
+  unsigned failed = 0;
   for (const auto &name : decision.remove) {
     if (args.backupPruneDryRun) {
       std::cout << "  - would remove: " << name << std::endl;
+    // 1.1.156: unlink(2) itself. Util::Fs::unlink clears the file's flags
+    // on EPERM, so a backup under `chflags schg` went like any other.
+    } else if (::unlink((args.backupPruneDir + "/" + name).c_str()) == 0 || errno == ENOENT) {
+      std::cout << "  - removed: " << name << std::endl;
     } else {
-      try {
-        Util::Fs::unlink(args.backupPruneDir + "/" + name);
-        std::cout << "  - removed: " << name << std::endl;
-      } catch (const std::exception &ex) {
-        std::cerr << rang::fg::red
-                  << "  ! failed to remove " << name << ": " << ex.what()
-                  << rang::style::reset << std::endl;
-      }
+      const std::string why = strerror(errno);
+      failed++;
+      std::cerr << rang::fg::red
+                << "  ! failed to remove " << name << ": " << why
+                << rang::style::reset << std::endl;
     }
   }
 
@@ -145,5 +149,9 @@ bool backupPruneCrate(const Args &args) {
               << rang::style::reset << std::endl;
   }
 
-  return true;
+  // 1.1.156: cron and scripts see it (the exit status was 0)
+  if (failed > 0)
+    std::cerr << rang::fg::red << "backup-prune: " << failed << " of " << decision.remove.size()
+              << " file(s) could not be removed" << rang::style::reset << std::endl;
+  return failed == 0;
 }

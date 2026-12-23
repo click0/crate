@@ -311,27 +311,28 @@ std::vector<SnapshotInfo> listSnapshots(const std::string &dataset) {
   }
 #endif
 
-  // Fallback: zfs list -t snapshot -H -o name,used,refer,creation -r <dataset>
-  try {
-    auto output = Util::execCommandGetOutput(
-      {CRATE_PATH_ZFS, "list", "-t", "snapshot", "-H",
-       "-o", "name,used,refer,creation", "-r", dataset},
-      "list ZFS snapshots");
-    std::istringstream is(output);
-    std::string line;
-    while (std::getline(is, line)) {
-      if (line.empty()) continue;
-      std::istringstream ls(line);
-      SnapshotInfo info;
-      ls >> info.name >> info.used >> info.refer;
-      std::getline(ls, info.creation);
-      // trim leading whitespace
-      auto pos = info.creation.find_first_not_of(" \t");
-      if (pos != std::string::npos)
-        info.creation = info.creation.substr(pos);
-      result.push_back(info);
-    }
-  } catch (...) {}
+  // Fallback: zfs(8). 1.1.156: `-d 1`, the dataset's own snapshots, as
+  // libzfs gives them above — `-r` listed those of every dataset below it
+  // too. And a failure is thrown: it read as "no snapshots", for a dataset
+  // that does not exist as well.
+  auto output = Util::execCommandGetOutput(
+    {CRATE_PATH_ZFS, "list", "-t", "snapshot", "-H",
+     "-o", "name,used,refer,creation", "-d", "1", dataset},
+    "list ZFS snapshots");
+  std::istringstream is(output);
+  std::string line;
+  while (std::getline(is, line)) {
+    if (line.empty()) continue;
+    std::istringstream ls(line);
+    SnapshotInfo info;
+    ls >> info.name >> info.used >> info.refer;
+    std::getline(ls, info.creation);
+    // trim leading whitespace
+    auto pos = info.creation.find_first_not_of(" \t");
+    if (pos != std::string::npos)
+      info.creation = info.creation.substr(pos);
+    result.push_back(info);
+  }
 
   return result;
 }

@@ -6,6 +6,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.156] — 2026-12-23
+
+**`crate backup-prune` fails when a file stays, and `crate snapshot list`
+shows only the dataset's own snapshots (TODO §7 LOW, bug hunt 1.1.71).**
+
+- `crate backup-prune` exits with 1 when it could not delete a file, so
+  cron or a script sees it. It printed the error and exited with 0. The
+  other files are still deleted.
+- **It leaves a backup under `chflags schg` alone.** It took the flag off
+  and deleted the file. Such a file is now one that could not be deleted:
+  while the retention rule wants it gone, each prune exits with 1.
+- `crate snapshot list DATASET` showed the snapshots of every dataset
+  below it as well. The same went for `GET
+  /api/v1/containers/:name/snapshots`.
+- For a dataset that does not exist, or when zfs(8) fails, `snapshot list`
+  said "No snapshots found" and exited with 0; it fails now, and the API
+  answers 500.
+- The third part of that TODO item, a jail left when its run fails right
+  after creating it, was fixed by 1.1.124.
+- The smoke checks `prune` and `snaplist` cover this; the second makes a
+  ZFS pool in a file. Verified in CI (FreeBSD 14.4): on 1.1.155 the exit
+  status was 0 with a file left in a read-only directory, the immutable
+  file went, and `a@one` came with `a/b@two`; with the fix none of it. Not
+  run there: the API's list.
+
 ## [1.1.155] — 2026-12-23
 
 **The `crate-hub` dashboard no longer goes empty because of one node or
