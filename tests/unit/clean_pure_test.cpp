@@ -87,6 +87,23 @@ ATF_TEST_CASE_BODY(left_mounts) {
   ATF_REQUIRE(!isUnder("/ab", "/a") && !isUnder("/", "/a") && !isUnder("/a", ""));
 }
 
+ATF_TEST_CASE_WITHOUT_HEAD(socket_dir_shown);
+ATF_TEST_CASE_BODY(socket_dir_shown) {
+  const std::string on = "/var/run/crate/0/jail-web-0badcafe/srv/.crate-sock-db.sock";
+  auto shown = [&on](const std::string &type, const std::string &from) {
+    return socketDirShown({type, on, from, "1"});
+  };
+  ATF_REQUIRE_EQ(shown("nullfs", "/srv/db/.crate-sock-aB3dE6gH"), std::string("/srv/db/.crate-sock-aB3dE6gH"));
+  ATF_REQUIRE_EQ(shown("nullfs", "/run/user/1001/crate-au-aB3dE6gH/"), std::string("/run/user/1001/crate-au-aB3dE6gH"));
+  ATF_REQUIRE_EQ(shown("nullfs", "/srv/db"), std::string());
+  ATF_REQUIRE_EQ(shown("nullfs", "/srv/db/.crate-sock-db.sock"), std::string());
+  ATF_REQUIRE_EQ(shown("nullfs", ".crate-sock-aB3dE6gH"), std::string());
+  ATF_REQUIRE_EQ(shown("nullfs", ""), std::string());
+  ATF_REQUIRE_EQ(shown("tmpfs", "/srv/db/.crate-sock-aB3dE6gH"), std::string());
+  // crated's mirror of a mount for a socket named "aB3dE6gH"
+  ATF_REQUIRE_EQ(shown("nullfs", "/var/run/crate/1001/jail-web-0badcafe/srv/.crate-sock-aB3dE6gH"), std::string());
+}
+
 ATF_TEST_CASE_WITHOUT_HEAD(leaf_of);
 ATF_TEST_CASE_BODY(leaf_of) {
   ATF_REQUIRE_EQ(leafOf("/run/user/1001/crate-au-AbCdEfGh"), std::string("crate-au-AbCdEfGh"));
@@ -102,5 +119,6 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, jail_fate);
   ATF_ADD_TEST_CASE(tcs, socket_dir_names);
   ATF_ADD_TEST_CASE(tcs, left_mounts);
+  ATF_ADD_TEST_CASE(tcs, socket_dir_shown);
   ATF_ADD_TEST_CASE(tcs, leaf_of);
 }

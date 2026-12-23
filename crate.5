@@ -1465,9 +1465,14 @@ A host X server that restarts has a new socket: restart the jail.
 The directories these sockets are handed over in go when the run ends.
 Those of a run that was killed go with
 .Cm crate clean
-.Pq since 1.1.151 ,
-run with the same
-.Ev XDG_RUNTIME_DIR .
+.Pq since 1.1.151 .
+Where they are is read from what the run left mounted (since 1.1.153);
+when nothing is mounted any more, as after a crash of the host, only
+.Ev XDG_RUNTIME_DIR ,
+.Pa /tmp/.X11-unix
+and
+.Pa /var/run
+are looked through.
 .Pp
 The jail's
 .Ev DISPLAY ,
@@ -1619,6 +1624,9 @@ container-side path must resolve inside the container's root \(em a
 value that escapes it
 .Pq e.g.\& with Ql ..
 is rejected.
+The directory goes when the run ends; that of a killed run goes with
+.Cm crate clean
+.Pq since 1.1.153 .
 .It Sy socket_proxy/proxy
 List of proxy entries with
 .Sy host , jail , direction

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "clean_pure.h"
+#include "runtime_paths_pure.h"   // 1.1.153: crateJailRootOf
 
 namespace CleanPure {
 
@@ -42,6 +43,13 @@ bool isSocketDirName(const std::string &name) {
     if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return false;
   }
   return true;
+}
+
+std::string socketDirShown(const Util::Fs::MountEntry &m) {
+  if (m.fstype != "nullfs" || m.from.empty() || m.from[0] != '/' || !isSocketDirName(leafOf(m.from)) ||
+      !RuntimePathsPure::crateJailRootOf(m.from).empty())
+    return "";
+  return withoutTrailingSlash(m.from);
 }
 
 std::string withoutTrailingSlash(std::string path) {

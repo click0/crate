@@ -1355,11 +1355,17 @@ killedrun() {
 # socket directories), which held the jail's directory until root unmounted
 # it by hand. A busy mount, one crate does not make and the host's side of a
 # share must stay.
+# 1.1.153: and the directory .crate-sock-* a run makes beside a socket it
+# shares (socket_proxy/share), wherever that is; crate clean looked in
+# XDG_RUNTIME_DIR, /tmp/.X11-unix and /var/run only.
 leftjail() {
   _u=$D/user/lj _x=$D/user/lj/xdg _ltook= _lbad=
   say "the jail, the mounts and the socket directories of a killed crate run"
   sudo -n true 2> /dev/null || fail "the leftjail check needs sudo -n for the host side"
-  mkdir -p "$_u/share"
+  # the user's socket: crated mounts for a user what is in the user's own
+  # directory (or home), not /var/tmp
+  _us=/var/run/crate/$(id -u)/ljsock
+  mkdir -p "$_u/share" "$_u/svc" "$_us"
   echo keep > "$_u/share/file"   # 1.1.152: what a mount shows is not crate clean's
   cat > "$_u/smokegui.yml" <<EOF
 base:
@@ -1376,24 +1382,56 @@ dirs:
         - [/mnt/share, $_u/share, rw]
 tmpfs:
     - /scratch
+socket_proxy:
+    share:
+        - $_u/svc/host.sock
 EOF
   sudo -n crate create -s "$_u/smokegui.yml" -o "$_u/smokegui.crate" > "$_u/create.log" 2>&1 ||
     { tail -n 20 "$_u/create.log"; fail "crate create of the gui crate"; }
+  # the user's, with a socket of the user's
+  cat > "$_u/smokesock.yml" <<EOF
+base:
+    keep:
+        - /bin/sh
+        - /bin/sleep
+run:
+    command: "/bin/sh -c 'echo smoke-ok; exec /bin/sleep 900'"
+socket_proxy:
+    share:
+        - $_us/user.sock
+EOF
+  sudo -n crate create -s "$_u/smokesock.yml" -o "$_u/smokesock.crate" > "$_u/create.log" 2>&1 ||
+    { tail -n 20 "$_u/create.log"; fail "crate create of the socket crate"; }
+  sudo -n chmod 0644 "$_u/smokesock.crate"
+  # a socket gets its directory's group, and crated sets
+  # security.bsd.hardlink_check_gid
+  chgrp "$(id -g)" "$_us"
   sudo -n mkdir -p -m 0700 "$_x"
   sudo -n mkdir -m 0700 "$_x/pulse" "$_x/crate-wl-mine"   # the last: no name crate gives
   sudo -n nc -l -k -d -U "$_x/wayland-0" > /dev/null 2>&1 &
   sudo -n nc -l -k -d -U "$_x/pulse/native" > /dev/null 2>&1 &
-  waitfor 10 sudo -n test -S "$_x/pulse/native" && waitfor 10 sudo -n test -S "$_x/wayland-0" ||
-    fail "no sockets in $_x"
+  sudo -n nc -l -k -d -U "$_u/svc/host.sock" > /dev/null 2>&1 &
+  nc -l -k -d -U "$_us/user.sock" > /dev/null 2>&1 &
+  waitfor 10 sudo -n test -S "$_x/pulse/native" && waitfor 10 sudo -n test -S "$_x/wayland-0" &&
+    waitfor 10 test -S "$_u/svc/host.sock" && waitfor 10 test -S "$_us/user.sock" ||
+    fail "no sockets in $_x, $_u/svc or $_us"
   # socks: the directories crate made there, in _sd, their number in _sn
   socks() {
     _sd=$(sudo -n ls "$_x" | grep -E '^crate-(wl|wlraw|au)-[0-9A-Za-z]{8}$' | tr '\n' ' ') || true
     _sn=$(echo "$_sd" | wc -w | tr -d ' ')
   }
+  # shared <directory>: the ones beside the shared socket there: _hd, their
+  # number in _hn
+  shared() {
+    _hd=$(ls -A "$1" | grep -E '^\.crate-sock-[0-9A-Za-z]{8}$' | tr '\n' ' ') || true
+    _hn=$(echo "$_hd" | wc -w | tr -d ' ')
+  }
+  # lclean: with _xd as XDG_RUNTIME_DIR
+  _xd=$_x
   lclean() {
-    sudo -n env XDG_RUNTIME_DIR="$_x" crate clean "$@" > "$_u/clean.log" 2>&1 ||
+    sudo -n env XDG_RUNTIME_DIR="$_xd" crate clean "$@" > "$_u/clean.log" 2>&1 ||
       { cat "$_u/clean.log"; fail "crate clean $*"; }
-    grep -e ' jail ' -e 'crate-[wa]' -e mount "$_u/clean.log" || true
+    grep -e ' jail ' -e 'crate-[was]' -e mount "$_u/clean.log" || true
   }
   # lkill <crate file>: its run is killed; a process stays in jail $J
   lkill() {
@@ -1440,12 +1478,15 @@ EOF
   mounts smokegui
   echo "$_mn mounts: $(echo "$_mm" | tr '\n' ' ')"
   _m0=$_mn
-  [ "$_m0" -ge 5 ] || fail "$_m0 mounts of jail $J, not 5 or more (dev, share, scratch, two of sockets)"
+  [ "$_m0" -ge 6 ] || fail "$_m0 mounts of jail $J, not 6 or more (dev, share, scratch, three of sockets)"
+  shared "$_u/svc"
+  [ "$_hn" = 1 ] || fail "$_hn directories .crate-sock-* in $_u/svc, not 1"
   sleep 11   # crate clean leaves what is younger than 10 s
   lclean
   socks
   mounts smokegui
-  [ "$_sn" = 2 ] && [ "$_mn" = "$_m0" ] && ! nojail "$J" || _lbad="$_lbad live-run($_mn,$_sn)"
+  shared "$_u/svc"
+  [ "$_sn$_hn" = 21 ] && [ "$_mn" = "$_m0" ] && ! nojail "$J" || _lbad="$_lbad live-run($_mn,$_sn,$_hn)"
   lkill 'smokegui\.crate'
   lclean
   mounts smokegui
@@ -1455,45 +1496,54 @@ EOF
   ! nojail "$J" || _lbad="$_lbad dry-run-jail"
   mounts smokegui
   socks
-  [ "$_mn" = "$_m0" ] && [ "$_sn" = 2 ] || _lbad="$_lbad dry-run($_mn,$_sn)"
-  # one crate clean takes all of it
+  shared "$_u/svc"
+  [ "$_mn" = "$_m0" ] && [ "$_sn$_hn" = 21 ] || _lbad="$_lbad dry-run($_mn,$_sn,$_hn)"
+  # one crate clean takes all of it. 1.1.153: also with another
+  # XDG_RUNTIME_DIR than the run had
+  _xd=/nonexistent
   lclean
+  _xd=$_x
   waitfor 5 nojail "$J" || fail "crate clean left jail $J, which has no process"
   socks
   _s1=$_sn
   lgone smokegui mounts-root
   [ "$_s1" = 0 ] || _ltook="$_ltook sockets"
+  shared "$_u/svc"
+  [ "$_hn" = 0 ] || { _ltook="$_ltook shared-root"; sudo -n rm -rf "$_u/svc/${_hd% }"; }
   lkeep root
   lclean
   socks
   [ "$_sn" = 0 ] || fail "crate clean left $_sd, which nothing mounts"
   sudo -n test -d "$_x/crate-wl-mine" || _lbad="$_lbad not-crate's"
-  sudo -n test -S "$_x/wayland-0" && sudo -n test -S "$_x/pulse/native" || _lbad="$_lbad host-sockets"
-  sudo -n pkill -f "^nc -l -k -d -U $_x/" || true
+  sudo -n test -S "$_x/wayland-0" && sudo -n test -S "$_x/pulse/native" &&
+    test -S "$_u/svc/host.sock" || _lbad="$_lbad host-sockets"
   sudo -n rm -rf "$_x"
 
   # the user's: the jail stopped by the user, the rest from the user's own
   # crate clean; then all of another from root's
   for _w in user root; do
-    nohup crate run -f "$D/$NAME.crate" > "$_u/run.log" 2>&1 &
+    nohup crate run -f "$_u/smokesock.crate" > "$_u/run.log" 2>&1 &
     _pid=$!
-    waitfor 60 findjail "/var/run/crate/$(id -u)/jail-$NAME-" || { cat "$_u/run.log"; fail "crate run of $NAME"; }
-    lkill "$NAME\\.crate"
-    mounts "$NAME"
+    waitfor 60 findjail "/var/run/crate/$(id -u)/jail-smokesock-" || { cat "$_u/run.log"; fail "crate run of smokesock"; }
+    lkill 'smokesock\.crate'
+    mounts smokesock
     echo "user: jail $J, $_mn mounts, for the crate clean of $_w"
-    [ "$_mn" -ge 1 ] || fail "nothing mounted for jail $J"
+    shared "$_us"
+    [ "$_mn" -ge 2 ] && [ "$_hn" = 1 ] || fail "$_mn mounts for jail $J, $_hn directories .crate-sock-* in $_us"
     crate clean > "$_u/clean.log" 2>&1 || echo "crate clean of $(id -un): exit $?"
     grep ' jail ' "$_u/clean.log" || true
     lclean
     _m0=$_mn
-    mounts "$NAME"
+    mounts smokesock
     ! nojail "$J" && [ "$_mn" = "$_m0" ] || _lbad="$_lbad jail-with-a-process-user"
     if [ "$_w" = user ]; then
       crate stop "$J" > /dev/null
       waitfor 30 nojaild "$J" || fail "jail $J does not go"
       crate clean > "$_u/clean.log" 2>&1 || echo "crate clean of $(id -un): exit $?"
       grep -e ' jail ' -e mount "$_u/clean.log" || true
-      mounts "$NAME"
+      mounts smokesock
+      shared "$_us"
+      _h1=$_hn
       # files of the jail's root may keep the directory: root's to remove
       [ "$_mn" != 0 ] || lclean
     else
@@ -1501,13 +1551,21 @@ EOF
       lclean
       waitfor 5 nojail "$J" || fail "crate clean left jail $J, which has no process"
     fi
-    lgone "$NAME" "mounts-$_w's-clean"
+    shared "$_us"
+    [ "$_w" = root ] || _hn=$_h1
+    lgone smokesock "mounts-$_w's-clean"
+    [ "$_hn" = 0 ] || { _ltook="$_ltook shared-$_w's-clean"; sudo -n rm -rf "$_us/${_hd% }"; }
+    test -S "$_us/user.sock" || _lbad="$_lbad user's-socket"
     lclean
   done
 
   # what is no crate run's, and what is in use, stays with its directory
   P=/var/run/crate/0/jail-smokeplant-0badcafe
-  sudo -n mkdir -p "$P/share" "$P/scratch" "$P/fd"
+  # .crate-sock-Plant0Ed is the user's, the jail directory root's: a
+  # source like that is not taken on the mount's word
+  mkdir -p "$_us/.crate-sock-Plant0Ed"
+  sudo -n mkdir -p "$P/share" "$P/scratch" "$P/fd" "$P/sock"
+  sudo -n mount -t nullfs "$_us/.crate-sock-Plant0Ed" "$P/sock" || fail "mounts in $P"
   sudo -n mount -t nullfs "$_u/share" "$P/share" && sudo -n mount -t tmpfs tmpfs "$P/scratch" &&
     sudo -n mount -t fdescfs null "$P/fd" || fail "mounts in $P"
   sudo -n sh -c "cd $P/share && exec sleep 617" > /dev/null 2>&1 &
@@ -1529,12 +1587,17 @@ EOF
   lclean
   lgone smokeplant planted
   lkeep planted
+  test -d "$_us/.crate-sock-Plant0Ed" || _lbad="$_lbad another-owner's"
+  rmdir "$_us/.crate-sock-Plant0Ed" 2> /dev/null || true
+  sudo -n pkill -f "^nc -l -k -d -U $_u/" || true
+  sudo -n pkill -f "^nc -l -k -d -U $_us/" || true
+  rm -rf "$_us"
   lclean
 
   [ -z "$_lbad" ] || fail "crate clean after a killed crate run took what is in use:$_lbad${_ltook:+; left:$_ltook}"
   case "$_ltook" in
   '') fixed leftjail ;;
-  " mounts-root sockets mounts-user's-clean mounts-root's-clean planted")
+  " sockets shared-root shared-user's-clean shared-root's-clean")
       vulnerable leftjail "crate clean left of a killed crate run:$_ltook" ;;
   *)  fail "crate clean left of a killed crate run:$_ltook" ;;
   esac
@@ -1770,7 +1833,7 @@ user)
   stackrules # 1.1.148: after dataplane (ipfw); restarts crated
   outbound  # 1.1.149: after dataplane (ipfw); the host's default route is its own meanwhile
   killedrun # 1.1.150: after outbound (its crate); restarts crated
-  leftjail  # 1.1.151, 1.1.152
+  leftjail  # 1.1.151-1.1.153
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
   ;;
 

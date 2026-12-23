@@ -528,10 +528,12 @@ The bhyve/VM track is in TODO2.
   (tests/functional runs in the smoke job since 1.1.120).
   A second matrix entry on a ZFS-root 15.x image would cover the
   datasets.
-* (LOW, left open by 1.1.151) the `.crate-sock-*` directory of a shared
-  host socket (socket_proxy/share) is made beside that socket;
-  `crate clean` looks in XDG_RUNTIME_DIR, /tmp/.X11-unix and /var/run
-  only. A killed run's in another directory stays.
+* (LOW, left open by 1.1.153) `crate clean` learns where a killed run made
+  its socket directories from the mounts it left. When those are gone
+  too (the host crashed, or somebody unmounted them by hand) it looks in
+  XDG_RUNTIME_DIR, /tmp/.X11-unix and /var/run only: a `.crate-sock-*`
+  beside a shared socket in another directory stays. It holds one link
+  to that socket and nothing else.
 * (LOW, left open by 1.1.80) the seatd socket of the `drm` backend goes
   into the jail as a mounted directory and a symlink now (run_gui.cpp
   setupCompositor) — written by analogy with the Wayland socket, never
