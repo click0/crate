@@ -295,6 +295,13 @@ int unmount(const std::string &path, Walk walk, int flags, std::string &err) {
   return 0;
 }
 
+int unmountFs(const std::string &fsid, std::string &err) {
+  if (::unmount(fsid.c_str(), MNT_BYFSID) == 0) return 0;
+  const int e = errno;
+  err = ::strerror(e);
+  return e;
+}
+
 void runIn(const Point &at, const std::vector<std::string> &argv, const std::string &what) {
   if (argv.empty() || argv[0].empty() || argv[0][0] != '/')
     ERR(what << ": the command needs an absolute path")

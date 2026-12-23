@@ -11,6 +11,8 @@
 #include "run_net.h"
 #include "ipfw_ops.h"
 #include "jail_query.h"
+#include "mount_at.h"         // 1.1.152: a killed run's mounts
+#include "privops_client.h"   // 1.1.152
 #include "locs.h"
 #include "network_lease.h"
 #include "stack_pure.h"   // 1.1.104: stack member leases
@@ -30,6 +32,7 @@
 
 #include <rang.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -108,6 +111,83 @@ static void cleanJails(bool dryRun, unsigned &cleaned) {
   }
 }
 
+// 1.1.152: what runs (and creates) that are gone left mounted in their
+// jail directories: the jail's /dev, shares, tmpfs and socket directories,
+// and the overlay of a unionfs cow (CleanPure::leftMounts). They held the
+// directory, and the host's socket directories, until root unmounted them
+// by hand, and counted toward a user's rootless.quotas. A directory is
+// taken when no jail runs in it and nobody holds its lock, which a run
+// keeps until its own unmounts are done. Never by force: a mount in use
+// stays, and its directory with it.
+// Root unmounts by fsid, so what a user makes of the path (a symlink to
+// another jail) does not matter; a user asks crated, for the user's own.
+// Dry run: what would go is added to `wouldGo`.
+static void unmountLeftovers(const std::vector<std::string> &jailDirs, const std::set<std::string> &runningPaths,
+                             bool dryRun, std::multiset<std::string> &wouldGo) {
+  std::vector<Util::Fs::MountEntry> all;
+  if (!Util::Fs::listMounts(all)) return;
+  const bool root = ::geteuid() == 0;
+  std::set<std::string> dirs;
+  for (const auto &m : all) {
+    const auto dir = RuntimePathsPure::treePathOf(m.on);
+    for (const auto &parent : jailDirs) {
+      if (dir == parent || !CleanPure::isUnder(dir, parent)) continue;
+      const auto name = dir.substr(parent.size() + 1, dir.find('/', parent.size() + 1) - parent.size() - 1);
+      if (name.compare(0, 5, "jail-") == 0 || name.compare(0, 14, "chroot-create-") == 0)
+        dirs.insert(parent + "/" + name);
+    }
+  }
+  const auto socket = root ? std::string() : PrivOpsClient::detectSocketPath();
+  for (const auto &dir : dirs) {
+    int64_t owner = 0;
+    for (const auto &parent : jailDirs)   // …/<uid>/<name>
+      if (dir.compare(0, parent.size() + 1, parent + "/") == 0 && parent != Locations::jailDirectoryPath)
+        owner = std::strtoll(CleanPure::leafOf(parent).c_str(), nullptr, 10);
+    if (!root && owner != (int64_t)::geteuid()) continue;
+    bool used = false;
+    for (const auto &p : runningPaths)
+      if (CleanPure::isUnder(p, dir)) used = true;
+    const auto left = CleanPure::leftMounts(all, dir, owner > 0 ? RuntimePathsPure::viewPathOf((uint32_t)owner, dir)
+                                                                : std::string());
+    // under a unionfs cow the run's lock on the directory cannot be seen:
+    // the one on the upper layer says it
+    for (const auto &m : left)
+      if (m.fstype == "unionfs")
+        used = used || DirLock::isLocked(CowPure::unionUpperEphemeral(dir))
+            || DirLock::isLocked(CowPure::unionUpperPersistent(RunPure::containerNameOfJail("", dir)));
+    if (used || left.empty() || DirLock::isLocked(dir)) continue;
+    std::set<std::string> asked;
+    for (const auto &m : left) {
+      if (dryRun) {
+        std::cout << "  [dry-run] would unmount: " << m.on << " (" << m.fstype << ")" << std::endl;
+        wouldGo.insert(m.on);
+        continue;
+      }
+      std::string why;
+      if (root) {
+        if (MountAt::unmountFs(m.fsid, why) == 0) why.clear();
+        else if (why.empty()) why = "unmount failed";
+      } else {
+        // one request takes the mount in the tree and the one in the view
+        const auto target = RuntimePathsPure::treePathOf(m.on);
+        if (!asked.insert(target).second) continue;
+        if (socket.empty()) {
+          why = "needs root, or crated's privops socket";
+        } else {
+          auto resp = PrivOpsClient::sendRequest(socket, PrivOpsClient::buildUnmountNullfs(target, /*force=*/false));
+          if (!resp.transportError.empty()) why = resp.transportError;
+          else if (resp.status >= 400) why = STR(resp.status << ": " << resp.body);
+        }
+      }
+      if (why.empty())
+        std::cout << "  unmounted: " << m.on << " (" << m.fstype << ")" << std::endl;
+      else
+        std::cerr << rang::fg::yellow << "  warning: could not unmount " << m.on << " (" << m.fstype << "): "
+                  << why << rang::style::reset << std::endl;
+    }
+  }
+}
+
 // When a directory was made. Its mtime says less than that: UFS notes a
 // change and takes the time for it at the next stat(2), so a directory
 // minutes old was as new as the first look at it.
@@ -125,7 +205,9 @@ static time_t madeAt(const struct stat &sb) {
 // still have it, and a crate before 1.1.151 did not lock), and that holds
 // nothing but sockets. Those are hard links, or dead with their run: the
 // host's own socket stays. By descriptor: no symlink is followed.
-static void cleanSocketDirs(const std::string &parent, bool dryRun, unsigned &cleaned) {
+// 1.1.152: `wouldGo` are the mount points a dry run would have freed.
+static void cleanSocketDirs(const std::string &parent, bool dryRun, const std::multiset<std::string> &wouldGo,
+                            unsigned &cleaned) {
   const int pfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (pfd < 0) return;
   DIR *dir = ::fdopendir(pfd);
@@ -140,13 +222,13 @@ static void cleanSocketDirs(const std::string &parent, bool dryRun, unsigned &cl
     DIR *d = ::fdopendir(fd);   // closes fd, and with it the lock
     if (!d) { ::close(fd); continue; }
     struct stat sb;
-    std::vector<std::string> mounted;
+    std::vector<Util::Fs::MountEntry> mounted;
     bool take = ::fstat(fd, &sb) == 0 && (::geteuid() == 0 || sb.st_uid == ::geteuid())
         && ::time(nullptr) - madeAt(sb) >= CleanPure::kSocketDirMinAge
         && ::flock(fd, LOCK_EX | LOCK_NB) == 0
-        && Util::Fs::mountSources("nullfs", mounted);
+        && Util::Fs::listMounts(mounted);
     for (const auto &m : mounted)
-      if (CleanPure::leafOf(m) == name) take = false;
+      if (m.fstype == "nullfs" && CleanPure::leafOf(m.from) == name && !wouldGo.count(m.on)) take = false;
     std::vector<std::string> socks;
     if (take)
       while (struct dirent *ent = ::readdir(d)) {
@@ -208,6 +290,28 @@ bool cleanCrates(const Args &args) {
     }
     ::closedir(top);
   }
+  // 1.1.152: /var/run/crate may be searched but not listed by a user
+  // (runtimeRootMode), who never got to their own directories here
+  if (::geteuid() != 0) {
+    const auto own = RuntimePathsPure::perUserRoot((uint32_t)::geteuid());
+    struct stat sb;
+    if (std::find(jailDirs.begin(), jailDirs.end(), own) == jailDirs.end()
+        && ::lstat(own.c_str(), &sb) == 0 && S_ISDIR(sb.st_mode))
+      jailDirs.push_back(own);
+  }
+  // 1.1.152: first what is mounted in them. stillMounted: the mount points
+  // at or under a path, less what a dry run would have unmounted.
+  std::multiset<std::string> wouldGo;
+  unmountLeftovers(jailDirs, runningPaths, dryRun, wouldGo);
+  auto stillMounted = [&wouldGo](const std::string &path) {
+    auto gone = wouldGo;
+    std::vector<std::string> out;
+    for (const auto &m : Util::Fs::mountsUnder(path)) {
+      if (auto it = gone.find(m); it != gone.end()) gone.erase(it);
+      else out.push_back(m);
+    }
+    return out;
+  };
   for (const auto &jailDir : jailDirs) {
     // 1.1.106: the datasets directly under the one holding this directory,
     // with their origins — where a --warm-base run's clone lives (one quiet
@@ -270,7 +374,7 @@ bool cleanCrates(const Args &args) {
         // jail directory — it goes with the next clean, after that one.
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".cow") == 0) {
           const auto jailOf = fullPath.substr(0, fullPath.size() - 4);
-          if (!Util::Fs::mountsUnder(jailOf).empty()) {
+          if (!stillMounted(jailOf).empty()) {
             std::cout << "  " << fullPath << ": the cow layer of " << jailOf
                       << ", which still has file systems mounted — skipped" << std::endl;
             continue;
@@ -281,7 +385,7 @@ bool cleanCrates(const Args &args) {
         // unmounted, never destroyed — it is the container's data
         if (!ds.empty() && CowPure::isStateDataset(ds)) {
           std::vector<std::string> inner;
-          for (const auto &m : Util::Fs::mountsUnder(fullPath))
+          for (const auto &m : stillMounted(fullPath))
             if (m != fullPath) inner.push_back(m);
           if (!inner.empty()) {
             std::cerr << rang::fg::yellow << "  warning: the persistent cow state " << ds << " on " << fullPath
@@ -304,11 +408,11 @@ bool cleanCrates(const Args &args) {
         if (child) {
           const std::string origin = child->origin;
           if (WarmPure::isRunDataset(ds, name, child->mountpoint, fullPath)) {
-            // what the killed run mounted inside (devfs, shares) stays the
-            // operator's to unmount, as for rmdirHier
+            // what is still mounted inside (in use, or not crate's:
+            // unmountLeftovers) keeps it, as for rmdirHier
             std::vector<std::string> inner;
             unsigned atDir = 0;
-            for (const auto &m : Util::Fs::mountsUnder(fullPath))
+            for (const auto &m : stillMounted(fullPath))
               if (m != fullPath) inner.push_back(m);
               else if (++atDir > 1) inner.push_back(m);   // 1.1.110: a unionfs cow overlay on top of it
             if (!inner.empty()) {
@@ -331,11 +435,11 @@ bool cleanCrates(const Args &args) {
           }
         }
         // 1.1.129: a per-user jail ran from crated's view of this tree; what
-        // a killed run left mounted there (its /dev, shares) is not under
-        // fullPath, and stays the operator's to unmount, as for rmdirHier
+        // is still mounted there (unmountLeftovers) is not under fullPath,
+        // and keeps the directory, as for rmdirHier
         if (int64_t owner = RuntimePathsPure::crateJailOwnerUid(fullPath); owner > 0) {
           const auto view = RuntimePathsPure::viewPathOf((uint32_t)owner, fullPath);
-          const auto inner = view.empty() ? std::vector<std::string>() : Util::Fs::mountsUnder(view);
+          const auto inner = view.empty() ? std::vector<std::string>() : stillMounted(view);
           if (!inner.empty()) {
             std::cerr << rang::fg::yellow << "  warning: " << fullPath << " still has file systems mounted in"
                       << " its view (" << inner[0] << (inner.size() > 1 ? ", …" : "")
@@ -344,7 +448,10 @@ bool cleanCrates(const Args &args) {
           }
         }
         // Orphaned directory
-        if (dryRun) {
+        if (const auto inner = dryRun ? stillMounted(fullPath) : std::vector<std::string>(); !inner.empty()) {
+          std::cout << "  " << fullPath << " still has file systems mounted under it (" << inner[0]
+                    << (inner.size() > 1 ? ", …" : "") << ") — would not be removed" << std::endl;
+        } else if (dryRun) {
           std::cout << "  [dry-run] would remove: " << fullPath << std::endl;
         } else {
           std::cout << "  removing: " << fullPath << std::endl;
@@ -404,7 +511,7 @@ bool cleanCrates(const Args &args) {
     if (const char *xdg = ::getenv("XDG_RUNTIME_DIR"); xdg && xdg[0] == '/')
       parents.insert(CleanPure::withoutTrailingSlash(xdg));
     for (const auto &p : parents)
-      cleanSocketDirs(p, dryRun, cleaned);
+      cleanSocketDirs(p, dryRun, wouldGo, cleaned);
   }
 
   // 1.1.150: the epair pairs of runs that are gone. A run destroys its

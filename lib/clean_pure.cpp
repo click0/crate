@@ -10,6 +10,25 @@ JailFate jailFate(const JailState &s) {
   return JailFate::Remove;
 }
 
+bool isUnder(const std::string &path, const std::string &dir) {
+  if (dir.empty()) return false;
+  return path == dir ||
+         (path.size() > dir.size() && path.compare(0, dir.size(), dir) == 0 && path[dir.size()] == '/');
+}
+
+std::vector<Util::Fs::MountEntry> leftMounts(const std::vector<Util::Fs::MountEntry> &mounts,
+                                             const std::string &dir, const std::string &view) {
+  std::vector<Util::Fs::MountEntry> out;
+  for (auto m = mounts.rbegin(); m != mounts.rend(); ++m) {
+    if (!isUnder(m->on, dir) && !isUnder(m->on, view)) continue;
+    const bool itself = m->on == dir || m->on == view;
+    if (itself ? m->fstype == "unionfs"
+               : m->fstype == "devfs" || m->fstype == "nullfs" || m->fstype == "tmpfs")
+      out.push_back(*m);
+  }
+  return out;
+}
+
 bool isSocketDirName(const std::string &name) {
   constexpr size_t kRandom = 8;
   if (name.size() <= kRandom) return false;

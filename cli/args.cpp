@@ -235,6 +235,7 @@ static void usageClean() {
   std::cout << "Removes stale jail directories, interface records, context entries," << std::endl;
   std::cout << "epair pairs of killed runs (since 1.1.150), their empty jails and socket" << std::endl;
   std::cout << "directories (since 1.1.151; a jail with a process in it is only named)," << std::endl;
+  std::cout << "what they left mounted in their jail directories (since 1.1.152)," << std::endl;
   std::cout << "and (since 0.8.34) spec-registry entries pointing at deleted .crate files." << std::endl;
   std::cout << "" << std::endl;
   std::cout << "Options:" << std::endl;

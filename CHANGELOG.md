@@ -6,6 +6,37 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.152] — 2026-12-23
+
+**`crate clean` unmounts what a killed `crate run` left mounted (TODO §7
+LOW, left open by 1.1.151).** A run killed with -9 left its jail's `/dev`,
+shares, tmpfs and socket directories mounted. They held the jail
+directory and the socket directories until root unmounted each by hand,
+and a user's counted toward `rootless.quotas`.
+
+- **Unmounted, in a jail directory with no jail, that no run or create
+  holds:** devfs, nullfs and tmpfs, and the overlay of a unionfs `cow`.
+  One `crate clean` by root now takes the empty jail, its mounts, its
+  directory and its socket directories.
+- **Never by force.** A mount in use stays with a warning, and so does
+  one crate does not make there (a dataset, an nfs, …); the directory
+  then stays too. What a share shows on the host is not touched.
+- Root unmounts by file system id, not by path: a user who puts a symlink
+  in the place of their jail directory does not lead it to another
+  jail's mounts. A user's own are unmounted by crated.
+- **A user's `crate clean` now reaches the user's own directory**
+  `/var/run/crate/<uid>`. It looked for it in a listing of
+  `/var/run/crate`, which a user cannot read. Files a jail's root left
+  there may still need root's `crate clean`.
+- `-n` prints what it would unmount and what that frees.
+- The smoke check `leftjail` covers it. Verified in CI (FreeBSD 14.4): on
+  1.1.151 root's five mounts and the user's stayed; with the fix one
+  `crate clean` takes them, the user's from the user's own too. A live
+  run's mounts, a busy one and an fdescfs stay, and the host's side of a
+  share is intact. Not run there: a unionfs `cow`, what a killed `crate
+  create` left, a user's shares, `-n` with such mounts, and a jail
+  directory replaced by a symlink.
+
 ## [1.1.151] — 2026-12-22
 
 **`crate clean` takes the jail and the socket directories of a killed

@@ -528,13 +528,6 @@ The bhyve/VM track is in TODO2.
   (tests/functional runs in the smoke job since 1.1.120).
   A second matrix entry on a ZFS-root 15.x image would cover the
   datasets.
-* (LOW, left open by 1.1.151) what a killed `crate run` mounted in its
-  jail directory (devfs, shares, the socket directories) stays after its
-  jail is gone: `crate clean` warns and leaves the directory, and the
-  socket directories stay while their nullfs mount does, until root
-  unmounts them by hand. Unmounting what is under the directory of a
-  jail that is gone would finish it; what a mount shows must stay
-  untouched.
 * (LOW, left open by 1.1.151) the `.crate-sock-*` directory of a shared
   host socket (socket_proxy/share) is made beside that socket;
   `crate clean` looks in XDG_RUNTIME_DIR, /tmp/.X11-unix and /var/run

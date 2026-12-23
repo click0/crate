@@ -8,7 +8,10 @@
 
 #pragma once
 
+#include "util.h"   // 1.1.152: Util::Fs::MountEntry
+
 #include <string>
+#include <vector>
 
 namespace CleanPure {
 
@@ -32,6 +35,19 @@ enum class JailFate {
 // jail in it is removed, and only by root: a user may not see every
 // process of the jail (security.bsd.see_other_uids).
 JailFate jailFate(const JailState &s);
+
+// 1.1.152: of `mounts` (in the order they were made), the ones a run or a
+// create that is gone left for the jail directory `dir`, in the order to
+// unmount them: the last made first. `view` is the directory's path in
+// crated's view of a user's tree ("" for none), where the user's jails
+// have theirs. Only the file systems crate mounts for a jail: devfs,
+// nullfs and tmpfs below the directory, and the overlay of a unionfs cow
+// on it. Anything else there (a dataset, an nfs) is somebody's own.
+std::vector<Util::Fs::MountEntry> leftMounts(const std::vector<Util::Fs::MountEntry> &mounts,
+                                             const std::string &dir, const std::string &view);
+
+// `path` is `dir` or below it
+bool isUnder(const std::string &path, const std::string &dir);
 
 // The last component of a directory `crate run` makes with mkdtemp(3) for
 // host sockets: crate-wl-, crate-wlraw-, crate-au-, .crate-, .crate-host-

@@ -51,6 +51,42 @@ ATF_TEST_CASE_BODY(socket_dir_names) {
     if (isSocketDirName(n)) ATF_FAIL(std::string("taken for crate's: ") + n);
 }
 
+ATF_TEST_CASE_WITHOUT_HEAD(left_mounts);
+ATF_TEST_CASE_BODY(left_mounts) {
+  const std::string root = "/var/run/crate/0/jail-web-0badcafe";
+  const std::string tree = "/var/run/crate/1001/jail-web-0badcafe", view = "/var/run/crate/.view/1001/jail-web-0badcafe";
+  auto names = [](const std::vector<Util::Fs::MountEntry> &v) {
+    std::string s;
+    for (auto &m : v) s += m.fsid + " ";
+    return s;
+  };
+  const std::vector<Util::Fs::MountEntry> all = {
+    {"zfs", "/", "zroot/ROOT/default", "1"},
+    {"nullfs", "/var/run/crate/1001", "/var/run/crate/1001", "2"},
+    {"nullfs", "/var/run/crate/.view/1001", "/var/run/crate/1001", "3"},
+    {"zfs", root, "zroot/jails/jail-web-0badcafe", "4"},
+    {"unionfs", root, "<above>:" + root + ".cow", "5"},
+    {"devfs", root + "/dev", "devfs", "6"},
+    {"nullfs", root + "/mnt/share", "/home/op/share", "7"},
+    {"nullfs", root + "/mnt/share", "/home/op/other", "8"},   // twice on one
+    {"tmpfs", root + "/mnt/share/t", "tmpfs", "9"},
+    {"zfs", root + "/data", "tank/data", "10"},
+    {"fdescfs", root + "/dev/fd", "fdescfs", "11"},
+    {"nullfs", root + "0/mnt", "/home", "12"},                // another directory
+    {"nullfs", tree + "/mnt", "/home", "13"},
+    {"nullfs", view + "/mnt", "/home", "14"},
+    {"devfs", view + "/dev", "devfs", "15"},
+    {"nullfs", tree, "/home", "16"},                          // on the directory: nothing crate does
+    {"nullfs", view, "/home", "17"},
+  };
+  ATF_REQUIRE_EQ(names(leftMounts(all, root, "")), std::string("9 8 7 6 5 "));
+  ATF_REQUIRE_EQ(names(leftMounts(all, tree, view)), std::string("15 14 13 "));
+  ATF_REQUIRE_EQ(names(leftMounts(all, "/var/run/crate/0/jail-we-0badcafe", "")), std::string());
+  ATF_REQUIRE_EQ(names(leftMounts(all, "", "")), std::string());
+  ATF_REQUIRE(isUnder("/a/b", "/a") && isUnder("/a", "/a"));
+  ATF_REQUIRE(!isUnder("/ab", "/a") && !isUnder("/", "/a") && !isUnder("/a", ""));
+}
+
 ATF_TEST_CASE_WITHOUT_HEAD(leaf_of);
 ATF_TEST_CASE_BODY(leaf_of) {
   ATF_REQUIRE_EQ(leafOf("/run/user/1001/crate-au-AbCdEfGh"), std::string("crate-au-AbCdEfGh"));
@@ -65,5 +101,6 @@ ATF_TEST_CASE_BODY(leaf_of) {
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, jail_fate);
   ATF_ADD_TEST_CASE(tcs, socket_dir_names);
+  ATF_ADD_TEST_CASE(tcs, left_mounts);
   ATF_ADD_TEST_CASE(tcs, leaf_of);
 }
