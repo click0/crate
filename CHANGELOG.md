@@ -26,7 +26,10 @@ shows only the dataset's own snapshots (TODO §7 LOW, bug hunt 1.1.71).**
 - The third part of that TODO item, a jail left when its run fails right
   after creating it, was fixed by 1.1.124.
 - The smoke checks `prune` and `snaplist` cover this; the second makes a
-  ZFS pool in a file.
+  ZFS pool in a file. Verified in CI (FreeBSD 14.4): on 1.1.155 the exit
+  status was 0 with a file left in a read-only directory, the immutable
+  file went, and `a@one` came with `a/b@two`; with the fix none of it. Not
+  run there: the API's list.
 
 ## [1.1.155] — 2026-12-23
 
