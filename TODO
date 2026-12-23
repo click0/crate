@@ -721,12 +721,6 @@ The bhyve/VM track is in TODO2.
   stream. Services the jail starts log where their rc scripts put them.
   Rootless logs (/var/run/crate/<uid>/logs/) are not in the shipped
   rotation configs and go with the per-user root at reboot.
-* (LOW, bug hunt 1.1.71) a jail leaks on an ERR between run.cpp:1165 and
-  :1274 (acquire_fw_lease 409/503), and rmdirHier then removes the root
-  of the live jail — reachable once §1's privops blockers are fixed.
-  backup-prune exits 0 when an unlink failed (backup_prune.cpp:131-139).
-  The `snapshot list` fallback uses -r (zfs_ops.cpp:321-326); 1.1.69's
-  -d 1 did not reach it.
 * (LOW, left open by 1.1.109) a rootless `crate run` keeps a plain
   directory: zfs(8) runs as the user, and no privops verb creates (and
   destroys) a dataset under the user's root, so its jail cannot be backed

@@ -1762,10 +1762,7 @@ snaplist() {
   _sl= _sp=crate_smoke_snap
   kldstat -q -m zfs || kldload zfs || true
   truncate -s 128m "$D/snap.img"
-  if ! zpool create -m none "$_sp" "$D/snap.img"; then
-    echo "::warning::smoke: no ZFS pool, snaplist did not run"
-    return 0
-  fi
+  zpool create -m none "$_sp" "$D/snap.img" || fail "no ZFS pool on $D/snap.img"
   zfs create "$_sp/a"
   zfs create "$_sp/a/b"
   zfs snapshot "$_sp/a@one"

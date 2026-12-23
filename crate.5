@@ -97,6 +97,9 @@ Validate a specification file for syntax and logical consistency.
 .It Cm snapshot Ar subcommand
 Manage ZFS snapshots:
 .Cm create , list , restore , delete , diff .
+.Cm list
+shows the dataset's own snapshots
+.Pq until 1.1.156 those of the datasets below it too .
 .Cm restore
 is
 .Ql zfs rollback
@@ -292,6 +295,10 @@ files by retention bucket, counted for each jail on its own (1.1.70);
 an incremental is kept while its base
 .Pq a kept full, or a kept incremental it was chained on, of the same jail
 is kept.
+Since 1.1.156 the exit status is 1 when a file could not be deleted, and
+a file under
+.Ql chflags schg
+is one of those: before, the flag was taken off and the file deleted.
 .It Cm restore Ar stream Fl -to Ar dataset
 Replay a backup stream into a fresh dataset.
 .It Cm replicate Ar target Fl -to Ar host Fl -dest-dataset Ar dataset

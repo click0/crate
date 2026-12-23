@@ -1,2 +1,0 @@
-prune      # 1.1.156: backup-prune exits with 0 when a file stays
-snaplist   # 1.1.156: snapshot list shows the snapshots of the datasets below
