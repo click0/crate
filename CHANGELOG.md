@@ -32,7 +32,12 @@ jail by its jid: `crate list` showed "16", `crate stop` said "Container
 - `crate inter-dns` enters such a jail under its container's name; it had
   been entered under its jid.
 - The smoke check `rootname` covers the name in `jls`, `crate list` and
-  `crate stop`, and a run whose name is taken.
+  `crate stop`, and a run whose name is taken. Verified in CI (FreeBSD
+  14.4): on 1.1.153 root's jail 1 was named "1"; with the fix it is
+  `smoke_pid1815` in all three, and with the name taken the run starts and
+  its jail has its jid. Not run on FreeBSD: a name with a `.` (it needs
+  ZFS), a socket with `pools`, the `crate doctor` and `inter-dns` changes,
+  and FreeBSD 15, where the jail is made with a descriptor.
 
 ## [1.1.153] — 2026-12-23
 
