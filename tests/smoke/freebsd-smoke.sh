@@ -1397,9 +1397,12 @@ socket_proxy:
     share:
         - $_u/usvc/user.sock
 EOF
-  rm -f "$_u/smokesock.crate"
-  crate create -s "$_u/smokesock.yml" -o "$_u/smokesock.crate" > "$_u/create.log" 2>&1 ||
+  sudo -n crate create -s "$_u/smokesock.yml" -o "$_u/smokesock.crate" > "$_u/create.log" 2>&1 ||
     { tail -n 20 "$_u/create.log"; fail "crate create of the socket crate"; }
+  sudo -n chmod 0644 "$_u/smokesock.crate"
+  # a socket gets its directory's group, and crated sets
+  # security.bsd.hardlink_check_gid
+  chgrp "$(id -g)" "$_u/usvc"
   sudo -n mkdir -p -m 0700 "$_x"
   sudo -n mkdir -m 0700 "$_x/pulse" "$_x/crate-wl-mine"   # the last: no name crate gives
   sudo -n nc -l -k -d -U "$_x/wayland-0" > /dev/null 2>&1 &
