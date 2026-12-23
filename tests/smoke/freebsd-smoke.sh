@@ -72,7 +72,8 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # commit with tests/smoke/repro (check names, one per line: untraced,
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
 # vnetback, counts, cpus, wire, caps, dataplane,
-# stackrules, outbound, killedrun, leftjail, rootname) runs those checks the other way
+# stackrules, outbound, killedrun, leftjail, rootname,
+# prune, snaplist) runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
 # file goes with the fix; release.yml refuses a tree that has it.
@@ -1710,6 +1711,85 @@ takenname() {
   wait "$_pid" || true
 }
 
+# prune: 1.1.156 — `crate backup-prune` that cannot delete a file says so
+# with its exit status, and does not take the immutable flag off one. Up to
+# 1.1.155 it exited with 0, and a backup under `chflags schg` went.
+prune() {
+  say "crate backup-prune of files that cannot be deleted"
+  _pd=$D/prune _old=web-backup-2026-01-01T00:00:00Z.zstream _new=web-backup-2026-01-02T00:00:00Z.zstream
+  _ptook=
+  mkdir -p "$_pd/files" "$_pd/ro"
+  echo old > "$_pd/files/$_old"
+  echo new > "$_pd/files/$_new"
+  # pruned <dir>: _prc, the exit status
+  pruned() {
+    _prc=0
+    crate backup-prune "$1" --keep daily=1 > "$_pd/log" 2>&1 || _prc=$?
+    cat "$_pd/log"
+    echo "exit $_prc"
+    [ -e "$_pd/files/$_new" ] || fail "crate backup-prune took the newest file"
+  }
+  mount -t nullfs -o ro "$_pd/files" "$_pd/ro"
+  pruned "$_pd/ro"
+  umount "$_pd/ro"
+  [ -e "$_pd/files/$_old" ] || fail "$_old went from a read-only directory"
+  grep -q "failed to remove $_old" "$_pd/log" || fail "crate backup-prune does not say that $_old stays"
+  [ "$_prc" != 0 ] || _ptook="$_ptook exit-status"
+  chflags schg "$_pd/files/$_old"
+  pruned "$_pd/files"
+  if [ -e "$_pd/files/$_old" ]; then
+    [ "$_prc" != 0 ] || _ptook="$_ptook exit-status-schg"
+    chflags noschg "$_pd/files/$_old"
+  else
+    _ptook="$_ptook immutable-file"
+    echo old > "$_pd/files/$_old"
+  fi
+  pruned "$_pd/files"
+  [ "$_prc" = 0 ] && [ ! -e "$_pd/files/$_old" ] || fail "crate backup-prune did not take $_old (exit $_prc)"
+  rm -rf "$_pd"
+  if [ -n "$_ptook" ]; then
+    vulnerable prune "crate backup-prune:$_ptook"
+  else
+    fixed prune
+  fi
+}
+
+# snaplist: 1.1.156 — `crate snapshot list` shows the dataset's own
+# snapshots, not those of the datasets below it, and fails for a dataset
+# that is not there (it said "No snapshots found"). On a pool in a file.
+snaplist() {
+  say "crate snapshot list"
+  _sl= _sp=crate_smoke_snap
+  kldstat -q -m zfs || kldload zfs || true
+  truncate -s 128m "$D/snap.img"
+  if ! zpool create -m none "$_sp" "$D/snap.img"; then
+    echo "::warning::smoke: no ZFS pool, snaplist did not run"
+    return 0
+  fi
+  zfs create "$_sp/a"
+  zfs create "$_sp/a/b"
+  zfs snapshot "$_sp/a@one"
+  zfs snapshot "$_sp/a/b@two"
+  crate snapshot list "$_sp/a" > "$D/snap.log" 2>&1 || { cat "$D/snap.log"; fail "crate snapshot list"; }
+  cat "$D/snap.log"
+  grep -q "^$_sp/a@one " "$D/snap.log" || fail "crate snapshot list does not show $_sp/a@one"
+  ! grep -q "^$_sp/a/b@two " "$D/snap.log" || _sl="$_sl the-snapshots-of-$_sp/a/b"
+  crate snapshot list "$_sp" > "$D/snap.log" 2>&1 || { cat "$D/snap.log"; fail "crate snapshot list of a dataset without any"; }
+  cat "$D/snap.log"
+  _src=0
+  crate snapshot list "$_sp/nosuch" > "$D/snap.log" 2>&1 || _src=$?
+  cat "$D/snap.log"
+  echo "exit $_src"
+  [ "$_src" != 0 ] || _sl="$_sl success-for-no-dataset"
+  zpool destroy "$_sp"
+  rm -f "$D/snap.img" "$D/snap.log"
+  if [ -n "$_sl" ]; then
+    vulnerable snaplist "crate snapshot list shows:$_sl"
+  else
+    fixed snaplist
+  fi
+}
+
 # `crate run`, its jail, its console log, `crate logs`, `crate stop`, and
 # nothing left behind
 run_and_stop() {
@@ -1815,6 +1895,8 @@ root)
   say "crate run as root"
   run_and_stop /var/run/crate/0 "/var/log/crate/$NAME/console.log" "$D/root.run.log"
   takenname # 1.1.154
+  prune     # 1.1.156
+  snaplist  # 1.1.156
   ;;
 
 crated)
