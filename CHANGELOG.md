@@ -30,6 +30,12 @@ exits with 128+N after signal N (TODO §7 LOW, bug hunt 1.1.70).**
   "timed out": the time it ran decides.
 - A command that could not be started as its user in the jail exits with
   126; it was 124, the code for "timed out".
+- The smoke check `exitcodes` covers this, as root and as a user through
+  crated. Verified in CI (FreeBSD 14.4): on 1.1.157 root's `exit 126` ran
+  twice, SIGKILL and SIGTERM gave 1 and an own 124 read as timed out; with
+  the fix it runs once and gives 137, 143 and "exited with code 124". Not
+  run there: a failed switch to the jail user, the jexec(8) fallback and
+  the restart policy.
 
 ## [1.1.157] — 2026-12-24
 
