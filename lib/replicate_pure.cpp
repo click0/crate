@@ -3,6 +3,7 @@
 #include "replicate_pure.h"
 #include "netaddr_pure.h"
 #include "backup_pure.h"
+#include "zfs_dataset_pure.h"   // 1.1.157: the remote's listing
 
 #include <sstream>
 
@@ -193,6 +194,58 @@ std::string buildRemoteRecvCommand(const std::string &destDataset) {
 
 std::string buildRemoteListSnapshotsCommand(const std::string &destDataset) {
   return std::string("zfs list -H -t snapshot -o name -d 1 ") + destDataset;
+}
+
+Remote classifyListing(int status, const std::string &err) {
+  if (status == 0) return Remote::Listed;
+  if (status == 255) return Remote::Unreachable;
+  if (err.find("dataset does not exist") != std::string::npos) return Remote::NoDataset;
+  return Remote::Unknown;
+}
+
+bool holdsSnapshot(const std::string &listing, const std::string &dest, const std::string &suffix) {
+  if (suffix.empty()) return false;
+  for (const auto &s : ZfsDatasetPure::snapshotSuffixes(listing, dest, ""))
+    if (s == suffix) return true;
+  return false;
+}
+
+std::string refusedByRemote(Remote state, const std::string &listing, const std::string &dest,
+                            const std::string &base, bool autoIncremental) {
+  if (state != Remote::Listed) return "";
+  if (base.empty()) {
+    if (autoIncremental)
+      return "the remote has " + dest + ", but no repl-* or backup-* snapshot that is here too, and a full "
+             "stream needs a dataset that does not exist there: destroy or rename it there, use another "
+             "--dest-dataset, or name a common snapshot with --since";
+    return "the remote has " + dest + " already, and a full stream needs a dataset that does not exist "
+           "there: use --auto-incremental, or another --dest-dataset";
+  }
+  // the text after the prefix is the UTC time, for both families
+  auto timeOf = [](const std::string &s) -> std::string {
+    for (const char *prefix : {BackupPure::kReplPrefix, BackupPure::kBackupPrefix}) {
+      const std::string p(prefix);
+      if (s.compare(0, p.size(), p) == 0) return s.substr(p.size());
+    }
+    return "";
+  };
+  const std::string baseTime = timeOf(base);
+  if (baseTime.empty()) return "";   // --since with a name of its own: no time to compare
+  std::string newest, newestTime = baseTime;
+  for (const char *prefix : {BackupPure::kReplPrefix, BackupPure::kBackupPrefix})
+    for (const auto &s : ZfsDatasetPure::snapshotSuffixes(listing, dest, prefix))
+      if (timeOf(s) > newestTime) { newest = s; newestTime = timeOf(s); }
+  if (newest.empty()) return "";
+  return "the remote has " + dest + "@" + newest + ", newer than the base of this stream (@" + base +
+         "), and refuses an increment from an older one. To drop what is newer there, run on the remote: "
+         "zfs rollback -r " + dest + "@" + base;
+}
+
+AfterFailure afterFailure(int sshStatus, Remote state, bool remoteHolds) {
+  if (state == Remote::Listed && remoteHolds) return AfterFailure::Arrived;
+  if (sshStatus == 255) return AfterFailure::Keep;
+  if (state == Remote::Listed || state == Remote::NoDataset) return AfterFailure::Drop;
+  return AfterFailure::Keep;
 }
 
 std::vector<std::vector<std::string>>

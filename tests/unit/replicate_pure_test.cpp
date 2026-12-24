@@ -228,7 +228,87 @@ ATF_TEST_CASE_BODY(pipeline_incremental_uses_dash_i) {
   ATF_REQUIRE_EQ(p[0][4], std::string("pool/jails/foo@backup-NOW"));
 }
 
+// --- 1.1.157: what the remote answers, and what to do with it ---
+
+using ReplicatePure::AfterFailure;
+using ReplicatePure::Remote;
+
+ATF_TEST_CASE_WITHOUT_HEAD(listing_classified);
+ATF_TEST_CASE_BODY(listing_classified) {
+  using ReplicatePure::classifyListing;
+  const std::string gone = "cannot open 'tank/web': dataset does not exist\n";
+  ATF_REQUIRE(classifyListing(0, "") == Remote::Listed);
+  ATF_REQUIRE(classifyListing(0, "Warning: Permanently added 'dr'\n") == Remote::Listed);
+  ATF_REQUIRE(classifyListing(1, gone) == Remote::NoDataset);
+  ATF_REQUIRE(classifyListing(1, "Warning: Permanently added 'dr'\n" + gone) == Remote::NoDataset);
+  ATF_REQUIRE(classifyListing(255, "ssh: connect to host dr port 22: Connection refused\n") == Remote::Unreachable);
+  ATF_REQUIRE(classifyListing(255, gone) == Remote::Unreachable);
+  ATF_REQUIRE(classifyListing(1, "cannot open 'tank/web': permission denied\n") == Remote::Unknown);
+  ATF_REQUIRE(classifyListing(127, "sh: zfs: not found\n") == Remote::Unknown);
+  ATF_REQUIRE(classifyListing(-1, "") == Remote::Unknown);
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(holds_snapshot_exact);
+ATF_TEST_CASE_BODY(holds_snapshot_exact) {
+  using ReplicatePure::holdsSnapshot;
+  const std::string l = "tank/web@repl-2026-01-01T00:00:00Z\ntank/web/data@repl-2026-01-02T00:00:00Z\n";
+  ATF_REQUIRE(holdsSnapshot(l, "tank/web", "repl-2026-01-01T00:00:00Z"));
+  ATF_REQUIRE(!holdsSnapshot(l, "tank/web", "repl-2026-01-02T00:00:00Z"));   // a child's
+  ATF_REQUIRE(!holdsSnapshot(l, "tank/web", "repl-2026-01-01"));
+  ATF_REQUIRE(!holdsSnapshot(l, "tank/web", ""));
+  ATF_REQUIRE(!holdsSnapshot("", "tank/web", "repl-2026-01-01T00:00:00Z"));
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(refused_by_remote);
+ATF_TEST_CASE_BODY(refused_by_remote) {
+  using ReplicatePure::refusedByRemote;
+  const std::string d = "tank/web", t1 = "2026-01-01T00:00:00Z", t2 = "2026-01-02T00:00:00Z";
+  const std::string one = d + "@repl-" + t1 + "\n", two = one + d + "@repl-" + t2 + "\n";
+  // a full stream: only into a dataset that is not there
+  ATF_REQUIRE_EQ(refusedByRemote(Remote::NoDataset, "", d, "", true), "");
+  ATF_REQUIRE_EQ(refusedByRemote(Remote::NoDataset, "", d, "", false), "");
+  ATF_REQUIRE(refusedByRemote(Remote::Listed, "", d, "", true).find("snapshot that is here too") != std::string::npos);
+  ATF_REQUIRE(refusedByRemote(Remote::Listed, one, d, "", false).find("--auto-incremental") != std::string::npos);
+  // not known: zfs recv decides
+  ATF_REQUIRE_EQ(refusedByRemote(Remote::Unknown, "", d, "", false), "");
+  // an increment: from the newest there
+  ATF_REQUIRE_EQ(refusedByRemote(Remote::Listed, one, d, "repl-" + t1, true), "");
+  ATF_REQUIRE_EQ(refusedByRemote(Remote::Listed, two, d, "repl-" + t2, true), "");
+  const auto why = refusedByRemote(Remote::Listed, two, d, "repl-" + t1, true);
+  ATF_REQUIRE(why.find(d + "@repl-" + t2) != std::string::npos);
+  ATF_REQUIRE(why.find("zfs rollback -r " + d + "@repl-" + t1) != std::string::npos);
+  // the two families compare by time; a child's snapshot does not count
+  ATF_REQUIRE(!refusedByRemote(Remote::Listed, one + d + "@backup-" + t2 + "\n", d, "repl-" + t1, true).empty());
+  ATF_REQUIRE_EQ(refusedByRemote(Remote::Listed, one + d + "@backup-2025-01-01T00:00:00Z\n", d, "repl-" + t1, true), "");
+  ATF_REQUIRE_EQ(refusedByRemote(Remote::Listed, one + d + "/x@repl-" + t2 + "\n", d, "repl-" + t1, true), "");
+  // --since with a name of its own
+  ATF_REQUIRE_EQ(refusedByRemote(Remote::Listed, two, d, "monday", false), "");
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(after_failure);
+ATF_TEST_CASE_BODY(after_failure) {
+  using ReplicatePure::afterFailure;
+  // it arrived: whatever ssh or zfs recv said afterwards
+  ATF_REQUIRE(afterFailure(255, Remote::Listed, true) == AfterFailure::Arrived);
+  ATF_REQUIRE(afterFailure(1, Remote::Listed, true) == AfterFailure::Arrived);
+  // zfs recv refused it
+  ATF_REQUIRE(afterFailure(1, Remote::Listed, false) == AfterFailure::Drop);
+  ATF_REQUIRE(afterFailure(1, Remote::NoDataset, false) == AfterFailure::Drop);
+  // zfs send failed
+  ATF_REQUIRE(afterFailure(0, Remote::Listed, false) == AfterFailure::Drop);
+  // the connection was lost: the remote may still be at it
+  ATF_REQUIRE(afterFailure(255, Remote::Listed, false) == AfterFailure::Keep);
+  ATF_REQUIRE(afterFailure(255, Remote::NoDataset, false) == AfterFailure::Keep);
+  // no answer
+  ATF_REQUIRE(afterFailure(1, Remote::Unreachable, false) == AfterFailure::Keep);
+  ATF_REQUIRE(afterFailure(1, Remote::Unknown, false) == AfterFailure::Keep);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, listing_classified);
+  ATF_ADD_TEST_CASE(tcs, holds_snapshot_exact);
+  ATF_ADD_TEST_CASE(tcs, refused_by_remote);
+  ATF_ADD_TEST_CASE(tcs, after_failure);
   ATF_ADD_TEST_CASE(tcs, remote_typical_accepted);
   ATF_ADD_TEST_CASE(tcs, remote_invalid_rejected);
   ATF_ADD_TEST_CASE(tcs, parse_remote_splits_user_host);

@@ -309,8 +309,21 @@ to a remote host over
 With
 .Fl -auto-incremental
 the base is the newest snapshot present on both sides
-.Pq the remote is listed over the same ssh hop ;
-nothing in common sends a full stream.
+.Pq the remote is listed over the same ssh hop ,
+and a full stream is sent when the dataset does not exist there.
+Since 1.1.157 the remote is asked before the snapshot is taken: a host
+that does not answer, or a stream it would refuse, is an error at once.
+The refused ones are a full stream into a dataset that exists there, and
+an increment while the remote has a newer
+.Li repl- Ns *
+or
+.Li backup- Ns *
+snapshot than the base.
+When the transfer fails, the remote is asked whether it holds the
+snapshot: if it does, the replication succeeded; if it does not, the
+local one is destroyed.
+If it does not answer or the connection was lost, the local snapshot
+stays, and a warning says so.
 .It Cm template warm Ar target Fl -output Ar dataset Oo Fl -promote Oc Oo Fl -spec Ar file.crate Oc
 Capture a jail's on-disk state as a warm template
 .Pq the jail's own dataset, as for Cm backup .
