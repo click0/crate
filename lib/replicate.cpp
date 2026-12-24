@@ -66,6 +66,25 @@ bool replicateCrate(const Args &args) {
   req.ssh.configFile   = args.replicateSshConfig;
   req.ssh.extraOpts    = args.replicateSshOpts;
 
+  // 1.1.157: ask the remote first, always. An unreachable host was read
+  // as "no common snapshot", and the full stream that followed failed too;
+  // a stream the remote refuses anyway is not started, and its reason said.
+  struct Answer {
+    ReplicatePure::Remote state;
+    std::string listing, error;
+  };
+  auto askRemote = [&req]() {
+    auto r = Util::execCommandCapture(
+      ReplicatePure::buildSshArgv(req.ssh, ReplicatePure::buildRemoteListSnapshotsCommand(req.destDataset)),
+      "list the remote dataset's snapshots over ssh");
+    while (!r.err.empty() && (r.err.back() == '\n' || r.err.back() == '\r')) r.err.pop_back();
+    return Answer{ReplicatePure::classifyListing(r.status, r.err), r.out,
+                  r.err.empty() ? "exit status " + std::to_string(r.status) : r.err};
+  };
+  const auto remote = askRemote();
+  if (remote.state == ReplicatePure::Remote::Unreachable)
+    ERR("no ssh connection to " << args.replicateTo << ": " << remote.error)
+
   // Plan: full vs. incremental. 1.1.69: the base of an incremental must
   // exist on BOTH sides. Until now --auto-incremental took the newest
   // local backup-* snapshot — which `crate backup` also makes, so a file
@@ -73,33 +92,21 @@ bool replicateCrate(const Args &args) {
   // send -i` and the remote answered "incremental source does not
   // match". Now: list this dataset's snapshots here and on the remote
   // and take the newest the two listings share (repl-* — our own family
-  // since 1.1.69 — or a backup-* an older replicate created). Nothing in
-  // common (first run, remote dataset missing, remote pruned) → full.
+  // since 1.1.69 — or a backup-* an older replicate created). No dataset
+  // there (first run, destroyed) → full.
   BackupPure::Inputs in;
   in.sinceProvided = !args.replicateSince.empty();
   in.sinceName     = args.replicateSince;
   if (!in.sinceProvided && args.replicateAutoIncremental) {
+    if (remote.state == ReplicatePure::Remote::Unknown)
+      ERR("cannot list the snapshots of " << req.destDataset << " on " << req.ssh.host << ": " << remote.error)
     auto localOut = ZfsDataset::listSnapshots(req.sourceDataset);
-    std::string remoteOut;
-    try {
-      remoteOut = Util::execCommandGetOutput(
-        ReplicatePure::buildSshArgv(req.ssh,
-                                    ReplicatePure::buildRemoteListSnapshotsCommand(req.destDataset)),
-        "list the remote dataset's snapshots over ssh");
-    } catch (...) {
-      remoteOut.clear();   // dataset absent on the remote (or ssh failed): no common base
-    }
     auto common = ZfsDatasetPure::pickLatestCommonSuffix(
-      localOut, req.sourceDataset, remoteOut, req.destDataset,
+      localOut, req.sourceDataset, remote.listing, req.destDataset,
       {BackupPure::kReplPrefix, BackupPure::kBackupPrefix});
     if (!common.empty()) {
       in.priorBackupExists   = true;
       in.priorSnapshotSuffix = common;
-    } else if (!ZfsDatasetPure::snapshotSuffixes(localOut, req.sourceDataset, BackupPure::kReplPrefix).empty()
-               || !ZfsDatasetPure::snapshotSuffixes(localOut, req.sourceDataset, BackupPure::kBackupPrefix).empty()) {
-      std::cerr << rang::fg::yellow << "replicate: no snapshot is present on both sides — "
-                << "sending a full stream (the remote dataset must not exist yet, or pass --since)"
-                << rang::style::reset << std::endl;
     }
   }
   auto plan = BackupPure::choosePlan(in, args.replicateAutoIncremental);
@@ -109,6 +116,11 @@ bool replicateCrate(const Args &args) {
   req.currSnapshotSuffix = BackupPure::snapshotSuffixWithPrefix(BackupPure::kReplPrefix, ::time(nullptr));
   req.prevSnapshotSuffix =
     (plan.kind == BackupPure::Plan::Kind::Incremental) ? plan.sinceSuffix : "";
+
+  if (auto why = ReplicatePure::refusedByRemote(remote.state, remote.listing, req.destDataset,
+                                                req.prevSnapshotSuffix, args.replicateAutoIncremental);
+      !why.empty())
+    ERR(why)
 
   // Take the snapshot locally.
   Util::execCommand(BackupPure::buildSnapshotArgv(req.sourceDataset,
@@ -123,18 +135,35 @@ bool replicateCrate(const Args &args) {
             << rang::style::reset << std::endl;
 
   auto pipeline = ReplicatePure::buildReplicationPipeline(req);
-  // 1.1.69: a failed send leaves no local snapshot behind — it would
-  // otherwise be picked as the next base although the remote never
-  // received it (what 1.1.48 fixed for `crate backup`).
+  // 1.1.69: a failed send leaves no local snapshot behind. 1.1.157: unless
+  // the remote received it, or may have — see AfterFailure.
+  std::vector<int> statuses;
   try {
     Util::execPipeline(pipeline,
                        "zfs send | ssh ... zfs recv",
-                       /*stdinFile*/"", /*stdoutFile*/"");
+                       /*stdinFile*/"", /*stdoutFile*/"", &statuses);
   } catch (...) {
-    try { Util::execCommand(BackupPure::buildDestroySnapshotArgv(req.sourceDataset, req.currSnapshotSuffix),
-                            "zfs destroy snapshot"); }
-    catch (...) {}
-    throw;
+    const int sshStatus = statuses.empty() ? -1 : statuses.back();
+    Answer now{ReplicatePure::Remote::Unknown, "", ""};
+    try { now = askRemote(); } catch (...) {}
+    switch (ReplicatePure::afterFailure(sshStatus, now.state,
+              ReplicatePure::holdsSnapshot(now.listing, req.destDataset, req.currSnapshotSuffix))) {
+    case ReplicatePure::AfterFailure::Drop:
+      try { Util::execCommand(BackupPure::buildDestroySnapshotArgv(req.sourceDataset, req.currSnapshotSuffix),
+                              "zfs destroy snapshot"); }
+      catch (...) {}
+      throw;
+    case ReplicatePure::AfterFailure::Keep:
+      std::cerr << rang::fg::yellow << "replicate: not known whether the remote received the snapshot; "
+                << req.sourceDataset << "@" << req.currSnapshotSuffix << " stays here, for the next run to compare"
+                << rang::style::reset << std::endl;
+      throw;
+    case ReplicatePure::AfterFailure::Arrived:
+      std::cerr << rang::fg::yellow << "replicate: the command failed, but the remote holds "
+                << req.destDataset << "@" << req.currSnapshotSuffix << ": the stream arrived whole"
+                << rang::style::reset << std::endl;
+      break;
+    }
   }
 
   std::cout << rang::fg::green

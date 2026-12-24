@@ -6,6 +6,40 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.157] — 2026-12-24
+
+**`crate replicate` survives a connection that drops after the remote
+received the stream (TODO §7 LOW, bug hunt 1.1.70).**
+
+- After any failure `replicate` destroyed the snapshot it had taken, also
+  when the remote had received it. The remote then had a snapshot that was
+  no longer here, and refused every later increment. Now it asks the
+  remote:
+  - the remote holds the snapshot: the stream arrived whole. A warning
+    says so, and the exit status is 0. The same goes for a `zfs recv` that
+    received the stream and then failed to mount;
+  - it does not: the local snapshot is destroyed, as before;
+  - no answer, or the connection was lost: the local snapshot stays, and
+    a warning says so. It does no harm: `--auto-incremental` takes only a
+    base that both sides have.
+- **A host that does not answer is an error at once**, before a snapshot
+  is taken. With `--auto-incremental` it read as "no snapshot is present
+  on both sides", and a full stream was tried.
+- **A stream the remote would refuse is not started**, and the message
+  says what to do: a full stream into a dataset that exists there, or an
+  increment while the remote has a newer `repl-*` or `backup-*` snapshot.
+  A pair broken by an older version is the second case: the message gives
+  the `zfs rollback` to run on the remote.
+- `replicate` therefore makes one more ssh connection without
+  `--auto-incremental` too, for `zfs list` on the remote. An account that
+  may only run `zfs recv` there still works without `--auto-incremental`.
+- The smoke check `replicate` covers this over sshd(8) in inetd mode on
+  one host. Verified in CI (FreeBSD 14.4): on 1.1.156 the snapshot the
+  remote had received was destroyed here and the next increment was
+  refused; with the fix both sides keep it and the next one goes. The
+  other failures above ran on Linux with a real ssh and a stand-in for
+  zfs(8), not against a second host.
+
 ## [1.1.156] — 2026-12-23
 
 **`crate backup-prune` fails when a file stays, and `crate snapshot list`

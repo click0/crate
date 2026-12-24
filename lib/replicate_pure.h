@@ -103,6 +103,40 @@ std::string buildRemoteRecvCommand(const std::string &destDataset);
 // based only on a snapshot both sides hold. Caller validated dest.
 std::string buildRemoteListSnapshotsCommand(const std::string &destDataset);
 
+// 1.1.157: what the remote answered to that command, from ssh's exit
+// status and stderr. Until then any failure read as "no snapshots there".
+enum class Remote {
+  Listed,        // the dataset is there; stdout holds its snapshots, if any
+  NoDataset,     // zfs(8) there says that it does not exist
+  Unreachable,   // ssh(1) itself failed: 255
+  Unknown        // anything else: no permission, no zfs(8), a forced command
+};
+Remote classifyListing(int status, const std::string &err);
+
+// 1.1.157: why a stream cannot go to this remote, "" when it can: a full
+// one (`base` empty) into a dataset that exists, an incremental one while
+// the remote has a repl-* or backup-* snapshot newer than `base`. zfs
+// recv (without -F) refuses both, but only after the snapshot was taken
+// and does not say what to do. `listing` is the remote's stdout.
+std::string refusedByRemote(Remote state, const std::string &listing, const std::string &dest,
+                            const std::string &base, bool autoIncremental);
+
+// 1.1.157: `listing` has <dest>@<suffix>
+bool holdsSnapshot(const std::string &listing, const std::string &dest, const std::string &suffix);
+
+// 1.1.157: what becomes of the local snapshot after a pipeline that
+// failed. A snapshot appears on the remote only when its stream arrived
+// whole, so with it there the replication is done, whatever failed later
+// (the connection, a mount). Destroying ours then wedged the pair: every
+// later incremental was refused.
+enum class AfterFailure {
+  Arrived,   // the remote holds it: it is the next base
+  Drop,      // the remote does not: destroy ours
+  Keep       // not known, or the connection was lost and the remote may
+             // still be finishing. Harmless: a base must be on both sides.
+};
+AfterFailure afterFailure(int sshStatus, Remote state, bool remoteHolds);
+
 // Build the full pipeline:
 //   stage 0: zfs send [-i prev] curr
 //   stage 1: ssh [opts] user@host  "zfs recv dest"

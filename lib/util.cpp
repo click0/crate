@@ -40,6 +40,7 @@
 #include <kenv.h>   // 1.1.81
 #include <sys/wait.h>
 #include <signal.h>
+#include <poll.h>     // 1.1.157: execCommandCapture
 #include <pthread.h>
 #include <pwd.h>
 #include <fnmatch.h>
@@ -379,10 +380,64 @@ std::string execCommandGetOutput(const std::vector<std::string> &argv, const std
   return ss.str();
 }
 
+CommandResult execCommandCapture(const std::vector<std::string> &argv, const std::string &what) {
+  if (argv.empty())
+    ERR2("exec command", "empty argv for: " << what)
+  int outPipe[2], errPipe[2];
+  if (::pipe2(outPipe, O_CLOEXEC) == -1)
+    ERR2("exec command", "pipe failed for '" << what << "': " << strerror(errno))
+  UniqueFd outRead(outPipe[0]), outWrite(outPipe[1]);
+  if (::pipe2(errPipe, O_CLOEXEC) == -1)
+    ERR2("exec command", "pipe failed for '" << what << "': " << strerror(errno))
+  UniqueFd errRead(errPipe[0]), errWrite(errPipe[1]);
+  auto cargv = toExecArgv(argv);
+  pid_t pid = ::fork();
+  if (pid == -1)
+    ERR2("exec command", "fork failed for '" << what << "': " << strerror(errno))
+  if (pid == 0) {
+    int null = ::open("/dev/null", O_RDONLY);
+    if (null == -1) ::_exit(127);
+    ::dup2(null, STDIN_FILENO);
+    ::dup2(outWrite.get(), STDOUT_FILENO);
+    ::dup2(errWrite.get(), STDERR_FILENO);
+    closeInheritedFds();
+    ::execv(cargv[0], cargv.data());
+    ::_exit(127);
+  }
+  outWrite.reset();
+  errWrite.reset();
+  CommandResult res;
+  // both at once: a child that fills one pipe while we read the other hangs
+  struct pollfd fds[2] = {{outRead.get(), POLLIN, 0}, {errRead.get(), POLLIN, 0}};
+  std::string *into[2] = {&res.out, &res.err};
+  while (fds[0].fd >= 0 || fds[1].fd >= 0) {
+    if (::poll(fds, 2, -1) == -1) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    for (int i = 0; i < 2; i++) {
+      if (fds[i].fd < 0 || fds[i].revents == 0) continue;
+      char buf[4096];
+      const ssize_t n = ::read(fds[i].fd, buf, sizeof(buf));
+      if (n > 0) into[i]->append(buf, (size_t)n);
+      else if (n == 0 || errno != EINTR) fds[i].fd = -1;   // poll skips it
+    }
+  }
+  outRead.reset();
+  errRead.reset();
+  int status;
+  while (::waitpid(pid, &status, 0) == -1) {
+    if (errno != EINTR)
+      ERR2("exec command", "waitpid failed for '" << what << "': " << strerror(errno))
+  }
+  res.status = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  return res;
+}
+
 // Internal: run a pipeline of commands, optionally capturing last stdout into a string
 static std::string execPipelineImpl(const std::vector<std::vector<std::string>> &cmds, const std::string &what,
                                     const std::string &stdinFile, const std::string &stdoutFile, bool capture,
-                                    bool stdoutPrivate = false) {
+                                    bool stdoutPrivate = false, std::vector<int> *statuses = nullptr) {
   if (cmds.empty())
     ERR2("exec pipeline", "empty pipeline for: " << what)
 
@@ -497,12 +552,14 @@ static std::string execPipelineImpl(const std::vector<std::vector<std::string>> 
 
   // Wait for all children
   bool failed = false;
+  if (statuses) statuses->clear();
   for (int i = 0; i < n; i++) {
     int status;
     while (::waitpid(pids[i], &status, 0) == -1) {
       if (errno != EINTR)
         ERR2("exec pipeline", "waitpid failed for '" << what << "': " << strerror(errno))
     }
+    if (statuses) statuses->push_back(WIFEXITED(status) ? WEXITSTATUS(status) : -1);
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
       failed = true;
   }
@@ -513,8 +570,9 @@ static std::string execPipelineImpl(const std::vector<std::vector<std::string>> 
 }
 
 void execPipeline(const std::vector<std::vector<std::string>> &cmds, const std::string &what,
-                  const std::string &stdinFile, const std::string &stdoutFile) {
-  execPipelineImpl(cmds, what, stdinFile, stdoutFile, false);
+                  const std::string &stdinFile, const std::string &stdoutFile,
+                  std::vector<int> *statuses) {
+  execPipelineImpl(cmds, what, stdinFile, stdoutFile, false, false, statuses);
 }
 
 void execPipelineToPrivateFile(const std::vector<std::vector<std::string>> &cmds, const std::string &what,

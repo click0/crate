@@ -119,6 +119,15 @@ int execCommandGetStatus(const std::vector<std::string> &argv, const std::string
                          const std::vector<std::string> &env = {}); // returns raw wait status
 int execCommandQuietStatus(const std::vector<std::string> &argv, const std::string &what); // 1.1.110: no output at all
 std::string execCommandGetOutput(const std::vector<std::string> &argv, const std::string &what);
+// 1.1.157: stdout, stderr and the exit status (-1: a signal) apart, for a
+// command whose failures are told from each other. stdin is /dev/null: an
+// ssh in a script would eat the script's. Throws only when it cannot fork.
+struct CommandResult {
+  int status = -1;
+  std::string out;
+  std::string err;
+};
+CommandResult execCommandCapture(const std::vector<std::string> &argv, const std::string &what);
 // Like execCommand but redirects child stdout AND stderr to logFile
 // (opened with O_CREAT|O_APPEND, mode 0640). On non-zero exit the
 // thrown Exception's message includes the log path so the operator
@@ -132,9 +141,12 @@ void execCommandLogged(const std::vector<std::string> &argv, const std::string &
 // before reading surfaces as the usual non-zero-exit Exception.
 void execCommandWithInput(const std::vector<std::string> &argv, const std::string &input,
                           const std::string &what);
-// exec-based pipeline: chain of commands connected by pipes
+// exec-based pipeline: chain of commands connected by pipes. 1.1.157:
+// `statuses` gets each command's exit status (-1: a signal), also when
+// the pipeline fails and this throws.
 void execPipeline(const std::vector<std::vector<std::string>> &cmds, const std::string &what,
-                  const std::string &stdinFile = "", const std::string &stdoutFile = "");
+                  const std::string &stdinFile = "", const std::string &stdoutFile = "",
+                  std::vector<int> *statuses = nullptr);
 std::string execPipelineGetOutput(const std::vector<std::vector<std::string>> &cmds, const std::string &what,
                                   const std::string &stdinFile = "");
 // 1.1.71: execPipeline into a NEW file, 0600, refusing an existing one

@@ -915,8 +915,12 @@ crate replicate $J --to root@backuphost --dest-dataset tank/backup/web --auto-in
 #   expect: "incremental", the remote accepts it (was: "incremental source does not match")
 ssh root@backuphost zfs destroy -r tank/backup/web
 crate replicate $J --to root@backuphost --dest-dataset tank/backup/web --auto-incremental
-#   expect: the yellow "no snapshot is present on both sides — sending a full stream" and a full send
-# a failed replicate leaves no local snapshot
+#   expect: a full send
+# 1.1.157: a dropped connection (tests/smoke, check `replicate`, does it over sshd -i on one host)
+#   the remote has the snapshot  -> "the stream arrived whole", exit 0, the local snapshot stays
+#   the remote does not answer   -> "not known whether ...", exit 1, the local snapshot stays
+#   zfs recv refused the stream  -> exit 1, the local snapshot is destroyed
+# an unreachable host fails before a snapshot is taken
 crate replicate $J --to root@nohost --dest-dataset tank/x; zfs list -t snapshot -d 1 $DS | grep -c @repl-    # unchanged
 
 # template warm: a failed clone leaves no snapshot

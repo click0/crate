@@ -727,9 +727,10 @@ static void usageReplicate() {
   std::cout << "Stream type:" << std::endl;
   std::cout << "  default              full stream" << std::endl;
   std::cout << "  --since <snap>       incremental from <snap> (zfs send -i)" << std::endl;
-  std::cout << "  --auto-incremental   incremental from the most recent backup-*" << std::endl;
-  std::cout << "                       snapshot on the source dataset; falls back" << std::endl;
-  std::cout << "                       to full on first run." << std::endl;
+  std::cout << "  --auto-incremental   incremental from the newest snapshot that is on" << std::endl;
+  std::cout << "                       both sides; full when the dataset does not" << std::endl;
+  std::cout << "                       exist on the remote (first run)." << std::endl;
+  std::cout << "A full stream needs a dataset that does not exist on the remote." << std::endl;
   std::cout << "" << std::endl;
   std::cout << "SSH transport:" << std::endl;
   std::cout << "  --ssh-port N         non-default port (otherwise: ssh's default 22)" << std::endl;

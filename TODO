@@ -656,15 +656,6 @@ The bhyve/VM track is in TODO2.
   initCapSyslog/logSyslog via audit.cpp); initCapDns leaks g_capdns
   on repeat calls; unused WARN macro. drm_session.cpp:18,53,63 single
   global g_deviceId — a second openDevice orphans the first.
-* (LOW, bug hunt 1.1.70) `crate replicate` can wedge itself: zfs recv
-  runs without -F (replicate_pure.cpp:188-192), and replicate.cpp:
-  129-137 destroys the local snapshot on ANY pipeline error even when
-  the remote already received it — the remote then holds a newer
-  snapshot and every later incremental is refused. An ssh failure reads
-  as "no common snapshot" (replicate.cpp:84-91) and the full send that
-  follows fails too. (pickLatestCommonSuffix itself is right.) Tell
-  "dataset does not exist" from other errors; check the remote before
-  destroying.
 * (LOW, bug hunt 1.1.70) a signal death loses its signal in the exit
   code: `returnCode = WIFEXITED ? WEXITSTATUS : 1` (run.cpp:2428, 2494)
   — 1 instead of 128+N (the reason text keeps it, run_jail.cpp:423).
