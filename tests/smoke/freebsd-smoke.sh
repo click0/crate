@@ -73,7 +73,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
 # vnetback, counts, cpus, wire, caps, dataplane,
 # stackrules, outbound, killedrun, leftjail, rootname,
-# prune, snaplist) runs those checks the other way
+# prune, snaplist, replicate) runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
 # file goes with the fix; release.yml refuses a tree that has it.
@@ -1787,6 +1787,100 @@ snaplist() {
   fi
 }
 
+# replicate: 1.1.157 — `crate replicate --auto-incremental` over an ssh
+# connection that drops when the remote has received the stream. Up to
+# 1.1.156 the local snapshot was destroyed then, although the remote held
+# it, and every later increment was refused; and a host that does not
+# answer read as "no common snapshot". The remote is this host: sshd(8) in
+# inetd mode as ssh's ProxyCommand, on no port; the jail is a bare one in
+# a dataset of its own, on a pool in a file.
+replicate() {
+  say "crate replicate when the connection drops"
+  _rs=$D/repl _rp=crate_smoke_repl _rj=/var/run/crate/0/jail-replsrc-0a1b2c3d _rl=
+  _far=$_rp/far/web
+  mkdir -p "$_rs"
+  chmod 700 "$_rs"
+  kldstat -q -m zfs || kldload zfs || true
+  truncate -s 128m "$_rs/img"
+  zpool create -m none "$_rp" "$_rs/img" || fail "no ZFS pool on $_rs/img"
+  zfs create "$_rp/far"
+  zfs create -o mountpoint="$_rj" "$_rp/web"
+  echo one > "$_rj/file"
+  jail -c name=replsrc path="$_rj" persist
+  ssh-keygen -q -t ed25519 -N '' -f "$_rs/host"
+  ssh-keygen -q -t ed25519 -N '' -f "$_rs/key"
+  cp "$_rs/key.pub" "$_rs/authorized"
+  cat > "$_rs/far.sh" <<EOF
+#!/bin/sh
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+sh -c "\$SSH_ORIGINAL_COMMAND"; rc=\$?
+case \$SSH_ORIGINAL_COMMAND in
+"zfs recv "*) if [ -e $_rs/drop ]; then rm $_rs/drop; echo "far: received (\$rc), dropping the connection" >&2; exit 255; fi;;
+esac
+exit \$rc
+EOF
+  chmod +x "$_rs/far.sh"
+  cat > "$_rs/sshd_config" <<EOF
+HostKey $_rs/host
+AuthorizedKeysFile $_rs/authorized
+StrictModes no
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+PidFile none
+ForceCommand $_rs/far.sh
+EOF
+  cat > "$_rs/ssh_config" <<EOF
+Host far
+  ProxyCommand /usr/sbin/sshd -i -f $_rs/sshd_config
+Host nowhere
+  ProxyCommand /usr/bin/false
+Host *
+  IdentityFile $_rs/key
+  IdentitiesOnly yes
+  StrictHostKeyChecking no
+  UserKnownHostsFile $_rs/known
+EOF
+  # torepl <host>: _rrc, the exit status; the snapshots of both sides
+  torepl() {
+    sleep 1   # the snapshot's name has the second
+    _rrc=0
+    crate replicate replsrc --to "root@$1" --dest-dataset "$_far" --ssh-config "$_rs/ssh_config" \
+      --auto-incremental > "$_rs/log" 2>&1 < /dev/null || _rrc=$?
+    cat "$_rs/log"
+    echo "exit $_rrc"
+    zfs list -H -t snapshot -o name -d 1 "$_rp/web" | sed 's/.*@//' > "$_rs/here" || true
+    zfs list -H -t snapshot -o name -d 1 "$_far" | sed 's/.*@//' > "$_rs/there" || true
+    echo "here: $(xargs < "$_rs/here"); there: $(xargs < "$_rs/there")"
+  }
+  torepl far
+  [ "$_rrc" = 0 ] && [ -s "$_rs/there" ] && cmp "$_rs/here" "$_rs/there" || fail "crate replicate, a full stream"
+  echo two > "$_rj/file"
+  : > "$_rs/drop"
+  torepl far
+  [ ! -e "$_rs/drop" ] || fail "the connection was not dropped"
+  [ "$(wc -l < "$_rs/there")" -eq 2 ] || fail "the remote did not receive the second snapshot"
+  cmp -s "$_rs/here" "$_rs/there" || _rl="$_rl local-snapshot-destroyed"
+  echo three > "$_rj/file"
+  torepl far
+  if [ "$_rrc" != 0 ]; then
+    _rl="$_rl next-increment-refused"
+  else
+    [ "$(wc -l < "$_rs/there")" -eq 3 ] || fail "the remote did not receive the third snapshot"
+  fi
+  torepl nowhere
+  [ "$_rrc" != 0 ] || fail "crate replicate to a host that does not answer succeeds"
+  ! grep -q "sending a full stream" "$_rs/log" || _rl="$_rl unreachable-read-as-no-common-snapshot"
+  jail -r replsrc
+  zpool destroy "$_rp"
+  rmdir "$_rj" 2> /dev/null || true
+  rm -rf "$_rs"
+  if [ -n "$_rl" ]; then
+    vulnerable replicate "crate replicate:$_rl"
+  else
+    fixed replicate
+  fi
+}
+
 # `crate run`, its jail, its console log, `crate logs`, `crate stop`, and
 # nothing left behind
 run_and_stop() {
@@ -1894,6 +1988,7 @@ root)
   takenname # 1.1.154
   prune     # 1.1.156
   snaplist  # 1.1.156
+  replicate # 1.1.157
   ;;
 
 crated)
