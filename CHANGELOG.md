@@ -6,6 +6,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.158] — 2026-12-24
+
+**A command that exits with 126 in the jail runs once, and `crate run`
+exits with 128+N after signal N (TODO §7 LOW, bug hunt 1.1.70).**
+
+- **As root, crate ran a command that exited with 126 a second time.** The
+  child that enters the jail used 126 for "could not enter", and crate
+  then ran the command through jexec(8). A shell gives 126 for a file that
+  is not executable, and any script can: whatever it did was done twice,
+  the second time past the console log. This was so for the container's
+  command, hooks, `crate stack exec` and all else root runs in a jail. The
+  child now reports over a pipe, closed before anything in the jail runs.
+  Runs through crated were not affected.
+- `crate run` exits with 128+N when signal N killed the command (137 for
+  SIGKILL, an out-of-memory kill among them), as a shell and timeout(1)
+  give it. It was 1.
+- A command killed by SIGTERM or SIGINT therefore counts as stopped for
+  the restart policy, and is not restarted. Its exit code was 1, so
+  `restart: always` started a container again after `crate stop`. For a
+  command that handles SIGTERM and exits with 0 that is still so (TODO).
+- A command that ends with 124 by itself under `run/timeout` is no longer
+  "timed out": the time it ran decides.
+- A command that could not be started as its user in the jail exits with
+  126; it was 124, the code for "timed out".
+
 ## [1.1.157] — 2026-12-24
 
 **`crate replicate` survives a connection that drops after the remote

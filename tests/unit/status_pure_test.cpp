@@ -3,6 +3,9 @@
 #include "status_pure.h"
 #include "run_pure.h"
 
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <atf-c++.hpp>
 
 #include <map>
@@ -164,10 +167,33 @@ ATF_TEST_CASE_BODY(run_timeout) {
   ATF_REQUIRE_EQ(p[2], std::to_string(RunPure::kRunTimeoutKillAfter));
   ATF_REQUIRE_EQ(p[3], std::string("90"));
 
-  ATF_REQUIRE(RunPure::runTimedOut(90, 124));
-  ATF_REQUIRE(!RunPure::runTimedOut(90, 0));
-  ATF_REQUIRE(!RunPure::runTimedOut(90, 1));
-  ATF_REQUIRE(!RunPure::runTimedOut(0, 124));   // no timeout: 124 is the program's own code
+  ATF_REQUIRE(RunPure::runTimedOut(90, 124, 90.01));
+  ATF_REQUIRE(!RunPure::runTimedOut(90, 0, 91));
+  ATF_REQUIRE(!RunPure::runTimedOut(90, 1, 91));
+  ATF_REQUIRE(!RunPure::runTimedOut(0, 124, 1000));   // no timeout: 124 is the program's own code
+  ATF_REQUIRE(!RunPure::runTimedOut(90, 124, 0.2));   // 1.1.158: before the deadline as well
+  ATF_REQUIRE(RunPure::runTimedOut(90, 124, 100));    // it ignored TERM until the KILL
+}
+
+// 1.1.158
+ATF_TEST_CASE_WITHOUT_HEAD(exit_code_of_wait);
+ATF_TEST_CASE_BODY(exit_code_of_wait) {
+  auto statusOf = [](const char *script) {
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+      ::execl("/bin/sh", "sh", "-c", script, (char *)nullptr);
+      ::_exit(99);
+    }
+    int st = 0;
+    ATF_REQUIRE_EQ(::waitpid(pid, &st, 0), pid);
+    return st;
+  };
+  ATF_REQUIRE_EQ(RunPure::exitCodeOfWait(statusOf("exit 0")), 0);
+  ATF_REQUIRE_EQ(RunPure::exitCodeOfWait(statusOf("exit 126")), 126);
+  ATF_REQUIRE_EQ(RunPure::exitCodeOfWait(statusOf("exit 255")), 255);
+  ATF_REQUIRE_EQ(RunPure::exitCodeOfWait(statusOf("kill -KILL $$")), 128 + SIGKILL);
+  ATF_REQUIRE_EQ(RunPure::exitCodeOfWait(statusOf("kill -TERM $$")), 128 + SIGTERM);
+  ATF_REQUIRE_EQ(RunPure::exitCodeOfWait(SIGTERM), 128 + SIGTERM);   // what the bounded wait makes up
 }
 
 // 1.1.70: --log-progress is a global option; `crate -p stack up` put
@@ -215,6 +241,7 @@ ATF_TEST_CASE_BODY(vars_fd) {
 }
 
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, exit_code_of_wait);
   ATF_ADD_TEST_CASE(tcs, vars_fd);
   ATF_ADD_TEST_CASE(tcs, crate_run_argv_global_options_first);   // 1.1.70
   ATF_ADD_TEST_CASE(tcs, render_line);

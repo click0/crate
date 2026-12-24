@@ -2898,7 +2898,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
 
   // 1.1.65: run/timeout — timeout(1) in front of the command (TERM at the
   // deadline, KILL kRunTimeoutKillAfter seconds later); exit 124 is then
-  // "timed out" rather than the program's own code.
+  // "timed out" rather than the program's own code, unless it came before
+  // the deadline (1.1.158).
   const auto timeoutPrefix = RunPure::runTimeoutPrefix(spec.runTimeoutSec);
   if (spec.runTimeoutSec)
     LOG("run/timeout: the command is limited to " << spec.runTimeoutSec << " s")
@@ -2965,12 +2966,21 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
                                                   jid, (long)::getpid()));
     LOG("console log: " << logPath)
   }
+  double commandTook = 0;   // 1.1.158: seconds, for runTimedOut
   auto runInJailLogged = [&](const std::vector<std::string> &argv, const std::string &what) {
-    if (!consoleLog)
-      return JailExec::execInJail(jid, argv, runUser.name, what);
+    const auto since = std::chrono::steady_clock::now();
+    auto took = [&since]() {
+      return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
+    };
+    if (!consoleLog) {
+      int st = JailExec::execInJail(jid, argv, runUser.name, what);
+      commandTook = took();
+      return st;
+    }
     ConsoleLog::Capture capture(consoleLog.get());
     int st = JailExec::execInJailStdio(jid, argv, runUser.name, what,
                                        capture.in(), capture.out(), capture.err(), capture.pty());
+    commandTook = took();
     capture.finish();
     return st;
   };
@@ -2990,8 +3000,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     status.emit(StatusPure::kExecStarted, {StatusPure::str("user", runUser.name),
                                            StatusPure::str("command", spec.runCmdExecutable)});
     int st = runInJailLogged({"/bin/sh", "-c", innerCmd}, "run command in jail");
-    returnCode = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
-    timedOut = WIFEXITED(st) && RunPure::runTimedOut(spec.runTimeoutSec, returnCode);
+    returnCode = RunPure::exitCodeOfWait(st);   // 1.1.158: 128+N after a signal
+    timedOut = WIFEXITED(st) && RunPure::runTimedOut(spec.runTimeoutSec, returnCode, commandTook);
     // 0.8.28: surface OOM / RCTL / signal context to the operator
     // log so they don't have to correlate exit codes with rctl(8)
     // by hand. diagnoseExitReason returns "exited normally" for
@@ -3000,7 +3010,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       exitReason = STR("timed out after " << spec.runTimeoutSec << " s (run/timeout)");
       std::cerr << rang::fg::yellow << "run/timeout: the command was killed after "
                 << spec.runTimeoutSec << " s" << rang::style::reset << std::endl;
-    } else if (returnCode != 0 || !WIFEXITED(st)) {
+    } else if (returnCode != 0) {
       exitReason = RunJail::diagnoseExitReason(jid, st);
       LOG("command has finished in jail: returnCode=" << returnCode << " (" << exitReason << ")")
     } else {
@@ -3056,8 +3066,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       status.emit(StatusPure::kExecStarted, {StatusPure::str("user", runUser.name),
                                              StatusPure::str("command", cmdFile)});
       int st = runInJailLogged(cmd, "run service command in jail");
-      returnCode = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
-      timedOut = WIFEXITED(st) && RunPure::runTimedOut(spec.runTimeoutSec, returnCode);
+      returnCode = RunPure::exitCodeOfWait(st);   // 1.1.158: 128+N after a signal
+      timedOut = WIFEXITED(st) && RunPure::runTimedOut(spec.runTimeoutSec, returnCode, commandTook);
       // 0.8.28: same OOM / RCTL diagnosis hook as the
       // executable-mode path above. Service-only crates are MORE
       // likely to hit RCTL (memoryuse caps trip after weeks of
@@ -3066,7 +3076,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       if (timedOut) {
         exitReason = STR("timed out after " << spec.runTimeoutSec << " s (run/timeout)");
         LOG("run/timeout: the service-only container reached its time limit")
-      } else if (returnCode != 0 || !WIFEXITED(st)) {
+      } else if (returnCode != 0) {
         exitReason = RunJail::diagnoseExitReason(jid, st);
         LOG("service command has finished in jail: returnCode=" << returnCode
             << " (" << exitReason << ")")

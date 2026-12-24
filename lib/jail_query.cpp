@@ -46,6 +46,7 @@ extern "C" {
 #include <ifaddrs.h>
 
 #include <atomic>       // 1.1.41: active-pd registry
+#include <memory>       // 1.1.158: AttachReport
 #include <mutex>        // 1.1.78: the jail display snapshot
 #include <cstdint>      // 1.1.40: uintptr_t for EV_SET
 #include <cstdlib>      // 1.1.40: getenv(TERM)
@@ -443,16 +444,70 @@ void setJailDisplayVar(const std::string &name, const std::string &value) {
     *f = value;
 }
 
+// 1.1.158: whether the child entered the jail, told apart from what the
+// command exits with. The child left with 126 when it could not, and the
+// parent ran the command again through jexec(8) — also when the command
+// itself had exited with 126 (sh(1): found, not executable): it ran twice,
+// the second time past the console log. Now the child writes a byte to a
+// pipe, and closes its end before anything in the jail can run.
+namespace {
+class AttachReport {
+  int r_ = -1, w_ = -1;
+public:
+  AttachReport() {
+    int fds[2];
+    if (::pipe2(fds, O_CLOEXEC | O_NONBLOCK) == -1) ERR("pipe failed: " << strerror(errno))
+    r_ = fds[0];
+    w_ = fds[1];
+    if (w_ <= STDERR_FILENO) {   // the child's stdio goes there
+      const int up = ::fcntl(w_, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+      if (up == -1) {
+        const int e = errno;
+        ::close(r_);
+        ::close(w_);
+        ERR("pipe failed: " << strerror(e))
+      }
+      ::close(w_);
+      w_ = up;
+    }
+  }
+  ~AttachReport() {
+    if (r_ >= 0) ::close(r_);
+    if (w_ >= 0) ::close(w_);
+  }
+  AttachReport(const AttachReport &) = delete;
+  AttachReport &operator=(const AttachReport &) = delete;
+  // the child, its stdio in place: closes every other descriptor, enters
+  // the jail (1.1.70: only stdio crosses into it; 1.1.132: untraceable)
+  void attachOrExit(int jid) {
+    const int fd = STDERR_FILENO + 1;
+    if (w_ != fd) ::dup2(w_, fd);
+    ::closefrom(fd + 1);
+    if (attachUntraceable(jid) != Attach::Ok) {
+      (void)!::write(fd, "x", 1);
+      ::_exit(126);
+    }
+    ::close(fd);
+  }
+  // the parent, once the child is gone
+  bool failed() {
+    char c;
+    return ::read(r_, &c, 1) == 1;
+  }
+};
+} // anon
+
 // 1.1.48: an unknown user or a failed switch must not run the command as
-// root inside the jail — exit 124 like the daemon path. 1.1.103: with a
-// line on stderr saying so (it exited silently).
+// root inside the jail — exit 126 like the daemon path (1.1.158; it was
+// 124, which is also timeout(1)'s "timed out"). 1.1.103: with a line on
+// stderr saying so (it exited silently).
 static const struct passwd *switchJailUser(const std::string &user) {
   struct passwd *pw = ::getpwnam(user.c_str());
   if (!pw || ::initgroups(user.c_str(), pw->pw_gid) != 0 || ::setgid(pw->pw_gid) != 0 ||
       ::setuid(pw->pw_uid) != 0) {
     const std::string msg = "crate: cannot switch to user " + user + " in the jail\n";
     (void)!::write(STDERR_FILENO, msg.data(), msg.size());
-    ::_exit(124);
+    ::_exit(126);
   }
   return pw;
 }
@@ -692,6 +747,7 @@ int execInJailStdio(int jid, const std::vector<std::string> &argv,
 
   // Try jail_attach() approach
   const auto display = displaySnapshot();   // 1.1.78
+  AttachReport report;                      // 1.1.158
   pid_t pid = ::fork();
   if (pid == -1)
     ERR("fork failed: " << strerror(errno))
@@ -708,18 +764,15 @@ int execInJailStdio(int jid, const std::vector<std::string> &argv,
     if (inFd != STDIN_FILENO) ::dup2(inFd, STDIN_FILENO);
     if (outFd != STDOUT_FILENO) ::dup2(outFd, STDOUT_FILENO);
     if (errFd != STDERR_FILENO) ::dup2(errFd, STDERR_FILENO);
-    // 1.1.70: only stdio crosses into the jail (see Util::execCommand).
-    ::closefrom(STDERR_FILENO + 1);
     // 1.1.132: untraceable in the jail until the command runs
     // (attachUntraceable); a failure takes the jexec(8) fallback, which
     // enters the jail as a program of its own
-    if (attachUntraceable(jid) != Attach::Ok)
-      ::_exit(126); // signal fallback needed
+    report.attachOrExit(jid);
 
     // Switch user if needed
     if (!user.empty() && user != "root") {
       // 1.1.48: an unknown user or a failed switch used to run the
-      // command as root inside the jail; exit 124 like the daemon path.
+      // command as root inside the jail; exit 126 like the daemon path.
       const struct passwd *pw = switchJailUser(user);   // 1.1.103: says why on failure
       execJailCommand(argv, pw, display);   // 1.1.71 user env, 1.1.77 env of its own
     }
@@ -750,8 +803,8 @@ int execInJailStdio(int jid, const std::vector<std::string> &argv,
     }
   }
 
-  // If child exited with 126, jail_attach failed — use jexec fallback
-  if (WIFEXITED(status) && WEXITSTATUS(status) == 126)
+  // the child did not enter the jail: use the jexec fallback
+  if (report.failed())
     return fallbackJexec(jid, argv, user, what, nullptr);
 
   return status;
@@ -803,11 +856,15 @@ std::string execInJailGetOutput(int jid, const std::vector<std::string> &argv,
   }
 
   const auto display = displaySnapshot();   // 1.1.78
-  pid_t pid = ::fork();
-  if (pid == -1) {
+  std::unique_ptr<AttachReport> report;     // 1.1.158
+  pid_t pid = -1;
+  try {
+    report = std::make_unique<AttachReport>();
+    if ((pid = ::fork()) == -1) ERR("fork failed: " << strerror(errno))
+  } catch (...) {
     ::close(pipefd[0]);
     ::close(pipefd[1]);
-    ERR("fork failed: " << strerror(errno))
+    throw;
   }
 
   if (pid == 0) {
@@ -815,14 +872,11 @@ std::string execInJailGetOutput(int jid, const std::vector<std::string> &argv,
     ::close(pipefd[0]);
     ::dup2(pipefd[1], STDOUT_FILENO);
     ::close(pipefd[1]);
-    ::closefrom(STDERR_FILENO + 1);   // 1.1.70: only stdio crosses into the jail
-
-    if (attachUntraceable(jid) != Attach::Ok)   // 1.1.132
-      ::_exit(126);
+    report->attachOrExit(jid);
 
     if (!user.empty() && user != "root") {
       // 1.1.48: an unknown user or a failed switch used to run the
-      // command as root inside the jail; exit 124 like the daemon path.
+      // command as root inside the jail; exit 126 like the daemon path.
       const struct passwd *pw = switchJailUser(user);   // 1.1.103: says why on failure
       execJailCommand(argv, pw, display);   // 1.1.71 user env, 1.1.77 env of its own
     }
@@ -845,7 +899,7 @@ std::string execInJailGetOutput(int jid, const std::vector<std::string> &argv,
   }
 
   // Fallback if jail_attach failed
-  if (WIFEXITED(status) && WEXITSTATUS(status) == 126) {
+  if (report->failed()) {
     std::string fallbackOutput;
     fallbackJexec(jid, argv, user, what, &fallbackOutput);
     return fallbackOutput;
@@ -858,7 +912,7 @@ void execInJailChecked(int jid, const std::vector<std::string> &argv,
                        const std::string &user, const std::string &what) {
   int status = execInJail(jid, argv, user, what);
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-    ERR(what << ": command failed with status " << WEXITSTATUS(status))
+    ERR(what << ": command failed with status " << RunPure::exitCodeOfWait(status))   // 1.1.158: 0 after a signal
 }
 
 // --- 1.1.42: background processes ---
