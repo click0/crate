@@ -33,6 +33,12 @@ received the stream (TODO §7 LOW, bug hunt 1.1.70).**
 - `replicate` therefore makes one more ssh connection without
   `--auto-incremental` too, for `zfs list` on the remote. An account that
   may only run `zfs recv` there still works without `--auto-incremental`.
+- The smoke check `replicate` covers this over sshd(8) in inetd mode on
+  one host. Verified in CI (FreeBSD 14.4): on 1.1.156 the snapshot the
+  remote had received was destroyed here and the next increment was
+  refused; with the fix both sides keep it and the next one goes. The
+  other failures above ran on Linux with a real ssh and a stand-in for
+  zfs(8), not against a second host.
 
 ## [1.1.156] — 2026-12-23
 
