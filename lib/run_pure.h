@@ -271,8 +271,13 @@ std::vector<std::string> runTimeoutPrefix(unsigned seconds);
 
 // true when `exitCode` of a command wrapped by runTimeoutPrefix(seconds)
 // means the deadline fired (false without a timeout: 124 is then the
-// program's own code).
-bool runTimedOut(unsigned seconds, int exitCode);
+// program's own code). 1.1.158: `tookSeconds` — how long the command ran;
+// a program that ends with 124 by itself does so before the deadline.
+bool runTimedOut(unsigned seconds, int exitCode, double tookSeconds);
+
+// 1.1.158: the exit code for a wait(2) status, as sh(1) and timeout(1)
+// give it: 128 + N after signal N. `crate run` gave 1 for every signal.
+int exitCodeOfWait(int waitStatus);
 
 // 1.1.106: the healthcheck. One probe is `/bin/sh -c <test>` behind
 // runTimeoutPrefix(timeoutSec) — the bare `timeout N` before it had no

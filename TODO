@@ -423,6 +423,17 @@ The bhyve/VM track is in TODO2.
   throw there is std::terminate before main.
 * (LOW) `unless-stopped` == `always` in cli/main.cpp; no backoff
   between restarts.
+* (MED, found by 1.1.158, by reading) `crate stop` does not stop a
+  container with `restart: always` or `unless-stopped`: it signals the
+  jail's processes, not `crate run`, and cli/main.cpp knows a stop only by
+  the exit code. A command that dies of SIGTERM gives 143 since 1.1.158
+  and is not restarted; one that handles SIGTERM and exits with 0, or had
+  to be killed (137), is. The other way round, a command that exits with
+  130 or 143 by itself is taken for stopped. `crate stop` has to tell
+  `crate run` (its pid is in the jail's name), or leave it a mark.
+* (LOW, found by 1.1.158) `crate restart` runs the container in the
+  foreground and drops its exit code (lifecycle.cpp, restartCrate): it
+  exits with 0 whatever the command gave.
 * (LOW, left open by 1.1.71) the `.local` key list (profile_pure.cpp
   forbiddenLocalKeys) is a deny list two levels deep: `run/user: root`,
   `firewall` (a default `allow`) and `options` details (`tor: {…}`,
@@ -656,12 +667,6 @@ The bhyve/VM track is in TODO2.
   initCapSyslog/logSyslog via audit.cpp); initCapDns leaks g_capdns
   on repeat calls; unused WARN macro. drm_session.cpp:18,53,63 single
   global g_deviceId — a second openDevice orphans the first.
-* (LOW, bug hunt 1.1.70) a signal death loses its signal in the exit
-  code: `returnCode = WIFEXITED ? WEXITSTATUS : 1` (run.cpp:2428, 2494)
-  — 1 instead of 128+N (the reason text keeps it, run_jail.cpp:423).
-  And exit code 124 means both "timed out" and "user switch failed" in
-  JailExec (jail_query.cpp:458,461; privops_handlers.cpp:865), or a
-  program's own `exit 124`, when run/timeout is set.
 * (LOW, bug hunt 1.1.70, latent) wrap's .desktop Exec quoting
   (wrap_pure.cpp:17-32) puts three backslashes before `"`, `` ` ``, `$`
   where the Desktop Entry spec wants two, and does not double '%'.

@@ -73,7 +73,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
 # vnetback, counts, cpus, wire, caps, dataplane,
 # stackrules, outbound, killedrun, leftjail, rootname,
-# prune, snaplist, replicate) runs those checks the other way
+# prune, snaplist, replicate, exitcodes) runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
 # file goes with the fix; release.yml refuses a tree that has it.
@@ -1881,6 +1881,58 @@ EOF
   fi
 }
 
+# exitcodes: 1.1.158 — `crate run` exits as the command does: 128+N after
+# signal N (it was 1), 124 of its own under run/timeout is not "timed out",
+# and a command that exits with 126 runs once: as root it was run again
+# through jexec(8). Two crates made of the smoke one with another spec:
+# the command is what follows `--`, the second has a run/timeout.
+exitcodes() {
+  say "what crate run exits with, as $(id -un)"
+  _xt= _xo=$D/user/exits.log
+  if [ "$(id -u)" = 0 ]; then
+    _xo=$D/exits.log
+    mkdir -p "$D/exits"
+    tar -cf "$D/exits/rest.tar" --exclude '*+CRATE.SPEC' "@$D/$NAME.crate"
+    for _c in exits limited; do
+      cat > "$D/exits/+CRATE.SPEC" <<'EOF'
+run:
+    command: "/bin/sh -c 'echo xran; eval \"$0\"'"
+EOF
+      [ "$_c" = exits ] || echo "    timeout: 10" >> "$D/exits/+CRATE.SPEC"
+      tar -cJf "$D/$_c.crate" "@$D/exits/rest.tar" -C "$D/exits" +CRATE.SPEC
+      chmod 0644 "$D/$_c.crate"
+    done
+    rm -rf "$D/exits"
+  fi
+  # xrun <crate> <script>: _xrc, the exit status; _xn, how often it ran
+  xrun() {
+    _xrc=0
+    crate run --status-fd 3 -f "$D/$1.crate" -- "$2" > "$_xo" 2>&1 3> "$_xo.status" < /dev/null || _xrc=$?
+    _xn=$(grep -c "^xran" "$_xo") || true
+    echo "$1, $2: exit $_xrc, ran $_xn time(s): $(grep '"exited"' "$_xo.status")"
+    [ "$_xn" -ge 1 ] || { cat "$_xo" "$_xo.status"; fail "the command did not run"; }
+  }
+  xrun exits 'exit 126'
+  [ "$_xrc" = 126 ] || fail "exit 126 came out as $_xrc"
+  [ "$_xn" = 1 ] || _xt="$_xt ran-again-after-126"
+  xrun exits 'kill -KILL $$'
+  [ "$_xrc" = 137 ] || _xt="$_xt SIGKILL-is-$_xrc"
+  xrun exits 'kill -TERM $$'
+  [ "$_xrc" = 143 ] || _xt="$_xt SIGTERM-is-$_xrc"
+  xrun limited 'exit 124'
+  [ "$_xrc" = 124 ] || fail "exit 124 came out as $_xrc"
+  ! grep -q '"timed_out":true' "$_xo.status" || _xt="$_xt own-124-is-timed-out"
+  if [ "$(id -u)" = 0 ]; then
+    xrun limited 'exec /bin/sleep 60'
+    [ "$_xrc" = 124 ] && grep -q '"timed_out":true' "$_xo.status" || fail "run/timeout did not end the command"
+  fi
+  if [ -n "$_xt" ]; then
+    vulnerable exitcodes "crate run:$_xt"
+  else
+    fixed exitcodes
+  fi
+}
+
 # `crate run`, its jail, its console log, `crate logs`, `crate stop`, and
 # nothing left behind
 run_and_stop() {
@@ -1965,6 +2017,7 @@ base:
     keep:
         - /bin/sh
         - /bin/sleep
+        - /usr/bin/timeout
 run:
     command: "/bin/sh -c 'echo smoke-ok; exec /bin/sleep 900'"
 EOF
@@ -1989,6 +2042,7 @@ root)
   prune     # 1.1.156
   snaplist  # 1.1.156
   replicate # 1.1.157
+  exitcodes # 1.1.158
   ;;
 
 crated)
@@ -2043,6 +2097,7 @@ user)
   say "crate run as $(id -un) (uid $(id -u)) through privops"
   [ ! -f "$REPRO" ] || echo "::notice::smoke: $REPRO — reproducing on the code before the fix: $(sed 's/#.*//' "$REPRO" | awk '{ print $1 }' | tr '\n' ' ')"
   run_and_stop "/var/run/crate/$(id -u)" "/var/run/crate/$(id -u)/logs/$NAME/console.log" "$D/user/run.log"
+  exitcodes # 1.1.158
   macs
   tmpfs
   jailconf  # 1.1.142

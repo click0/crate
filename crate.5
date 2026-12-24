@@ -54,6 +54,17 @@ Run a container.
 Arguments after
 .Fl -
 are passed to the containerized application.
+The exit status is the application's, and 128 plus the signal's number
+when a signal killed it, or when
+.Cm crate run
+itself was interrupted by one; 124 when
+.Sy run/timeout
+ended it, 126 when it could not be started in the jail as its user, 127
+when it was not found there.
+1 is also what
+.Cm crate run
+gives when it fails itself.
+Until 1.1.158 it was 1 after any signal.
 The jail is named after the file name up to its first
 .Ql \&. ,
 so that part must be 1\(en128 characters from

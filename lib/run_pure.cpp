@@ -8,6 +8,7 @@
 #include "pathnames.h"   // 1.1.142: CRATE_PATH_JAIL (jailRemoveArgv)
 
 #include <paths.h>       // 1.1.142: _PATH_DEVNULL
+#include <sys/wait.h>    // 1.1.158: exitCodeOfWait
 
 #include <cctype>
 #include <cstdlib>
@@ -440,8 +441,14 @@ std::vector<std::string> runTimeoutPrefix(unsigned seconds) {
   return {"/usr/bin/timeout", "-k", std::to_string(kRunTimeoutKillAfter), std::to_string(seconds)};
 }
 
-bool runTimedOut(unsigned seconds, int exitCode) {
-  return seconds > 0 && exitCode == kRunTimeoutExitCode;
+bool runTimedOut(unsigned seconds, int exitCode, double tookSeconds) {
+  return seconds > 0 && exitCode == kRunTimeoutExitCode && tookSeconds >= seconds;
+}
+
+int exitCodeOfWait(int waitStatus) {
+  if (WIFEXITED(waitStatus)) return WEXITSTATUS(waitStatus);
+  if (WIFSIGNALED(waitStatus)) return 128 + WTERMSIG(waitStatus);
+  return 1;
 }
 
 std::vector<std::string> healthcheckArgv(const std::string &test, unsigned timeoutSec) {

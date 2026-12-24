@@ -1843,7 +1843,7 @@ namespace {
 constexpr int kExecExitDup2   = 125;
 constexpr int kExecExitAttach = 126;
 constexpr int kExecExitExec   = 127;
-constexpr int kExecExitUser   = 124;
+constexpr int kExecExitUser   = 126;   // 1.1.158: was 124, what timeout(1) ends with
 
 // 1.1.56: read <jailRoot>/<rel> (rel is "etc/master.passwd" etc.) without
 // following anything that leaves the jail root: O_RESOLVE_BENEATH on an
