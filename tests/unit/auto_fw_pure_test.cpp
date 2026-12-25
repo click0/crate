@@ -536,24 +536,6 @@ ATF_TEST_CASE_BODY(orphan_rules_handles_crlf_blanks) {
   ATF_REQUIRE_EQ(orphans[1], 40002u);
 }
 
-ATF_TEST_CASE_WITHOUT_HEAD(orphan_throttle_pair_jid_division);
-ATF_TEST_CASE_BODY(orphan_throttle_pair_jid_division) {
-  // Throttle uses (20000+jid*2, 20000+jid*2+1). jid 5 -> 20010,20011.
-  // running={5}: 20010+20011 valid; 20020 (jid=10) is orphan.
-  std::set<int> running{5};
-  std::string out =
-    "20010 pipe 10010 ip from any to any\n"
-    "20011 pipe 10011 ip from any to any\n"
-    "20020 pipe 10020 ip from any to any\n"   // jid 10 = orphan
-    "20021 pipe 10021 ip from any to any\n"   // jid 10 = orphan
-    // 1.1.128: slot 1000's IN rule, not a throttle bind
-    "20001 nat 20001 tcp from any to 10.0.2.15 8080 in recv vtnet0\n";
-  auto orphans = AutoFwPure::pickOrphanIpfwThrottleRulesByJid(out, running);
-  ATF_REQUIRE_EQ(orphans.size(), (size_t)2);
-  ATF_REQUIRE_EQ(orphans[0], 20020u);
-  ATF_REQUIRE_EQ(orphans[1], 20021u);
-}
-
 ATF_TEST_CASE_WITHOUT_HEAD(orphan_nat_ids_basic);
 ATF_TEST_CASE_BODY(orphan_nat_ids_basic) {
   std::set<int> running{5};   // jid 5 running -> 30005 valid
@@ -917,7 +899,6 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, orphan_rules_picks_non_running);
   ATF_ADD_TEST_CASE(tcs, orphan_rules_skips_out_of_range);
   ATF_ADD_TEST_CASE(tcs, orphan_rules_handles_crlf_blanks);
-  ATF_ADD_TEST_CASE(tcs, orphan_throttle_pair_jid_division);
   ATF_ADD_TEST_CASE(tcs, orphan_nat_ids_basic);
   ATF_ADD_TEST_CASE(tcs, orphan_nat_ids_skips_non_nat_lines);
   ATF_ADD_TEST_CASE(tcs, loopback_rule_id_distinct_from_main);

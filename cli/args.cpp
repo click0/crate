@@ -596,6 +596,7 @@ static void usageThrottle() {
   std::cout << "" << std::endl;
   std::cout << "Pipe IDs are deterministic per JID (10000 + jid*2; +1 for egress)." << std::endl;
   std::cout << "Repeating the command replaces the previous config — no orphaned pipes." << std::endl;
+  std::cout << "The limits go with the jail when it stops." << std::endl;
   std::cout << "A direction that is not named keeps its limit, unless --clear is given." << std::endl;
   std::cout << "All options are checked before anything is changed." << std::endl;
   std::cout << "" << std::endl;

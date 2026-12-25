@@ -11,6 +11,7 @@
 #include "zfs_ops.h"
 #include "pathnames.h"
 #include "util.h"
+#include "throttle.h"   // 1.1.161
 #include "err.h"
 #include "fs_beneath.h"   // 1.1.76
 
@@ -238,6 +239,7 @@ void removeJail(const JailInfo &info) {
         ERR("failed to remove jail: " << strerror(e))
     }
     ::close(info.jailFd);
+    Throttle::forgetJail(info.jid);   // 1.1.161 (crated does it on the privops path)
     return;
   }
 #endif
@@ -246,6 +248,7 @@ void removeJail(const JailInfo &info) {
     if (!gone())
       ERR("failed to remove jail: " << strerror(e))
   }
+  Throttle::forgetJail(info.jid);   // 1.1.161
 }
 
 RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {

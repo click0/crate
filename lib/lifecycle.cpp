@@ -13,6 +13,7 @@
 #include "run_pure.h"       // 1.1.70: containerNameOf
 #include "spec_registry.h"
 #include "util.h"
+#include "throttle.h"   // 1.1.161
 #include "runtime_paths_pure.h"   // 1.1.73: rootJailsRoot
 #include "warm_pure.h"   // 1.1.48: validateJailName for `crate logs`
 #include "retune_pure.h"   // 1.1.141: jailSubjectOf
@@ -546,6 +547,8 @@ bool stopCrate(const Args &args) {
         Util::execCommand(RunPure::jailRemoveArgv(std::to_string(jail->jid), /*force=*/false),
           "force remove jail");
       } catch (...) {}
+      if (!JailQuery::getJailByJid(jail->jid))
+        Throttle::forgetJail(jail->jid);   // 1.1.161 (crated does it on the privops path)
     }
   }
 

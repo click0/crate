@@ -17,6 +17,7 @@
 #include "commands.h"
 #include "ipfw_ops.h"     // 1.1.160: present()
 #include "jail_query.h"
+#include "throttle.h"
 #include "throttle_pure.h"
 #include "util.h"
 #include "pathnames.h"   // 1.1.105: CRATE_PATH_IFCONFIG
@@ -45,18 +46,38 @@ void softDelete(const std::vector<std::string> &argv,
   }
 }
 
+std::string rulesText() {
+  try {
+    return Util::execCommandGetOutput({CRATE_PATH_IPFW, "list"}, "ipfw list");
+  } catch (...) {
+    return "";
+  }
+}
+
+// 1.1.161: what is deleted is what ThrottlePure::leftoversOfJail names —
+// a bind is the rule numbered for the jail whose action is its pipe (the
+// number alone is also the IN rule of a firewall slot past 999, and
+// `ipfw delete N` took that), and a pipe no other rule uses. Rules first
+// (they reference pipes), then pipes. Returns how many went.
+unsigned dropLeftovers(const ThrottlePure::Leftovers &left) {
+  unsigned n = 0;
+  for (auto r : left.rules) {
+    softDelete(ThrottlePure::buildRuleDeleteArgv(r), "ipfw delete (rule)");
+    n++;
+  }
+  for (auto p : left.pipes) {
+    softDelete(ThrottlePure::buildPipeDeleteArgv(p), "ipfw pipe delete");
+    n++;
+  }
+  return n;
+}
+
 void clearJailThrottle(int jid) {
-  // Order matters: rules first (they reference pipes), then pipes.
-  for (bool egress : {false, true}) {
-    softDelete(ThrottlePure::buildRuleDeleteArgv(
-                 ThrottlePure::ruleIdForJail(jid, egress)),
-               "ipfw delete (rule)");
-  }
-  for (bool egress : {false, true}) {
-    softDelete(ThrottlePure::buildPipeDeleteArgv(
-                 ThrottlePure::pipeIdForJail(jid, egress)),
-               "ipfw pipe delete");
-  }
+  const auto left = ThrottlePure::leftoversOfJail(rulesText(), Throttle::pipesText(), jid);
+  dropLeftovers(left);
+  for (auto p : left.kept)
+    std::cerr << rang::fg::yellow << "throttle: pipe " << p << " is used by a rule that is not crate's; left"
+              << rang::style::reset << std::endl;
 }
 
 // 1.1.105: what a bind rule matches — the jail's address (a jail with
@@ -86,7 +107,8 @@ void applyDirection(int jid, const BindTarget &target,
   Util::execCommand(
     ThrottlePure::buildPipeConfigArgv(pipeId, rate, burst, queue),
     "ipfw pipe config");
-  softDelete(ThrottlePure::buildRuleDeleteArgv(ruleId), "ipfw delete (rule)");
+  if (ThrottlePure::hasBind(rulesText(), ruleId))   // 1.1.161: the bind, not whatever has the number
+    softDelete(ThrottlePure::buildRuleDeleteArgv(ruleId), "ipfw delete (rule)");
   if (!target.ip.empty()) {
     Util::execCommand(
       ThrottlePure::buildBindArgv(ruleId, pipeId, target.ip, egress),
@@ -141,6 +163,50 @@ void showPipes(int jid) {
 }
 
 } // anon
+
+// --- 1.1.161: the throttle of jails that are gone (throttle.h) ---
+
+std::string Throttle::pipesText() {
+  if (!Util::kernelModuleIsLoaded("dummynet")) return "";
+  try {
+    return Util::execCommandGetOutput(ThrottlePure::buildPipeShowAllArgv(), "ipfw pipe show");
+  } catch (...) {
+    return "";
+  }
+}
+
+unsigned Throttle::forgetJail(int jid) {
+  try {
+    if (::geteuid() != 0 || !ThrottlePure::validateJidForIds(jid).empty()) return 0;
+    const auto pipes = pipesText();   // "" without dummynet: no pipe was ever set
+    if (pipes.empty()) return 0;
+    return dropLeftovers(ThrottlePure::leftoversOfJail(rulesText(), pipes, jid));
+  } catch (...) {
+    return 0;
+  }
+}
+
+unsigned Throttle::sweepGone(const std::string &ipfwList, const std::set<int> &running, bool dryRun) {
+  const auto left = ThrottlePure::leftoversBut(ipfwList, pipesText(), running);
+  unsigned n = 0;
+  for (auto r : left.rules) {
+    std::cout << (dryRun ? "  [dry-run] would delete" : "  deleting") << " ipfw throttle bind " << r << std::endl;
+    if (dryRun) continue;
+    softDelete(ThrottlePure::buildRuleDeleteArgv(r), "ipfw delete (rule)");
+    n++;
+  }
+  for (auto p : left.pipes) {
+    std::cout << (dryRun ? "  [dry-run] would delete" : "  deleting") << " dummynet pipe " << p
+              << " (the throttle of a jail that is gone)" << std::endl;
+    if (dryRun) continue;
+    softDelete(ThrottlePure::buildPipeDeleteArgv(p), "ipfw pipe delete");
+    n++;
+  }
+  for (auto p : left.kept)
+    std::cout << "  dummynet pipe " << p << " is in crate's range, and a rule that is not crate's uses it — left"
+              << std::endl;
+  return n;
+}
 
 bool throttleCommand(const Args &args) {
   if (args.throttleTarget.empty())
