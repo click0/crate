@@ -73,7 +73,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
 # vnetback, counts, cpus, wire, caps, dataplane,
 # stackrules, outbound, killedrun, leftjail, rootname,
-# prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle)
+# prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -848,6 +848,92 @@ throttle() {
     vulnerable throttle "crate throttle:$_tt"
   else
     fixed throttle
+  fi
+}
+
+# pipesleft: 1.1.161 — a jail's throttle goes with the jail, and `crate
+# clean` takes the pipes of jails that are gone. Up to 1.1.160 the bind
+# rules and the pipes stayed after `crate stop`: the rules match by the
+# name of the host half of the jail's epair, which the next jail gets, so
+# that one ran at the limit of a jail that was gone. `crate clean` deleted
+# such rules and never the pipes. A pipe some other rule uses is the
+# operator's and stays. After throttle (dummynet); root with sudo -n.
+pipesleft() {
+  _u=$D/user/ob _tt= _tbad= _tl=$D/user/pipesleft.log _log=/var/log/crate/smokenet/console.log
+  say "the throttle of a jail that is stopped"
+  kldstat -q -m dummynet || fail "the pipesleft check needs dummynet (throttle loads it)"
+  pipe() { sudo -n ipfw pipe show 2> /dev/null | grep "^0*$1:"; }
+  bound() { sudo -n ipfw list 2> /dev/null | grep "^0*$1 "; }
+  # smokenet <log>: root's NAT-mode jail; sets J and _tpid
+  smokenet() {
+    sudo -n rm -f "$_log"
+    nohup sudo -n crate run --var OUT=none -f "$_u/smokenet.crate" > "$1" 2>&1 &
+    _tpid=$!
+    waitfor 60 findjail /var/run/crate/0/jail-smokenet- && waitfor 60 sudo -n grep -q smoke-ok "$_log" ||
+      { cat "$1"; fail "crate run of smokenet as root"; }
+  }
+  smokenet "$_u/pipesleft.run.log"
+  _j1=$J
+  _pi=$((10000 + 2 * J)) _ri=$((20000 + 2 * J))
+  _pe=$((_pi + 1)) _re=$((_ri + 1))
+  sudo -n crate throttle "$J" --ingress 10Mbit/s --egress 5Mbit/s > "$_tl" 2>&1 ||
+    { cat "$_tl"; fail "crate throttle --ingress 10Mbit/s --egress 5Mbit/s"; }
+  bound "$_ri" && bound "$_re" && pipe "$_pi" && pipe "$_pe" ||
+    { cat "$_tl"; fail "crate throttle set no pipes"; }
+  _if=$(bound "$_ri" | sed -n 's/.* xmit \([a-z0-9]*\).*/\1/p')
+  sudo -n crate stop "$J" > /dev/null || true
+  waitfor 60 gone "$_tpid" || fail "crate run of smokenet ($_tpid) still running after crate stop"
+  echo "after crate stop of jid $_j1:"
+  bound "$_ri" || echo "  no rule $_ri"
+  bound "$_re" || echo "  no rule $_re"
+  pipe "$_pi" || echo "  no pipe $_pi"
+  pipe "$_pe" || echo "  no pipe $_pe"
+  if bound "$_ri" > /dev/null || bound "$_re" > /dev/null; then
+    _tt="$_tt rules-stay-after-stop"
+    # the next jail: is it behind the rules of the one that is gone?
+    smokenet "$_u/pipesleft.run2.log"
+    _if2=$(sudo -n jexec "$J" ifconfig -l | tr ' ' '\n' | sed -n 's/^\(epair[0-9]*\)b$/\1a/p' | head -1)
+    echo "the next jail, jid $J, is on $_if2; the rules of jid $_j1 match $_if"
+    [ -z "$_if" ] || [ "$_if" != "$_if2" ] || _tt="$_tt and-shape-the-next-jail"
+    sudo -n crate stop "$J" > /dev/null || true
+    waitfor 60 gone "$_tpid" || fail "crate run of smokenet ($_tpid) still running after crate stop"
+  fi
+  if pipe "$_pi" > /dev/null || pipe "$_pe" > /dev/null; then
+    _tt="$_tt pipes-stay-after-stop"
+  fi
+  sudo -n ipfw delete "$_ri" "$_re" 2> /dev/null || true
+  sudo -n ipfw pipe "$_pi" delete 2> /dev/null || true
+  sudo -n ipfw pipe "$_pe" delete 2> /dev/null || true
+
+  # crate clean: what a jail that is gone left (jid 4999 here), and what
+  # is not crate's — pipe 19996, used by a rule that is no bind of crate's
+  sudo -n ipfw pipe 19998 config bw 1Mbit/s
+  sudo -n ipfw pipe 19999 config bw 1Mbit/s
+  sudo -n ipfw -q add 29998 pipe 19998 ip from any to any out xmit smokenone0
+  sudo -n ipfw pipe 19996 config bw 1Mbit/s
+  sudo -n ipfw -q add 64000 pipe 19996 ip from any to any out xmit smokenone0
+  _was=$(sudo -n ipfw pipe show | grep -c '^[0-9]*:')
+  sudo -n crate clean -n > "$_tl" 2>&1 || { cat "$_tl"; fail "crate clean -n"; }
+  grep -i 'pipe\|throttle' "$_tl" | sed 's/^/  -n | /'
+  [ "$(sudo -n ipfw pipe show | grep -c '^[0-9]*:')" = "$_was" ] && bound 29998 > /dev/null ||
+    _tbad="$_tbad clean-n-deleted"
+  sudo -n crate clean > "$_tl" 2>&1 || { cat "$_tl"; fail "crate clean"; }
+  grep -i 'pipe\|throttle' "$_tl" | sed 's/^/     | /'
+  echo "after crate clean:"
+  sudo -n ipfw pipe show | grep '^[0-9]*:' | sed 's/^/  /'
+  ! bound 29998 > /dev/null || _tbad="$_tbad clean-left-the-bind"
+  if pipe 19998 > /dev/null || pipe 19999 > /dev/null; then
+    _tt="$_tt clean-leaves-pipes"
+  fi
+  pipe 19996 > /dev/null && bound 64000 > /dev/null || _tbad="$_tbad clean-took-a-pipe-in-use"
+  sudo -n ipfw delete 64000 2> /dev/null || true
+  for _p in 19996 19998 19999; do sudo -n ipfw pipe "$_p" delete 2> /dev/null || true; done
+
+  [ -z "$_tbad" ] || fail "the throttle of a jail that is gone:$_tbad${_tt:+; bugs:$_tt}"
+  if [ -n "$_tt" ]; then
+    vulnerable pipesleft "the throttle of a jail that is gone:$_tt"
+  else
+    fixed pipesleft
   fi
 }
 
@@ -2507,6 +2593,7 @@ user)
   stackrules # 1.1.148: after dataplane (ipfw); restarts crated
   outbound  # 1.1.149: after dataplane (ipfw); the host's default route is its own meanwhile
   throttle  # 1.1.160: after outbound (its crate, ipfw)
+  pipesleft # 1.1.161: after throttle (dummynet)
   killedrun # 1.1.150: after outbound (its crate); restarts crated
   leftjail  # 1.1.151-1.1.153
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
@@ -2525,7 +2612,7 @@ clean)
   ;;
 
 report)
-  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/retune.run.log "$D"/user/ob/throttle.run.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
+  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/retune.run.log "$D"/user/ob/throttle.run.log "$D"/user/ob/pipesleft.run.log "$D"/user/ob/pipesleft.run2.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
            /var/log/crate/$NAME/console.log /var/run/crate/*/logs/$NAME/console.log; do
     [ -f "$f" ] || continue
     echo "----- $f"; tail -n 60 "$f"
