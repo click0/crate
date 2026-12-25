@@ -614,11 +614,14 @@ The bhyve/VM track is in TODO2.
   since 1.1.48, WarmPure::validateJailName) JSON at :180-189 emits jail->name / rctl values
   unescaped (non-crate jails can have arbitrary names). Follow mode
   never notices rotation/truncation.
-* (LOW) throttle.cpp:98-141 `--clear --show` clears, then errors
-  "at least one of --ingress..."; retune.cpp:41-42 `--clear KEY`
-  alone is rejected; retune_pure.cpp:35 lists `cpuset`, not an RCTL
-  resource; isHumanSize accepts 1.5M which rctl rejects;
-  parseHumanSize (:127) can overflow long and is unused.
+* (LOW, left open by 1.1.160) `crate throttle` on a host without ipfw
+  stops with what to load (dummynet.ko pulls ipfw in, whose default rule
+  is deny-all); `crate run` loads ipfw for NAT with default_to_accept
+  itself (Util::ensureIpfwNatIsLoaded) — one helper for both would do.
+  A queue is checked against 1..1000 slots, ipfw(8) against
+  net.inet.ip.dummynet.pipe_slot_limit (100) and pipe_byte_limit: the
+  larger ones are refused by ipfw(8), with its message. `--show` prints
+  ipfw's own lines; there is no -j form.
 * (LOW) clean.cpp deletes orphan throttle RULES (20000+) but never
   the dummynet PIPES (kPipeBase 10000+; needs `ipfw pipe list`
   parsing). clean.cpp:97-98 iface-record liveness uses
@@ -704,7 +707,8 @@ The bhyve/VM track is in TODO2.
   each jail's epairs (crated's iface registry has owners, not jids)
   would close it. And the pipe / rule ids are jid*2 above 10000 / 20000
   (ThrottlePure::validateJidForIds): a jail past jid 4999 — jids grow
-  until a reboot — cannot be throttled; `crate clean` derives the jid
+  until a reboot — cannot be throttled (nor, since 1.1.160, cleared:
+  that deleted rules which are not the throttle's); `crate clean` derives the jid
   back from the rule number, so a new scheme needs both ends.
 * (LOW, left open by 1.1.111) the console log has what the command
   writes, not `crate run`'s own messages: a detached run's warnings and

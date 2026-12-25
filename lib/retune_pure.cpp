@@ -115,16 +115,26 @@ std::string validateRctlValue(const std::string &key,
              + " (percent of one core, 100 per core), got '" + rawValue + "'";
     return "";
   }
+  // 1.1.160: and one the kernel's int64 holds — "99999999999T" passed here
+  // and rctl(8) refused it when the container started
+  unsigned long long amount = 0;
+  const std::string tooMuch = "value for '" + key + "' is more than rctl(8) holds, got '" + rawValue + "'";
   if (byteKeys().count(key)) {
     if (!isHumanSize(rawValue))
       return "value for '" + key
            + "' must be a number with optional K/M/G/T suffix, got '"
            + rawValue + "'";
+    if (!rctlAmount(rawValue, amount))
+      return rawValue.find('.') == std::string::npos
+        ? tooMuch
+        : "value for '" + key + "' is more than rctl(8) holds, or has more than 9 digits after the point, got '"
+          + rawValue + "'";
     return "";
   }
   if (intKeys().count(key)) {
     if (!isAllDigits(rawValue))
       return "value for '" + key + "' must be a non-negative integer, got '" + rawValue + "'";
+    if (!rctlAmount(rawValue, amount)) return tooMuch;
     return "";
   }
   // Should not reach (validateRctlKey would have caught it).
@@ -144,44 +154,6 @@ std::string validatePairs(const std::vector<RctlPair> &pairs) {
   return "";
 }
 
-long parseHumanSize(const std::string &s) {
-  if (s.empty()) return -1;
-  long mult = 1;
-  std::string body = s;
-  switch (body.back()) {
-    case 'K': case 'k': mult = 1024L;                          body.pop_back(); break;
-    case 'M': case 'm': mult = 1024L * 1024L;                  body.pop_back(); break;
-    case 'G': case 'g': mult = 1024L * 1024L * 1024L;          body.pop_back(); break;
-    case 'T': case 't': mult = 1024L * 1024L * 1024L * 1024L;  body.pop_back(); break;
-    default: break;
-  }
-  if (body.empty()) return -1;
-  // Decimal-point support: "1.5M" → 1.5 * 1048576 = 1572864.
-  bool sawDot = false;
-  long whole = 0, frac = 0, fracDigits = 0;
-  for (char c : body) {
-    if (c == '.') {
-      if (sawDot) return -1;
-      sawDot = true;
-      continue;
-    }
-    if (c < '0' || c > '9') return -1;
-    if (!sawDot) {
-      whole = whole * 10 + (c - '0');
-    } else {
-      frac = frac * 10 + (c - '0');
-      fracDigits++;
-      if (fracDigits > 9) return -1;        // sanity
-    }
-  }
-  long fracDenom = 1;
-  for (long i = 0; i < fracDigits; i++) fracDenom *= 10;
-  // total = (whole + frac/fracDenom) * mult
-  long whole_part = whole * mult;
-  long frac_part  = (frac * mult) / fracDenom;
-  return whole_part + frac_part;
-}
-
 const char *rctlAction(const std::string &key) {
   if (key == "readbps" || key == "writebps" || key == "readiops" || key == "writeiops")
     return "throttle";
@@ -190,9 +162,16 @@ const char *rctlAction(const std::string &key) {
   return "deny";
 }
 
+std::string rctlValue(const std::string &key, const std::string &rawValue) {
+  unsigned long long amount = 0;
+  if (rawValue.find('.') != std::string::npos && byteKeys().count(key) && rctlAmount(rawValue, amount))
+    return std::to_string(amount);
+  return rawValue;
+}
+
 std::string rctlRule(const std::string &subject, const std::string &key,
                      const std::string &value) {
-  return rctlRuleFilter(subject, key) + "=" + value;
+  return rctlRuleFilter(subject, key) + "=" + rctlValue(key, value);
 }
 
 std::string rctlRuleFilter(const std::string &subject, const std::string &key) {
@@ -269,7 +248,7 @@ bool rctlAmount(const std::string &raw, unsigned long long &out) {
       if (whole > (kMax - d) / 10) return false;
       whole = whole * 10 + d;
     } else {
-      if (den == 1000000000ull) return false;   // 9 digits, as parseHumanSize
+      if (den == 1000000000ull) return false;   // 9 digits
       frac = frac * 10 + d;
       den *= 10;
     }

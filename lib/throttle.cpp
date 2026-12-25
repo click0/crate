@@ -15,6 +15,7 @@
 
 #include "args.h"
 #include "commands.h"
+#include "ipfw_ops.h"     // 1.1.160: present()
 #include "jail_query.h"
 #include "throttle_pure.h"
 #include "util.h"
@@ -36,10 +37,11 @@ namespace {
 // `... --ingress 10Mbit/s` cleanly replaces the older config.
 void softDelete(const std::vector<std::string> &argv,
                 const std::string &what) {
+  // Rule/pipe may simply not exist — fine. 1.1.160: and ipfw(8) is not
+  // heard saying so ("rule 20098 not found" on every first use).
   try {
-    Util::execCommand(argv, what);
+    (void)Util::execCommandQuietStatus(argv, what);
   } catch (...) {
-    // Rule/pipe may simply not exist — fine.
   }
 }
 
@@ -68,26 +70,23 @@ struct BindTarget {
 void applyDirection(int jid, const BindTarget &target,
                     const std::string &rate, const std::string &burst,
                     const std::string &queue, bool egress) {
-  // 1.1.38: refuse ids that would leave the throttle ranges.
-  if (auto e = ThrottlePure::validateJidForIds(jid); !e.empty())
-    ERR(e)
   auto pipeId = ThrottlePure::pipeIdForJail(jid, egress);
   auto ruleId = ThrottlePure::ruleIdForJail(jid, egress);
 
-  // Replace any prior config: drop the existing rule + pipe first.
-  softDelete(ThrottlePure::buildRuleDeleteArgv(ruleId), "ipfw delete (rule)");
-  softDelete(ThrottlePure::buildPipeDeleteArgv(pipeId), "ipfw pipe delete");
-
-  // Configure pipe + bind.
+  // 1.1.160: the pipe is configured where it is, and only then the rule
+  // replaced. The rule and the pipe were deleted first, so a value ipfw(8)
+  // refused (a queue above net.inet.ip.dummynet.pipe_slot_limit, say)
+  // left the jail with no limit at all.
   std::cerr << rang::fg::cyan
             << "throttle: configuring " << (egress ? "egress" : "ingress")
-            << " pipe " << pipeId << " @ " << rate
-            << (burst.empty() ? "" : (" burst " + burst))
-            << (queue.empty() ? "" : (" queue " + queue))
+            << " pipe " << pipeId << " @ " << ThrottlePure::ipfwRate(rate)
+            << (burst.empty() ? "" : (" burst " + ThrottlePure::ipfwBurst(burst)))
+            << (queue.empty() ? "" : (" queue " + ThrottlePure::ipfwQueue(queue)))
             << rang::style::reset << std::endl;
   Util::execCommand(
     ThrottlePure::buildPipeConfigArgv(pipeId, rate, burst, queue),
     "ipfw pipe config");
+  softDelete(ThrottlePure::buildRuleDeleteArgv(ruleId), "ipfw delete (rule)");
   if (!target.ip.empty()) {
     Util::execCommand(
       ThrottlePure::buildBindArgv(ruleId, pipeId, target.ip, egress),
@@ -123,104 +122,115 @@ std::vector<std::string> jailHostEpairs(int jid) {
   return ifaces;
 }
 
+// Both pipes of the jail, as ipfw(8) shows them
+void showPipes(int jid) {
+  for (bool egress : {false, true}) {
+    auto pipeId = ThrottlePure::pipeIdForJail(jid, egress);
+    std::string out;
+    try {
+      out = Util::execCommandGetOutput(ThrottlePure::buildPipeShowArgv(pipeId), "ipfw pipe show");
+    } catch (...) {
+      // no such pipe, or no dummynet
+    }
+    std::cout << "--- " << (egress ? "egress" : "ingress") << " (pipe " << pipeId << ") ---";
+    if (out.find_first_not_of(" \t\r\n") == std::string::npos)
+      std::cout << " (no pipe configured)\n";
+    else
+      std::cout << "\n" << out;
+  }
+}
+
 } // anon
 
 bool throttleCommand(const Args &args) {
   if (args.throttleTarget.empty())
     ERR("the 'throttle' command requires a jail name (positional arg)")
 
-  // Resolve jail.
-  auto jail = JailQuery::findContainer(args.throttleTarget);   // 1.1.70
-  if (!jail) ERR("jail '" << args.throttleTarget << "' not found or not running")
-
-  // --clear strips all throttle for the jail.
-  if (args.throttleClear) {
-    std::cerr << rang::fg::cyan
-              << "throttle: clearing pipes for jail " << jail->name
-              << " (jid " << jail->jid << ")"
-              << rang::style::reset << std::endl;
-    clearJailThrottle(jail->jid);
-    if (!args.throttleShow) {
-      std::cout << rang::fg::green
-                << "throttle: cleared for " << jail->name
-                << rang::style::reset << std::endl;
-      return true;
-    }
-  }
-
-  // Build + validate spec.
+  // 1.1.160: all that was asked for is checked before anything is changed
+  // (ThrottlePure::planFor). --clear came first of all, and what followed
+  // it could still fail: `--clear --show` always did.
   ThrottlePure::ThrottleSpec spec;
   spec.ingressRate  = args.throttleIngressRate;
   spec.ingressBurst = args.throttleIngressBurst;
   spec.egressRate   = args.throttleEgressRate;
   spec.egressBurst  = args.throttleEgressBurst;
   spec.queue        = args.throttleQueue;
-  if (auto e = ThrottlePure::validateSpec(spec); !e.empty())
+  ThrottlePure::Plan plan;
+  if (auto e = ThrottlePure::planFor(spec, args.throttleClear, args.throttleShow, plan); !e.empty())
     ERR(e)
 
-  // --show alone (no config + no clear): just dump current pipe state.
-  if (args.throttleShow && !args.throttleClear &&
-      !ThrottlePure::hasAnyThrottle(spec)) {
-    for (bool egress : {false, true}) {
-      auto pipeId = ThrottlePure::pipeIdForJail(jail->jid, egress);
-      try {
-        auto out = Util::execCommandGetOutput(
-          ThrottlePure::buildPipeShowArgv(pipeId), "ipfw pipe show");
-        std::cout << "--- " << (egress ? "egress" : "ingress")
-                  << " (pipe " << pipeId << ") ---\n" << out;
-      } catch (...) {
-        std::cout << "--- " << (egress ? "egress" : "ingress")
-                  << " (pipe " << pipeId << ") --- (no pipe configured)\n";
-      }
-    }
-    return true;
-  }
+  // Resolve jail.
+  auto jail = JailQuery::findContainer(args.throttleTarget);   // 1.1.70
+  if (!jail) ERR("jail '" << args.throttleTarget << "' not found or not running")
 
-  if (!ThrottlePure::hasAnyThrottle(spec))
-    ERR("at least one of --ingress, --egress, --clear, or --show is required")
+  // 1.1.38: refuse ids that would leave the throttle ranges. 1.1.160:
+  // for --clear as well — it deleted the rules numbered 20000+2*jid of a
+  // jail past jid 4999, which are not the throttle's.
+  if (plan.changes())
+    if (auto e = ThrottlePure::validateJidForIds(jail->jid); !e.empty())
+      ERR(e)
 
   // What the bind rules match: the jail's IPv4 address when jls has one,
   // else (1.1.105, a vnet jail) the host halves of its epairs.
   BindTarget target;
-  if (ThrottlePure::validateIp(jail->ip4).empty()) {
-    target.ip = jail->ip4;
-  } else {
-    target.hostIfaces = jailHostEpairs(jail->jid);
-    if (target.hostIfaces.empty())
-      ERR("jail '" << jail->name << "' has no IPv4 address and no epair interface to shape "
-          "(a jail without networking, or one in netgraph / passthrough mode)")
-    std::cerr << rang::fg::cyan << "throttle: shaping on the host side of the jail's epair: ";
-    for (size_t i = 0; i < target.hostIfaces.size(); i++)
-      std::cerr << (i ? ", " : "") << target.hostIfaces[i];
-    std::cerr << rang::style::reset << std::endl;
+  if (plan.ingress || plan.egress) {
+    if (ThrottlePure::validateIp(jail->ip4).empty()) {
+      target.ip = jail->ip4;
+    } else {
+      target.hostIfaces = jailHostEpairs(jail->jid);
+      if (target.hostIfaces.empty())
+        ERR("jail '" << jail->name << "' has no IPv4 address and no epair interface to shape "
+            "(a jail without networking, or one in netgraph / passthrough mode)")
+      std::cerr << rang::fg::cyan << "throttle: shaping on the host side of the jail's epair: ";
+      for (size_t i = 0; i < target.hostIfaces.size(); i++)
+        std::cerr << (i ? ", " : "") << target.hostIfaces[i];
+      std::cerr << rang::style::reset << std::endl;
+    }
+    // 1.1.160: dummynet is loaded here — ipfw(8) does not do it for a
+    // pipe ("setsockopt(IP_DUMMYNET3): Protocol not available"). Not on a
+    // host without ipfw, though: dummynet.ko pulls ipfw in, and ipfw's
+    // default rule is deny-all (Util::ensureIpfwNatIsLoaded has the story).
+    if (!IpfwOps::present())
+      ERR("this host has no ipfw, which `crate throttle` shapes with. Loading it is the "
+          "operator's to do — its default rule is deny-all: configure ipfw (rc.conf "
+          "firewall_enable / firewall_type), or `kenv net.inet.ip.fw.default_to_accept=1 && "
+          "kldload ipfw dummynet`")
+    Util::ensureKernelModuleIsLoaded("dummynet");
+  }
+
+  // --clear strips all throttle for the jail; rates given with it are set
+  // after that, so `--clear --ingress R` leaves the ingress limit and no other.
+  if (plan.clear) {
+    std::cerr << rang::fg::cyan
+              << "throttle: clearing pipes for jail " << jail->name
+              << " (jid " << jail->jid << ")"
+              << rang::style::reset << std::endl;
+    clearJailThrottle(jail->jid);
   }
 
   // Apply per direction.
-  if (!spec.ingressRate.empty())
+  if (plan.ingress)
     applyDirection(jail->jid, target,
                    spec.ingressRate, spec.ingressBurst, spec.queue,
                    /*egress*/false);
-  if (!spec.egressRate.empty())
+  if (plan.egress)
     applyDirection(jail->jid, target,
                    spec.egressRate, spec.egressBurst, spec.queue,
                    /*egress*/true);
 
-  if (args.throttleShow) {
-    for (bool egress : {false, true}) {
-      auto pipeId = ThrottlePure::pipeIdForJail(jail->jid, egress);
-      try {
-        auto out = Util::execCommandGetOutput(
-          ThrottlePure::buildPipeShowArgv(pipeId), "ipfw pipe show");
-        std::cout << "--- " << (egress ? "egress" : "ingress")
-                  << " (pipe " << pipeId << ") ---\n" << out;
-      } catch (...) {}
-    }
-  }
+  if (plan.show)
+    showPipes(jail->jid);
 
-  std::cout << rang::fg::green
-            << "throttle: " << jail->name << " (jid " << jail->jid << ")"
-            << (spec.ingressRate.empty() ? "" : (" ingress=" + spec.ingressRate))
-            << (spec.egressRate.empty()  ? "" : (" egress="  + spec.egressRate))
-            << rang::style::reset << std::endl;
+  if (plan.ingress || plan.egress)
+    std::cout << rang::fg::green
+              << "throttle: " << jail->name << " (jid " << jail->jid << ")"
+              << (plan.clear ? " cleared, then" : "")
+              << (spec.ingressRate.empty() ? "" : (" ingress=" + spec.ingressRate))
+              << (spec.egressRate.empty()  ? "" : (" egress="  + spec.egressRate))
+              << rang::style::reset << std::endl;
+  else if (plan.clear)
+    std::cout << rang::fg::green
+              << "throttle: cleared for " << jail->name
+              << rang::style::reset << std::endl;
   return true;
 }

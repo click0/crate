@@ -12,7 +12,6 @@ using RetunePure::RctlPair;
 using RetunePure::buildClearArgv;
 using RetunePure::buildSetArgv;
 using RetunePure::buildShowArgv;
-using RetunePure::parseHumanSize;
 using RetunePure::validatePairs;
 using RetunePure::validateRctlKey;
 using RetunePure::validateRctlValue;
@@ -133,38 +132,6 @@ ATF_TEST_CASE_BODY(pairs_index_in_error) {
   ATF_REQUIRE(err.find("rctl[1]") != std::string::npos);
 }
 
-// --- parseHumanSize ---
-
-ATF_TEST_CASE_WITHOUT_HEAD(parse_size_plain_int);
-ATF_TEST_CASE_BODY(parse_size_plain_int) {
-  ATF_REQUIRE_EQ(parseHumanSize("0"),    0L);
-  ATF_REQUIRE_EQ(parseHumanSize("1024"), 1024L);
-}
-
-ATF_TEST_CASE_WITHOUT_HEAD(parse_size_K_M_G_T_are_1024_based);
-ATF_TEST_CASE_BODY(parse_size_K_M_G_T_are_1024_based) {
-  ATF_REQUIRE_EQ(parseHumanSize("1K"), 1024L);
-  ATF_REQUIRE_EQ(parseHumanSize("1M"), 1048576L);
-  ATF_REQUIRE_EQ(parseHumanSize("1G"), 1073741824L);
-  ATF_REQUIRE_EQ(parseHumanSize("1T"), 1099511627776L);
-  // Lowercase same as upper.
-  ATF_REQUIRE_EQ(parseHumanSize("1m"), 1048576L);
-}
-
-ATF_TEST_CASE_WITHOUT_HEAD(parse_size_decimal_supported);
-ATF_TEST_CASE_BODY(parse_size_decimal_supported) {
-  ATF_REQUIRE_EQ(parseHumanSize("1.5M"), 1572864L);
-  ATF_REQUIRE_EQ(parseHumanSize("0.5K"), 512L);
-}
-
-ATF_TEST_CASE_WITHOUT_HEAD(parse_size_invalid_returns_neg_one);
-ATF_TEST_CASE_BODY(parse_size_invalid_returns_neg_one) {
-  ATF_REQUIRE_EQ(parseHumanSize(""),       -1L);
-  ATF_REQUIRE_EQ(parseHumanSize("M"),      -1L);
-  ATF_REQUIRE_EQ(parseHumanSize("abc"),    -1L);
-  ATF_REQUIRE_EQ(parseHumanSize("1.2.3M"), -1L);
-}
-
 // --- argv builders ---
 
 ATF_TEST_CASE_WITHOUT_HEAD(set_argv_shape);
@@ -203,7 +170,8 @@ ATF_TEST_CASE_BODY(set_argv_passes_raw_suffix_to_rctl) {
   // unchanged — rctl itself handles K/M/G/T. No double-conversion.
   RctlPair p{"memoryuse", "1.5G"};
   auto v = buildSetArgv(7, p);
-  ATF_REQUIRE_EQ(v.back(), std::string("jail:7:memoryuse:deny=1.5G"));
+  // 1.1.160: in digits — rctl(8) takes no fraction
+  ATF_REQUIRE_EQ(v.back(), std::string("jail:7:memoryuse:deny=1610612736"));
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(clear_argv_shape);
@@ -277,7 +245,7 @@ ATF_TEST_CASE_BODY(rctl_amount_checks_overflow) {
   ATF_REQUIRE(rctlAmount("0.5k", v) && v == 512);
   ATF_REQUIRE(rctlAmount("9223372036854775807", v) && v == 0x7fffffffffffffffull);
   ATF_REQUIRE(rctlAmount("8388607T", v) && v == 8388607ull << 40);
-  // what parseHumanSize wraps around on
+  // more than an int64
   for (const char *bad : {"9223372036854775808", "18446744073709551616", "99999999999999999999",
                           "8388608T", "", "G", ".", "1..2", "1.2.3",
                           "1.0000000001", "-1", "1e3", "1GB", " 1", "1 "})
@@ -338,7 +306,38 @@ ATF_TEST_CASE_BODY(cap_rule_and_the_rules_beside_it) {
   ATF_REQUIRE(RetunePure::rulesBesideCap("", "jail:web", mem).empty());
 }
 
+// 1.1.160
+ATF_TEST_CASE_WITHOUT_HEAD(fractions_reach_rctl_in_digits);
+ATF_TEST_CASE_BODY(fractions_reach_rctl_in_digits) {
+  using RetunePure::rctlValue;
+  using RetunePure::rctlRule;
+  ATF_REQUIRE_EQ(rctlValue("memoryuse", "1.5G"), std::string("1610612736"));
+  ATF_REQUIRE_EQ(rctlValue("writebps", "0.5k"), std::string("512"));
+  ATF_REQUIRE_EQ(rctlValue("memoryuse", "2.0M"), std::string("2097152"));
+  // whole amounts stay as they were written
+  for (const char *v : {"4G", "512M", "100", "0"})
+    ATF_REQUIRE_EQ(rctlValue("memoryuse", v), std::string(v));
+  ATF_REQUIRE_EQ(rctlValue("pcpu", "50"), std::string("50"));
+  ATF_REQUIRE_EQ(rctlValue("maxproc", "100"), std::string("100"));
+  ATF_REQUIRE_EQ(rctlRule("jail:web", "memoryuse", "1.5G"), std::string("jail:web:memoryuse:deny=1610612736"));
+  ATF_REQUIRE_EQ(rctlRule("jail:web", "writebps", "2.5M"), std::string("jail:web:writebps:throttle=2621440"));
+  ATF_REQUIRE_EQ(rctlRule("jail:web", "memoryuse", "4G"), std::string("jail:web:memoryuse:deny=4G"));
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(amounts_past_int64_are_refused);
+ATF_TEST_CASE_BODY(amounts_past_int64_are_refused) {
+  ATF_REQUIRE_EQ(validateRctlValue("memoryuse", "8388607T"), std::string());
+  ATF_REQUIRE_EQ(validateRctlValue("memoryuse", "9223372036854775807"), std::string());
+  ATF_REQUIRE_EQ(validateRctlValue("maxproc", "9223372036854775807"), std::string());
+  for (const char *v : {"8388608T", "99999999999T", "9223372036854775808", "99999999999999999999"})
+    ATF_REQUIRE(validateRctlValue("memoryuse", v).find("more than rctl(8) holds") != std::string::npos);
+  ATF_REQUIRE(validateRctlValue("maxproc", "9223372036854775808").find("more than rctl(8) holds") != std::string::npos);
+  ATF_REQUIRE(validateRctlValue("memoryuse", "1.0000000001G").find("9 digits") != std::string::npos);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, fractions_reach_rctl_in_digits);
+  ATF_ADD_TEST_CASE(tcs, amounts_past_int64_are_refused);
   ATF_ADD_TEST_CASE(tcs, jail_subject_is_the_name);
   ATF_ADD_TEST_CASE(tcs, jail_subject_of_a_running_jail);   // 1.1.141            // 1.1.139
   ATF_ADD_TEST_CASE(tcs, rctl_amount_checks_overflow);         // 1.1.139
@@ -354,10 +353,6 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, pairs_typical_accepted);
   ATF_ADD_TEST_CASE(tcs, pairs_empty_rejected);
   ATF_ADD_TEST_CASE(tcs, pairs_index_in_error);
-  ATF_ADD_TEST_CASE(tcs, parse_size_plain_int);
-  ATF_ADD_TEST_CASE(tcs, parse_size_K_M_G_T_are_1024_based);
-  ATF_ADD_TEST_CASE(tcs, parse_size_decimal_supported);
-  ATF_ADD_TEST_CASE(tcs, parse_size_invalid_returns_neg_one);
   ATF_ADD_TEST_CASE(tcs, set_argv_shape);
   ATF_ADD_TEST_CASE(tcs, set_argv_passes_raw_suffix_to_rctl);
   ATF_ADD_TEST_CASE(tcs, clear_argv_shape);

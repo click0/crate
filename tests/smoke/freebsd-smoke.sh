@@ -690,8 +690,12 @@ EOF
 # changes anything, and --clear goes with --show and with rates. Up to
 # 1.1.159 `--clear --show` cleared and then failed ("at least one of
 # --ingress…"), `--clear --ingress R` cleared and set nothing, a value
-# crate refuses was refused after the clear. Root's NAT-mode jail (the
-# crate of outbound), ipfw loaded by dataplane; root with sudo -n.
+# crate refuses was refused after the clear, and one ipfw(8) refuses after
+# the old limit was gone. ipfw(8) was handed what it reads otherwise:
+# 1.5Mbit/s was 1 bit/s, a bare number bit/s (crate's is bytes/s), a queue
+# of 1MB one slot, a burst of 1.5MB refused. dummynet was not loaded.
+# Root's NAT-mode jail (the crate of outbound), ipfw loaded by dataplane;
+# root with sudo -n.
 throttle() {
   _u=$D/user/ob _tt= _tbad= _tl=$D/user/throttle.log _log=/var/log/crate/smokenet/console.log
   say "crate throttle on root's NAT-mode jail"
@@ -751,33 +755,80 @@ throttle() {
   thr --clear --ingress 1Mbit/s
   [ "$_trc" = 0 ] || _tbad="$_tbad clear-ingress:$_trc"
   ! pipe "$_pe" > /dev/null || _tbad="$_tbad clear-left-egress"
-  pipe "$_pi" > /dev/null && bound "$_ri" || _tt="$_tt clear-sets-no-rate"
+  if pipe "$_pi" > /dev/null && bound "$_ri"; then
+    pipe "$_pi" | grep -q ' 1\.000 Mbit/s' || _tbad="$_tbad clear-ingress-is-not-1Mbit/s"
+  else
+    _tt="$_tt clear-sets-no-rate"
+  fi
 
   both
   thr --clear --show --ingress 10Xbit/s
   [ "$_trc" != 0 ] || _tbad="$_tbad took-10Xbit/s"
   pipe "$_pi" > /dev/null && pipe "$_pe" > /dev/null || _tt="$_tt cleared-then-refused"
 
-  # fractions, and the sizes of the usage text
+  # what ipfw(8) is handed: fractions, a bare number, sizes
   both
   thr --ingress 1.5Mbit/s
   if [ "$_trc" = 0 ]; then
-    pipe "$_pi" | grep -q '1\.500 Mbit/s' || _tt="$_tt 1.5Mbit/s-is-not"
+    pipe "$_pi" | grep -q ' 1\.500 Mbit/s' || _tt="$_tt 1.5Mbit/s-is-not"
   else
-    pipe "$_pi" > /dev/null || _tt="$_tt 1.5Mbit/s-drops-the-limit"
+    _tbad="$_tbad 1.5Mbit/s:$_trc"
   fi
+  thr --ingress 125000
+  [ "$_trc" = 0 ] || _tbad="$_tbad 125000:$_trc"
+  pipe "$_pi" | grep -q ' 1\.000 Mbit/s' || _tt="$_tt 125000-is-not-bytes/s"
   both
   thr --ingress 10Mbit/s --ingress-burst 1.5MB
-  [ "$_trc" = 0 ] || pipe "$_pi" > /dev/null || _tt="$_tt burst-1.5MB-drops-the-limit"
-  both
+  if [ "$_trc" = 0 ]; then
+    pipe "$_pi" | grep -q 'burst 1572864' || _tbad="$_tbad burst-1.5MB-is-not"
+  else
+    pipe "$_pi" > /dev/null && _tbad="$_tbad burst-1.5MB:$_trc" || _tt="$_tt burst-1.5MB-drops-the-limit"
+  fi
   thr --ingress 10Mbit/s --ingress-burst 1MB
-  [ "$_trc" = 0 ] || pipe "$_pi" > /dev/null || _tt="$_tt burst-1MB-drops-the-limit"
-  for _q in 100 100KB 1MB 1.5MB; do
+  [ "$_trc" = 0 ] && pipe "$_pi" | grep -q 'burst 1048576' || _tbad="$_tbad burst-1MB"
+  # queue <value> <what ipfw shows>: the egress pipe's queue
+  queue() {
     both
-    thr --egress 5Mbit/s --queue "$_q"
-    sudo -n ipfw pipe "$_pe" show 2>&1 | sed 's/^/  > /'
-    [ "$_trc" = 0 ] || pipe "$_pe" > /dev/null || _tt="$_tt queue-$_q-drops-the-limit"
-  done
+    thr --egress 5Mbit/s --queue "$1"
+    _tq=$(sudo -n ipfw pipe show "$_pe" 2>&1 | awk '/^q/ { print $2, $3 }')
+    echo "  queue: ${_tq:-none}"
+    [ "$_trc" = 0 ] || _tbad="$_tbad queue-$1:$_trc"
+  }
+  queue 100
+  [ "$_tq" = "100 sl." ] || _tbad="$_tbad queue-100-is-$_tq"
+  queue 100KB
+  [ "$_tq" = "100 KB" ] || _tbad="$_tbad queue-100KB-is-$_tq"
+  queue 1MB
+  case "$_tq" in
+  '1024 KB') ;;
+  '1 sl.')   _tt="$_tt queue-1MB-is-1-slot" ;;
+  *)         _tbad="$_tbad queue-1MB-is-$_tq" ;;
+  esac
+  queue 0.5MB
+  case "$_tq" in
+  '512 KB') ;;
+  '0 sl.' | '1 sl.' | '50 sl.') _tt="$_tt queue-0.5MB-is-slots" ;;
+  *)        _tbad="$_tbad queue-0.5MB-is-$_tq" ;;
+  esac
+  # the command again replaces what was set: no queue, no burst of before
+  thr --ingress 10Mbit/s --ingress-burst 1MB
+  both
+  _tq=$(sudo -n ipfw pipe show "$_pe" 2>&1 | awk '/^q/ { print $2, $3 }')
+  echo "  queue: ${_tq:-none}"
+  [ "$_tq" = "50 sl." ] || _tbad="$_tbad old-queue-stays:$_tq"
+  pipe "$_pi" | grep -q 'burst 0 *$' || _tbad="$_tbad old-burst-stays"
+  # what ipfw(8) refuses (500 slots: net.inet.ip.dummynet.pipe_slot_limit
+  # is 100) leaves the limit that was there
+  both
+  thr --egress 2Mbit/s --queue 500
+  [ "$_trc" != 0 ] || _tbad="$_tbad took-500-slots"
+  if pipe "$_pe" | grep -q ' 5\.000 Mbit/s' && bound "$_re"; then
+    :
+  elif pipe "$_pe" > /dev/null; then
+    _tbad="$_tbad refused-and-changed"
+  else
+    _tt="$_tt refused-by-ipfw-drops-the-limit"
+  fi
 
   thr --clear
   [ "$_trc" = 0 ] || _tbad="$_tbad clear:$_trc"
@@ -786,22 +837,9 @@ throttle() {
   fi
   thr --show
   [ "$_trc" = 0 ] || _tbad="$_tbad show-of-none:$_trc"
+  [ "$(grep -c 'no pipe configured' "$_tl")" = 2 ] || _tt="$_tt show-of-none-says-nothing"
   thr
   [ "$_trc" != 0 ] || _tbad="$_tbad took-nothing-to-do"
-
-  # what ipfw(8) itself makes of the forms crate could hand it
-  for _a in 'bw 1500Kbit/s' 'bw 1250bit/s' 'bw 1500B/s' 'bw 1.5Mbit/s' 'bw 1500KB/s' 'bw 12000' \
-            'bw 1Mbit/s burst 1572864' 'bw 1Mbit/s burst 1536K' 'bw 1Mbit/s burst 1.5M' \
-            'bw 1Mbit/s burst 1MB' 'bw 1Mbit/s burst 1500KB' 'bw 1Mbit/s queue 1024K' \
-            'bw 1Mbit/s queue 1MB' 'bw 1Mbit/s queue 100KB' 'bw 1Mbit/s queue 1048576B' \
-            'bw 1Mbit/s queue 1048576bytes' 'bw 1Mbit/s queue 1.5KB' 'bw 1Mbit/s queue 2000'; do
-    # shellcheck disable=SC2086
-    _o=$(sudo -n ipfw pipe 9990 config $_a 2>&1) || _o="$_o (exit $?)"
-    echo "ipfw pipe 9990 config $_a: ${_o:-ok}"
-    sudo -n ipfw pipe 9990 show 2>&1 | sed 's/^/  > /'
-    sudo -n ipfw pipe 9990 delete 2> /dev/null || true
-  done
-  echo "ipfw pipe 9991 show (there is none): $(sudo -n ipfw pipe 9991 show 2>&1; echo "exit $?")"
 
   sudo -n crate stop "$J" > /dev/null || true
   waitfor 60 gone "$_tpid" || fail "crate run of smokenet ($_tpid) still running after crate stop"

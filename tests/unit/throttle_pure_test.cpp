@@ -279,7 +279,101 @@ ATF_TEST_CASE_BODY(vnet_jail_binds_on_host_epair) {
                     "out", "xmit", "epair3a"}));
 }
 
+// 1.1.160: everything is checked before anything is changed
+ATF_TEST_CASE_WITHOUT_HEAD(plan_for_a_request);
+ATF_TEST_CASE_BODY(plan_for_a_request) {
+  using ThrottlePure::Plan;
+  using ThrottlePure::planFor;
+  using ThrottlePure::ThrottleSpec;
+  ThrottleSpec none, in, both, bad;
+  in.ingressRate = "10Mbit/s";
+  both.ingressRate = "10Mbit/s"; both.egressRate = "5Mbit/s"; both.queue = "100";
+  bad.ingressRate = "10Xbit/s";
+  Plan p;
+  // --clear --show: cleared, then shown (it cleared and then failed)
+  ATF_REQUIRE_EQ(planFor(none, true, true, p), std::string());
+  ATF_REQUIRE(p.clear && p.show && !p.ingress && !p.egress && p.changes());
+  // --show alone changes nothing
+  ATF_REQUIRE_EQ(planFor(none, false, true, p), std::string());
+  ATF_REQUIRE(!p.clear && p.show && !p.changes());
+  ATF_REQUIRE_EQ(planFor(none, true, false, p), std::string());
+  ATF_REQUIRE(p.clear && !p.show);
+  // --clear --ingress R: cleared, then that one set (the rate was dropped)
+  ATF_REQUIRE_EQ(planFor(in, true, false, p), std::string());
+  ATF_REQUIRE(p.clear && p.ingress && !p.egress);
+  ATF_REQUIRE_EQ(planFor(both, false, true, p), std::string());
+  ATF_REQUIRE(!p.clear && p.ingress && p.egress && p.show);
+  // refused, with or without --clear, and the plan is left alone
+  p = Plan();
+  ATF_REQUIRE(!planFor(bad, true, true, p).empty());
+  ATF_REQUIRE(!planFor(bad, false, false, p).empty());
+  ATF_REQUIRE(!p.changes() && !p.show);
+  ATF_REQUIRE(planFor(none, false, false, p).find("at least one of") != std::string::npos);
+  ThrottleSpec q;
+  q.queue = "100";
+  ATF_REQUIRE(planFor(q, true, false, p).find("queue given without") != std::string::npos);
+  ThrottleSpec b;
+  b.egressBurst = "1MB";
+  ATF_REQUIRE(planFor(b, true, false, p).find("egress burst given without") != std::string::npos);
+}
+
+// 1.1.160: what ipfw(8) is handed (seen on FreeBSD 14.4: `bw 1.5Mbit/s`
+// is 1 bit/s, a bare number is bit/s, `burst 1.5MB` is refused, `queue
+// 1MB` is 1 slot)
+ATF_TEST_CASE_WITHOUT_HEAD(values_as_ipfw_reads_them);
+ATF_TEST_CASE_BODY(values_as_ipfw_reads_them) {
+  using namespace ThrottlePure;
+  // rates: thousands
+  ATF_REQUIRE_EQ(ipfwRate("1.5Mbit/s"), std::string("1500000bit/s"));
+  ATF_REQUIRE_EQ(ipfwRate("1.25Kbit/s"), std::string("1250bit/s"));
+  ATF_REQUIRE_EQ(ipfwRate("0.5Gbit/s"), std::string("500000000bit/s"));
+  ATF_REQUIRE_EQ(ipfwRate("1.5MB/s"), std::string("1500000B/s"));
+  ATF_REQUIRE_EQ(ipfwRate("2.0KB/s"), std::string("2000B/s"));
+  for (const char *r : {"10Mbit/s", "100Kbit/s", "1Gbit/s", "10MB/s", "100KB/s"})
+    ATF_REQUIRE_EQ(ipfwRate(r), std::string(r));
+  // a bare number is bytes/s
+  ATF_REQUIRE_EQ(ipfwRate("12000"), std::string("12000B/s"));
+  // bursts: 1024-based, as ipfw counts "1MB"
+  ATF_REQUIRE_EQ(ipfwBurst("1.5MB"), std::string("1572864"));
+  ATF_REQUIRE_EQ(ipfwBurst("0.5KB"), std::string("512"));
+  for (const char *b : {"1MB", "100KB", "100000", ""})
+    ATF_REQUIRE_EQ(ipfwBurst(b), std::string(b));
+  // queues: bytes, or slots
+  ATF_REQUIRE_EQ(ipfwQueue("1MB"), std::string("1048576B"));
+  ATF_REQUIRE_EQ(ipfwQueue("100KB"), std::string("102400B"));
+  ATF_REQUIRE_EQ(ipfwQueue("0.5MB"), std::string("524288B"));
+  ATF_REQUIRE_EQ(ipfwQueue("100"), std::string("100"));
+  ATF_REQUIRE_EQ(ipfwQueue(""), std::string(""));
+
+  auto v = buildPipeConfigArgv(10001, "1.5Mbit/s", "1.5MB", "1MB");
+  ATF_REQUIRE_EQ(v[5], std::string("1500000bit/s"));
+  ATF_REQUIRE_EQ(v[7], std::string("1572864"));
+  ATF_REQUIRE_EQ(v[9], std::string("1048576B"));
+  v = buildPipeConfigArgv(10001, "125000", "", "");
+  ATF_REQUIRE_EQ(v[5], std::string("125000B/s"));
+}
+
+ATF_TEST_CASE_WITHOUT_HEAD(values_that_are_no_whole_number);
+ATF_TEST_CASE_BODY(values_that_are_no_whole_number) {
+  using namespace ThrottlePure;
+  ATF_REQUIRE_EQ(validateRate("1.5Mbit/s"), std::string());
+  ATF_REQUIRE_EQ(validateRate("1.234Kbit/s"), std::string());
+  ATF_REQUIRE(validateRate("1.2345Kbit/s").find("not a whole number of bit/s") != std::string::npos);
+  ATF_REQUIRE(validateRate("0.0001KB/s").find("not a whole number of bytes/s") != std::string::npos);
+  ATF_REQUIRE(!validateRate("99999999999999999999999Gbit/s").empty());
+  ATF_REQUIRE_EQ(validateBurst("1.5MB"), std::string());
+  ATF_REQUIRE(validateBurst("0.0001KB").find("not a whole number of bytes") != std::string::npos);
+  ATF_REQUIRE(!validateBurst("99999999999999999999999GB").empty());
+  ATF_REQUIRE_EQ(validateQueue("0.5MB"), std::string());
+  ATF_REQUIRE(!validateQueue("0.0001KB").empty());
+  ATF_REQUIRE(!validateQueue("0KB").empty());
+  ATF_REQUIRE(!validateQueue("1GB").empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, values_as_ipfw_reads_them);
+  ATF_ADD_TEST_CASE(tcs, values_that_are_no_whole_number);
+  ATF_ADD_TEST_CASE(tcs, plan_for_a_request);
   ATF_ADD_TEST_CASE(tcs, vnet_jail_binds_on_host_epair);
   ATF_ADD_TEST_CASE(tcs, rate_typical_units);
   ATF_ADD_TEST_CASE(tcs, rate_invalid_rejected);

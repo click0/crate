@@ -580,18 +580,24 @@ static void usageThrottle() {
   std::cout << "  10Mbit/s  100Kbit/s  1Gbit/s     bit/s units" << std::endl;
   std::cout << "  10MB/s    100KB/s    1GB/s       byte/s (uppercase B mandatory)" << std::endl;
   std::cout << "  10000                            plain integer = bytes/s" << std::endl;
+  std::cout << "  1.5Mbit/s  0.5MB/s               a fraction, when it is a whole number of bit/s or bytes/s" << std::endl;
+  std::cout << "K, M, G of a rate are thousands, as ipfw(8) counts them." << std::endl;
   std::cout << "" << std::endl;
-  std::cout << "Burst (bytes only — no /s):  1MB | 100KB | 100000" << std::endl;
-  std::cout << "Queue: slot count 1..1000  OR  byte size 100KB | 1MB" << std::endl;
+  std::cout << "Burst (bytes only — no /s):  1MB | 100KB | 1.5MB | 100000   (KB = 1024 bytes)" << std::endl;
+  std::cout << "Queue: slot count  OR  byte size 100KB | 1MB   (ipfw(8) holds them to" << std::endl;
+  std::cout << "  net.inet.ip.dummynet.pipe_slot_limit, 100, and pipe_byte_limit, 1MB)" << std::endl;
   std::cout << "" << std::endl;
   std::cout << "Examples:" << std::endl;
-  std::cout << "  crate throttle torrent --ingress 10Mbit/s --egress 5Mbit/s --burst 1MB" << std::endl;
+  std::cout << "  crate throttle torrent --ingress 10Mbit/s --egress 5Mbit/s --ingress-burst 1MB" << std::endl;
   std::cout << "  crate throttle torrent --egress 1Mbit/s --queue 100" << std::endl;
   std::cout << "  crate throttle torrent --show" << std::endl;
   std::cout << "  crate throttle torrent --clear" << std::endl;
+  std::cout << "  crate throttle torrent --clear --ingress 2Mbit/s   only this limit is left" << std::endl;
   std::cout << "" << std::endl;
   std::cout << "Pipe IDs are deterministic per JID (10000 + jid*2; +1 for egress)." << std::endl;
   std::cout << "Repeating the command replaces the previous config — no orphaned pipes." << std::endl;
+  std::cout << "A direction that is not named keeps its limit, unless --clear is given." << std::endl;
+  std::cout << "All options are checked before anything is changed." << std::endl;
   std::cout << "" << std::endl;
 }
 
@@ -606,7 +612,8 @@ static void usageRetune() {
   std::cout << "  pcpu                       percent of one core (100 per core: 200 = two)" << std::endl;
   std::cout << "  memoryuse, vmemoryuse, swapuse, datasize, stacksize, memorylocked," << std::endl;
   std::cout << "  shmsize, coredumpsize, msgqsize" << std::endl;
-  std::cout << "                             size, optional K/M/G/T suffix (1024-based)" << std::endl;
+  std::cout << "                             size, optional K/M/G/T suffix (1024-based); 1.5G is" << std::endl;
+  std::cout << "                             given to rctl(8) in bytes, which takes no fraction" << std::endl;
   std::cout << "  readbps, writebps          byte rate, K/M/G/T suffix" << std::endl;
   std::cout << "  readiops, writeiops        operations per second (no suffix)" << std::endl;
   std::cout << "  maxproc, openfiles, nthr, pseudoterminals, msgqqueued, nmsgq, nsem," << std::endl;
