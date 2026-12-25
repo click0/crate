@@ -37,25 +37,61 @@ bool numericPrefixOk(const std::string &s, size_t bodyLen) {
   return sawDigit;
 }
 
+// "<digits>[.<digits>]" times `mult`, when that is a whole number an int64
+// holds (up to 9 digits after the point)
+bool scaled(const std::string &num, unsigned long long mult, unsigned long long &out) {
+  unsigned __int128 v = 0, den = 1;
+  bool dot = false, digit = false;
+  for (char c : num) {
+    if (c == '.') {
+      if (dot) return false;
+      dot = true;
+      continue;
+    }
+    if (c < '0' || c > '9') return false;
+    digit = true;
+    if (dot) {
+      if (den >= 1000000000ull) return false;
+      den *= 10;
+    }
+    v = v * 10 + (unsigned)(c - '0');
+    if (v > ((unsigned __int128)1 << 90)) return false;
+  }
+  if (!digit) return false;
+  v *= mult;
+  if (v % den != 0) return false;
+  v /= den;
+  if (v > 0x7fffffffffffffffull) return false;
+  out = (unsigned long long)v;
+  return true;
+}
+
+// A rate's unit: ipfw(8) counts them in thousands
+struct RateUnit { const char *suffix; unsigned long long mult; bool bytes; };
+const RateUnit kRateUnits[] = {
+  {"Kbit/s", 1000ull, false}, {"Mbit/s", 1000000ull, false}, {"Gbit/s", 1000000000ull, false},
+  {"KB/s", 1000ull, true}, {"MB/s", 1000000ull, true}, {"GB/s", 1000000000ull, true},
+};
+// A size's: 1024-based, as ipfw(8) reads `burst` and `queue`
+struct SizeUnit { const char *suffix; unsigned long long mult; };
+const SizeUnit kSizeUnits[] = {{"KB", 1ull << 10}, {"MB", 1ull << 20}, {"GB", 1ull << 30}};
+
 } // anon
 
 std::string validateRate(const std::string &rate) {
   if (rate.empty()) return "rate is empty";
   if (rate.size() > 32) return "rate is unreasonably long";
-  // Try the bit/s suffixes first.
-  for (auto suf : {"Kbit/s", "Mbit/s", "Gbit/s"})
-    if (endsWith(rate, suf)) {
-      auto bodyLen = rate.size() - std::string(suf).size();
+  // bit/s and byte/s suffixes (uppercase B is mandatory)
+  for (const auto &u : kRateUnits)
+    if (endsWith(rate, u.suffix)) {
+      auto bodyLen = rate.size() - std::string(u.suffix).size();
       if (!numericPrefixOk(rate, bodyLen))
         return "rate body must be a number, got '" + rate + "'";
-      return "";
-    }
-  // Then byte/s suffixes (uppercase B is mandatory).
-  for (auto suf : {"KB/s", "MB/s", "GB/s"})
-    if (endsWith(rate, suf)) {
-      auto bodyLen = rate.size() - std::string(suf).size();
-      if (!numericPrefixOk(rate, bodyLen))
-        return "rate body must be a number, got '" + rate + "'";
+      // 1.1.160: what ipfw(8) gets is a whole number (ipfwRate)
+      unsigned long long n = 0;
+      if (!scaled(rate.substr(0, bodyLen), u.mult, n))
+        return "rate '" + rate + "' is not a whole number of " + (u.bytes ? "bytes/s" : "bit/s")
+               + ", or is more than ipfw(8) holds";
       return "";
     }
   // Plain bytes/s (integer only — no decimal for raw bytes).
@@ -66,11 +102,14 @@ std::string validateRate(const std::string &rate) {
 std::string validateBurst(const std::string &burst) {
   if (burst.empty()) return "";          // empty = no burst
   if (burst.size() > 32) return "burst is unreasonably long";
-  for (auto suf : {"KB", "MB", "GB"})
-    if (endsWith(burst, suf)) {
-      auto bodyLen = burst.size() - std::string(suf).size();
+  for (const auto &u : kSizeUnits)
+    if (endsWith(burst, u.suffix)) {
+      auto bodyLen = burst.size() - std::string(u.suffix).size();
       if (!numericPrefixOk(burst, bodyLen))
         return "burst body must be a number, got '" + burst + "'";
+      unsigned long long n = 0;
+      if (!scaled(burst.substr(0, bodyLen), u.mult, n))   // 1.1.160
+        return "burst '" + burst + "' is not a whole number of bytes, or is more than ipfw(8) holds";
       return "";
     }
   if (isAllDigits(burst)) return "";
@@ -89,14 +128,52 @@ std::string validateQueue(const std::string &queue) {
     return "";
   }
   // Or byte size: "100KB", "1MB"
-  for (auto suf : {"KB", "MB"})
-    if (endsWith(queue, suf)) {
-      auto bodyLen = queue.size() - std::string(suf).size();
+  for (const auto &u : kSizeUnits) {
+    if (u.mult > (1ull << 20)) break;   // no GB: dummynet's own limit is 1 MB by default
+    if (endsWith(queue, u.suffix)) {
+      auto bodyLen = queue.size() - std::string(u.suffix).size();
       if (!numericPrefixOk(queue, bodyLen))
         return "queue body must be a number, got '" + queue + "'";
+      unsigned long long n = 0;
+      if (!scaled(queue.substr(0, bodyLen), u.mult, n) || n == 0)   // 1.1.160
+        return "queue '" + queue + "' is not a whole number of bytes above 0";
       return "";
     }
+  }
   return "queue must be a slot count (1..1000) or 'NK?B'; got '" + queue + "'";
+}
+
+std::string ipfwRate(const std::string &rate) {
+  if (isAllDigits(rate)) return rate + "B/s";
+  if (rate.find('.') == std::string::npos) return rate;
+  for (const auto &u : kRateUnits)
+    if (endsWith(rate, u.suffix)) {
+      unsigned long long n = 0;
+      if (scaled(rate.substr(0, rate.size() - std::string(u.suffix).size()), u.mult, n))
+        return std::to_string(n) + (u.bytes ? "B/s" : "bit/s");
+    }
+  return rate;
+}
+
+std::string ipfwBurst(const std::string &burst) {
+  if (burst.find('.') == std::string::npos) return burst;
+  for (const auto &u : kSizeUnits)
+    if (endsWith(burst, u.suffix)) {
+      unsigned long long n = 0;
+      if (scaled(burst.substr(0, burst.size() - std::string(u.suffix).size()), u.mult, n))
+        return std::to_string(n);
+    }
+  return burst;
+}
+
+std::string ipfwQueue(const std::string &queue) {
+  for (const auto &u : kSizeUnits)
+    if (endsWith(queue, u.suffix)) {
+      unsigned long long n = 0;
+      if (scaled(queue.substr(0, queue.size() - std::string(u.suffix).size()), u.mult, n))
+        return std::to_string(n) + "B";
+    }
+  return queue;
 }
 
 std::string validateIp(const std::string &ip) {
@@ -159,21 +236,36 @@ bool hasAnyThrottle(const ThrottleSpec &s) {
   return !s.ingressRate.empty() || !s.egressRate.empty();
 }
 
+std::string planFor(const ThrottleSpec &s, bool clear, bool show, Plan &out) {
+  if (auto e = validateSpec(s); !e.empty()) return e;
+  if (!s.queue.empty() && !hasAnyThrottle(s))
+    return "queue given without --ingress or --egress";
+  if (!clear && !show && !hasAnyThrottle(s))
+    return "at least one of --ingress, --egress, --clear, or --show is required";
+  out = Plan();
+  out.clear = clear;
+  out.ingress = !s.ingressRate.empty();
+  out.egress = !s.egressRate.empty();
+  out.show = show;
+  return "";
+}
+
 std::vector<std::string> buildPipeConfigArgv(unsigned pipeId,
                                               const std::string &rate,
                                               const std::string &burst,
                                               const std::string &queue) {
+  // 1.1.160: in the forms ipfw(8) reads right (ipfwRate, ipfwBurst, ipfwQueue)
   std::vector<std::string> a = {
     "/sbin/ipfw", "pipe", std::to_string(pipeId), "config",
-    "bw", rate,
+    "bw", ipfwRate(rate),
   };
   if (!burst.empty()) {
     a.push_back("burst");
-    a.push_back(burst);
+    a.push_back(ipfwBurst(burst));
   }
   if (!queue.empty()) {
     a.push_back("queue");
-    a.push_back(queue);
+    a.push_back(ipfwQueue(queue));
   }
   return a;
 }

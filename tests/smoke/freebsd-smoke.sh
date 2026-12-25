@@ -73,7 +73,8 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
 # vnetback, counts, cpus, wire, caps, dataplane,
 # stackrules, outbound, killedrun, leftjail, rootname,
-# prune, snaplist, replicate, exitcodes, stopagain) runs those checks the other way
+# prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle)
+# runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
 # file goes with the fix; release.yml refuses a tree that has it.
@@ -620,6 +621,233 @@ stopagain() {
     vulnerable stopagain "crate stop and the restart policy:$_at"
   else
     fixed stopagain
+  fi
+}
+
+# retunedec: 1.1.160 — an amount with a fraction (`memoryuse=1.5G`) reaches
+# rctl(8) in digits. crate's own check takes a fraction, rctl(8) does not
+# ("invalid numeric value"): the limit of a spec that `crate validate`
+# passed was refused when the container started. racct is off in this VM:
+# a stand-in for /usr/bin/rctl notes what crate asks for, and rctl(8)
+# itself is asked what it makes of the fraction. Root, before crated runs.
+retunedec() {
+  _rl=$D/retune.argv _rt= _rbad=
+  say "crate retune with a fraction in the amount"
+  crate run -f "$D/exits.crate" -- 'exec /bin/sleep 300' > "$D/retune.run.log" 2>&1 < /dev/null &
+  _rpid=$!
+  waitfor 60 findjail /var/run/crate/0/jail-exits- || { cat "$D/retune.run.log"; fail "no jail of exits.crate"; }
+  _rn=$(jls -j "$J" name)
+  rm -f "$_rl"
+  mv /usr/bin/rctl /usr/bin/rctl.smoke
+  printf '#!/bin/sh\necho "$*" >> %s\nexec /usr/bin/rctl.smoke "$@"\n' "$_rl" > /usr/bin/rctl
+  chmod 0555 /usr/bin/rctl
+  _rrc=0
+  crate retune "$J" --rctl memoryuse=1.5G > "$D/retune.log" 2>&1 || _rrc=$?
+  mv /usr/bin/rctl.smoke /usr/bin/rctl
+  echo "crate retune $J --rctl memoryuse=1.5G: exit $_rrc"
+  sed 's/^/  /' "$D/retune.log"
+  sed 's/^/  rctl /' "$_rl" 2> /dev/null || true
+  _rreal=$(rctl -a "jail:$_rn:memoryuse:deny=1.5G" 2>&1) || true
+  echo "rctl -a jail:$_rn:memoryuse:deny=1.5G: $_rreal"
+  rctl -r "jail:$_rn:memoryuse" > /dev/null 2>&1 || true
+  if grep -q "^-a jail:$_rn:memoryuse:deny=1610612736\$" "$_rl" 2> /dev/null; then
+    :
+  elif grep -q "^-a jail:$_rn:memoryuse:deny=1\.5G\$" "$_rl" 2> /dev/null; then
+    case "$_rreal" in
+    *'invalid numeric value'*) _rt="$_rt rctl-got-1.5G" ;;
+    *) echo "rctl(8) takes the fraction here" ;;
+    esac
+  else
+    _rbad="$_rbad asked-rctl-for-something-else"
+  fi
+  # an amount no int64 holds
+  cat > "$D/retune.yml" <<'EOF'
+base:
+    keep:
+        - /bin/sh
+run:
+    command: /bin/sh
+limits:
+    memoryuse: 99999999999T
+EOF
+  _rv=0
+  crate validate "$D/retune.yml" > "$D/retune.log" 2>&1 || _rv=$?
+  echo "crate validate, memoryuse: 99999999999T: exit $_rv: $(tail -n 1 "$D/retune.log")"
+  [ "$_rv" != 0 ] || _rt="$_rt validate-passes-99999999999T"
+  sed -i '' 's/99999999999T/1.5G/' "$D/retune.yml"
+  crate validate "$D/retune.yml" > "$D/retune.log" 2>&1 || { cat "$D/retune.log"; _rbad="$_rbad validate-refuses-1.5G"; }
+  crate stop "$J" > /dev/null || true
+  wait "$_rpid" || true
+  [ -z "$_rbad" ] || fail "crate retune with a fraction:$_rbad${_rt:+; bugs:$_rt}"
+  if [ -n "$_rt" ]; then
+    vulnerable retunedec "crate retune with a fraction:$_rt"
+  else
+    fixed retunedec
+  fi
+}
+
+# throttle: 1.1.160 — `crate throttle` checks all it was given before it
+# changes anything, and --clear goes with --show and with rates. Up to
+# 1.1.159 `--clear --show` cleared and then failed ("at least one of
+# --ingress…"), `--clear --ingress R` cleared and set nothing, a value
+# crate refuses was refused after the clear, and one ipfw(8) refuses after
+# the old limit was gone. ipfw(8) was handed what it reads otherwise:
+# 1.5Mbit/s was 1 bit/s, a bare number bit/s (crate's is bytes/s), a queue
+# of 1MB one slot, a burst of 1.5MB refused. dummynet was not loaded.
+# Root's NAT-mode jail (the crate of outbound), ipfw loaded by dataplane;
+# root with sudo -n.
+throttle() {
+  _u=$D/user/ob _tt= _tbad= _tl=$D/user/throttle.log _log=/var/log/crate/smokenet/console.log
+  say "crate throttle on root's NAT-mode jail"
+  sudo -n true 2> /dev/null || fail "the throttle check needs sudo -n"
+  [ -s "$_u/smokenet.crate" ] || fail "the throttle check needs smokenet.crate (outbound makes it)"
+  kldstat -q -m ipfw || fail "the throttle check needs ipfw (dataplane loads it)"
+  sudo -n rm -f "$_log"
+  nohup sudo -n crate run --var OUT=none -f "$_u/smokenet.crate" > "$_u/throttle.run.log" 2>&1 &
+  _tpid=$!
+  waitfor 60 findjail /var/run/crate/0/jail-smokenet- && waitfor 60 sudo -n grep -q smoke-ok "$_log" ||
+    { cat "$_u/throttle.run.log"; fail "crate run of smokenet as root"; }
+  _pi=$((10000 + 2 * J)) _ri=$((20000 + 2 * J))
+  _pe=$((_pi + 1)) _re=$((_ri + 1))
+  # pipe <id>: its line of `ipfw pipe show` ("10050:  10.000 Mbit/s    0 ms burst 0")
+  pipe() { sudo -n ipfw pipe show 2> /dev/null | grep "^0*$1:"; }
+  bound() { sudo -n ipfw list 2> /dev/null | grep -q "^0*$1 "; }
+  state() {
+    echo "  ingress: $(pipe "$_pi" || echo none)$(bound "$_ri" || echo ', not bound')"
+    echo "  egress:  $(pipe "$_pe" || echo none)$(bound "$_re" || echo ', not bound')"
+  }
+  thr() {
+    _trc=0
+    sudo -n crate throttle "$J" "$@" > "$_tl" 2>&1 || _trc=$?
+    echo "crate throttle $J $*: exit $_trc"
+    sed 's/^/  | /' "$_tl"
+    state
+  }
+  both() {
+    thr --ingress 10Mbit/s --egress 5Mbit/s
+    [ "$_trc" = 0 ] && pipe "$_pi" > /dev/null && pipe "$_pe" > /dev/null && bound "$_ri" && bound "$_re" ||
+      fail "crate throttle --ingress 10Mbit/s --egress 5Mbit/s set no pipes"
+  }
+
+  # dummynet is crate's to load
+  if kldstat -q -m dummynet; then
+    echo "dummynet is loaded"
+    both
+  else
+    thr --ingress 10Mbit/s --egress 5Mbit/s
+    if [ "$_trc" != 0 ]; then
+      _tt="$_tt dummynet-not-loaded"
+      sudo -n kldload dummynet
+    fi
+    both
+  fi
+
+  thr --show
+  [ "$_trc" = 0 ] || _tbad="$_tbad show:$_trc"
+
+  thr --clear --show
+  if pipe "$_pi" > /dev/null || pipe "$_pe" > /dev/null || bound "$_ri" || bound "$_re"; then
+    _tbad="$_tbad clear-show-cleared-nothing"
+  fi
+  [ "$_trc" = 0 ] || _tt="$_tt clear-show-fails"
+
+  both
+  thr --clear --ingress 1Mbit/s
+  [ "$_trc" = 0 ] || _tbad="$_tbad clear-ingress:$_trc"
+  ! pipe "$_pe" > /dev/null || _tbad="$_tbad clear-left-egress"
+  if pipe "$_pi" > /dev/null && bound "$_ri"; then
+    pipe "$_pi" | grep -q ' 1\.000 Mbit/s' || _tbad="$_tbad clear-ingress-is-not-1Mbit/s"
+  else
+    _tt="$_tt clear-sets-no-rate"
+  fi
+
+  both
+  thr --clear --show --ingress 10Xbit/s
+  [ "$_trc" != 0 ] || _tbad="$_tbad took-10Xbit/s"
+  pipe "$_pi" > /dev/null && pipe "$_pe" > /dev/null || _tt="$_tt cleared-then-refused"
+
+  # what ipfw(8) is handed: fractions, a bare number, sizes
+  both
+  thr --ingress 1.5Mbit/s
+  if [ "$_trc" = 0 ]; then
+    pipe "$_pi" | grep -q ' 1\.500 Mbit/s' || _tt="$_tt 1.5Mbit/s-is-not"
+  else
+    _tbad="$_tbad 1.5Mbit/s:$_trc"
+  fi
+  thr --ingress 125000
+  [ "$_trc" = 0 ] || _tbad="$_tbad 125000:$_trc"
+  pipe "$_pi" | grep -q ' 1\.000 Mbit/s' || _tt="$_tt 125000-is-not-bytes/s"
+  both
+  thr --ingress 10Mbit/s --ingress-burst 1.5MB
+  if [ "$_trc" = 0 ]; then
+    pipe "$_pi" | grep -q 'burst 1572864' || _tbad="$_tbad burst-1.5MB-is-not"
+  else
+    pipe "$_pi" > /dev/null && _tbad="$_tbad burst-1.5MB:$_trc" || _tt="$_tt burst-1.5MB-drops-the-limit"
+  fi
+  thr --ingress 10Mbit/s --ingress-burst 1MB
+  [ "$_trc" = 0 ] && pipe "$_pi" | grep -q 'burst 1048576' || _tbad="$_tbad burst-1MB"
+  # queue <value> <what ipfw shows>: the egress pipe's queue
+  queue() {
+    both
+    thr --egress 5Mbit/s --queue "$1"
+    _tq=$(sudo -n ipfw pipe show "$_pe" 2>&1 | awk '/^q/ { print $2, $3 }')
+    echo "  queue: ${_tq:-none}"
+    [ "$_trc" = 0 ] || _tbad="$_tbad queue-$1:$_trc"
+  }
+  queue 100
+  [ "$_tq" = "100 sl." ] || _tbad="$_tbad queue-100-is-$_tq"
+  queue 100KB
+  [ "$_tq" = "100 KB" ] || _tbad="$_tbad queue-100KB-is-$_tq"
+  queue 1MB
+  case "$_tq" in
+  '1024 KB') ;;
+  '1 sl.')   _tt="$_tt queue-1MB-is-1-slot" ;;
+  *)         _tbad="$_tbad queue-1MB-is-$_tq" ;;
+  esac
+  queue 0.5MB
+  case "$_tq" in
+  '512 KB') ;;
+  '0 sl.' | '1 sl.' | '50 sl.') _tt="$_tt queue-0.5MB-is-slots" ;;
+  *)        _tbad="$_tbad queue-0.5MB-is-$_tq" ;;
+  esac
+  # the command again replaces what was set: no queue, no burst of before
+  thr --ingress 10Mbit/s --ingress-burst 1MB
+  both
+  _tq=$(sudo -n ipfw pipe show "$_pe" 2>&1 | awk '/^q/ { print $2, $3 }')
+  echo "  queue: ${_tq:-none}"
+  [ "$_tq" = "50 sl." ] || _tbad="$_tbad old-queue-stays:$_tq"
+  pipe "$_pi" | grep -q 'burst 0 *$' || _tbad="$_tbad old-burst-stays"
+  # what ipfw(8) refuses (500 slots: net.inet.ip.dummynet.pipe_slot_limit
+  # is 100) leaves the limit that was there
+  both
+  thr --egress 2Mbit/s --queue 500
+  [ "$_trc" != 0 ] || _tbad="$_tbad took-500-slots"
+  if pipe "$_pe" | grep -q ' 5\.000 Mbit/s' && bound "$_re"; then
+    :
+  elif pipe "$_pe" > /dev/null; then
+    _tbad="$_tbad refused-and-changed"
+  else
+    _tt="$_tt refused-by-ipfw-drops-the-limit"
+  fi
+
+  thr --clear
+  [ "$_trc" = 0 ] || _tbad="$_tbad clear:$_trc"
+  if pipe "$_pi" > /dev/null || pipe "$_pe" > /dev/null || bound "$_ri" || bound "$_re"; then
+    _tbad="$_tbad clear-left-something"
+  fi
+  thr --show
+  [ "$_trc" = 0 ] || _tbad="$_tbad show-of-none:$_trc"
+  [ "$(grep -c 'no pipe configured' "$_tl")" = 2 ] || _tt="$_tt show-of-none-says-nothing"
+  thr
+  [ "$_trc" != 0 ] || _tbad="$_tbad took-nothing-to-do"
+
+  sudo -n crate stop "$J" > /dev/null || true
+  waitfor 60 gone "$_tpid" || fail "crate run of smokenet ($_tpid) still running after crate stop"
+  [ -z "$_tbad" ] || fail "crate throttle:$_tbad${_tt:+; bugs:$_tt}"
+  if [ -n "$_tt" ]; then
+    vulnerable throttle "crate throttle:$_tt"
+  else
+    fixed throttle
   fi
 }
 
@@ -2209,6 +2437,7 @@ root)
   replicate # 1.1.157
   exitcodes # 1.1.158
   stopagain # 1.1.159
+  retunedec # 1.1.160: after exitcodes (its crate)
   ;;
 
 crated)
@@ -2277,6 +2506,7 @@ user)
   dataplane # 1.1.147: restarts crated with a network_pool, ipfw loaded
   stackrules # 1.1.148: after dataplane (ipfw); restarts crated
   outbound  # 1.1.149: after dataplane (ipfw); the host's default route is its own meanwhile
+  throttle  # 1.1.160: after outbound (its crate, ipfw)
   killedrun # 1.1.150: after outbound (its crate); restarts crated
   leftjail  # 1.1.151-1.1.153
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
@@ -2295,7 +2525,7 @@ clean)
   ;;
 
 report)
-  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
+  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/retune.run.log "$D"/user/ob/throttle.run.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
            /var/log/crate/$NAME/console.log /var/run/crate/*/logs/$NAME/console.log; do
     [ -f "$f" ] || continue
     echo "----- $f"; tail -n 60 "$f"

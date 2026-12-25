@@ -32,6 +32,8 @@ namespace ThrottlePure {
 //   "10Mbit/s", "100Kbit/s", "1Gbit/s"  (bit/s units)
 //   "10MB/s", "100KB/s"                  (byte/s — uppercase B)
 //   "10000"                               (bytes/s, no suffix)
+//   "1.5Mbit/s"                           (1.1.160: a fraction that is a
+//                                          whole number of bit/s or B/s)
 // We forbid the bare "10M" form to avoid bit-vs-byte confusion;
 // ipfw itself accepts both but ambiguity bites operators.
 // Returns "" on success.
@@ -46,6 +48,22 @@ std::string validateBurst(const std::string &burst);
 // or a byte size with B suffix ("100KB"). Empty allowed (default
 // dummynet queue).
 std::string validateQueue(const std::string &queue);
+
+// 1.1.160: the values as ipfw(8) reads them right. Seen on FreeBSD 14.4:
+// it reads a number up to the first character it does not know, so
+// `bw 1.5Mbit/s` was 1 bit/s; a bare number is bit/s, and crate's is
+// bytes/s; `burst 1.5MB` was "invalid argument"; `queue 1MB` was a queue
+// of 1 slot (its sizes are K and bytes). The validators above passed all
+// of these.
+//   rate:  a fraction as a whole number of bit/s or B/s ("1.5Mbit/s" ->
+//          "1500000bit/s"), a bare number with "B/s" ("12000" -> "12000B/s")
+//   burst: a fraction in bytes, 1024-based as ipfw counts ("1.5MB" -> "1572864")
+//   queue: a size in bytes ("1MB" -> "1048576B"); a slot count as it is
+// Anything else as it was given. The validators refuse what does not come
+// out a whole number.
+std::string ipfwRate(const std::string &rate);
+std::string ipfwBurst(const std::string &burst);
+std::string ipfwQueue(const std::string &queue);
 
 // Validate an IPv4 address string used to bind the pipe rule.
 std::string validateIp(const std::string &ip);
@@ -86,9 +104,24 @@ std::string validateSpec(const ThrottleSpec &s);
 // True iff at least one direction has a non-empty rate.
 bool hasAnyThrottle(const ThrottleSpec &s);
 
+// 1.1.160: what one `crate throttle` does, in this order.
+struct Plan {
+  bool clear   = false;  // both pipes and their rules go
+  bool ingress = false;  // then these are set
+  bool egress  = false;
+  bool show    = false;  // and the pipes are shown
+  bool changes() const { return clear || ingress || egress; }
+};
+// "" and the plan, or why the request is refused. Everything is checked
+// before anything is changed: `--clear --show` cleared and then failed
+// ("at least one of --ingress…"), `--clear --ingress R` cleared and set
+// nothing, and a value crate refuses was refused after the clear.
+std::string planFor(const ThrottleSpec &s, bool clear, bool show, Plan &out);
+
 // --- Argv builders ---
 
 // `ipfw pipe <id> config bw <rate> [burst <burst>] [queue <queue>]`
+// (1.1.160: the values through ipfwRate, ipfwBurst, ipfwQueue)
 std::vector<std::string> buildPipeConfigArgv(unsigned pipeId,
                                               const std::string &rate,
                                               const std::string &burst,

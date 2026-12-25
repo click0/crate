@@ -6,6 +6,69 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.160] — 2026-12-25
+
+**`crate throttle` checks all it was given before it changes anything,
+`--clear` goes with `--show` and with rates, and ipfw(8) and rctl(8) get
+the numbers crate was given (TODO §7 LOW).**
+
+- **`crate throttle --clear --show` cleared the limits and then failed**
+  with "at least one of --ingress, --egress, --clear, or --show is
+  required". `--clear --ingress R` cleared and set nothing, with exit 0.
+  A value crate refuses (`--clear --ingress 10Xbit/s`) was refused after
+  the clear. Now the request is checked as a whole first
+  (`ThrottlePure::planFor`), then: clear, set, show. `--clear --ingress R`
+  leaves that one limit.
+- **A value ipfw(8) refused left the jail with no limit.** The rule and
+  the pipe were deleted before the new pipe was configured. The pipe is
+  now configured where it is, and the rule replaced after that.
+- **ipfw(8) read the values otherwise than crate.** It takes a number up
+  to the first character it does not know, so `--ingress 1.5Mbit/s` set
+  1 bit/s; a bare number is bit/s to it and bytes/s in crate's usage
+  text; `--ingress-burst 1.5MB` was "burst: invalid argument"; `--queue
+  1MB` made a queue of one slot (its sizes are K and bytes). crate hands
+  it whole numbers now: 1500000bit/s, `12000B/s` for a bare 12000, a
+  burst in bytes, a queue as `1048576B`. A fraction that is no whole
+  number of bit/s or bytes is refused.
+- **dummynet is loaded by `crate throttle`** when it is not there: ipfw(8)
+  does not do it ("setsockopt(IP_DUMMYNET3): Protocol not available").
+  Not on a host without ipfw — dummynet.ko pulls ipfw in, whose default
+  rule is deny-all; there the command says what to load.
+- `--clear` on a jail past jid 4999 is refused like a rate was: it
+  deleted the rules numbered 20000+2*jid, which are not the throttle's
+  there. `--show` of a jail with no limits says "(no pipe configured)"
+  for each direction, and ipfw's "rule N not found" of the first use is
+  not printed any more. The usage text named `--burst`, which is no
+  option.
+- **An rctl amount with a fraction reaches rctl(8) in bytes.** `limits:
+  {memoryuse: 1.5G}` passed `crate validate`, and rctl(8) refused it when
+  the container started ("invalid numeric value"); so did `crate retune
+  --rctl memoryuse=1.5G`, the control socket's PATCH and crated's
+  per-user limits. `RetunePure::rctlRule` gives such an amount in digits
+  (`rctlValue`). An amount past what the kernel's int64 holds
+  (`99999999999T`) is refused by `crate validate` and the others, not by
+  rctl(8) at start.
+- `RetunePure::parseHumanSize`, unused and overflowing, is gone. The
+  TODO item also named `crate retune --clear KEY` alone being refused and
+  `cpuset` among the rctl resources: both were fixed in 1.1.102.
+- Smoke: `throttle` (root's NAT-mode jail: every case above, against the
+  host's `ipfw pipe show`) and `retunedec` (what rctl(8) is handed for
+  `memoryuse=1.5G`).
+- Verified in CI on FreeBSD 14.4. Before the fix (f58d46b) the two
+  checks saw: `--clear --show` exit 1 with both limits gone, `--clear
+  --ingress 1Mbit/s` leaving none, `--ingress 1.5Mbit/s` shown by ipfw as
+  "1.000 bit/s", a burst of 1.5MB leaving no ingress limit, the first
+  throttle failing for want of dummynet, and rctl(8) answering "invalid
+  numeric value '1.5G'". With it (81135a3): `--clear --show` exit 0,
+  `--clear --ingress 1Mbit/s` leaving 1.000 Mbit/s and no egress pipe,
+  1.5Mbit/s as "1.500 Mbit/s", a bare 125000 as "1.000 Mbit/s", bursts of
+  1572864 and 1048576, queues of 100 sl., 100 KB, 1024 KB and 512 KB, a
+  queue of 500 slots refused by ipfw(8) with the 5 Mbit/s limit still
+  there, and `rctl -a jail:<name>:memoryuse:deny=1610612736`. Not run on
+  FreeBSD: a host without ipfw, a jail past jid 4999, and a limit taking
+  effect on traffic (the checks read `ipfw pipe show`; racct is off in
+  the CI VM, so rctl(8) itself set nothing there).
+
 ## [1.1.159] — 2026-12-25
 
 **`crate stop` ends a container with a `restart:` policy, and crated's

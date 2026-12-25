@@ -72,15 +72,6 @@ constexpr long kMaxPcpu = 100L * 1024;   // 1024 cores
 // invocations.
 std::string validatePairs(const std::vector<RctlPair> &pairs);
 
-// --- Human-readable size parser ---
-
-// Parse "10M" / "1.5G" / "500K" / "100" into the numeric value.
-// Suffixes K/M/G/T are 1024-based (rctl convention). Lowercase
-// k/m/g/t accepted. Decimal points accepted: "1.5G" =
-// 1610612736. Returns -1 on parse error (caller already
-// validated, but defensive).
-long parseHumanSize(const std::string &s);
-
 // --- Rules ---
 
 // 1.1.102: the rctl(8) action a limit on `key` takes. Every rule crate
@@ -94,7 +85,14 @@ long parseHumanSize(const std::string &s);
 //                                             processes are killed)
 //   everything else                        -> "deny"
 const char *rctlAction(const std::string &key);
-// "<subject>:<key>:<action>=<value>", the rule for `rctl -a`.
+// 1.1.160: the amount as rctl(8) takes it. crate takes a fraction
+// ("1.5G"), rctl(8) does not ("invalid numeric value"): a limit that
+// `crate validate` passed was refused when the container started. An
+// amount with a fraction is given in digits (rctlAmount); any other value
+// as it is.
+std::string rctlValue(const std::string &key, const std::string &rawValue);
+// "<subject>:<key>:<action>=<value>", the rule for `rctl -a` (the value
+// through rctlValue).
 std::string rctlRule(const std::string &subject, const std::string &key,
                      const std::string &value);
 // "<subject>:<key>:<action>", the filter for `rctl -r`.
@@ -147,8 +145,7 @@ std::vector<std::string> buildListArgv(const std::string &subject, const std::st
 
 // An amount the way rctl(8) reads one, checked for overflow: digits, a
 // fraction of up to 9 digits, a K/M/G/T suffix (1024-based). false for
-// anything else and for more than the kernel's int64 holds
-// (parseHumanSize wraps around there).
+// anything else and for more than the kernel's int64 holds.
 bool rctlAmount(const std::string &raw, unsigned long long &out);
 
 // crated.conf rctl_umbrella: since 1.1.139 the cap on each jail of a
