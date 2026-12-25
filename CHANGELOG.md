@@ -54,6 +54,20 @@ the numbers crate was given (TODO §7 LOW).**
 - Smoke: `throttle` (root's NAT-mode jail: every case above, against the
   host's `ipfw pipe show`) and `retunedec` (what rctl(8) is handed for
   `memoryuse=1.5G`).
+- Verified in CI on FreeBSD 14.4. Before the fix (f58d46b) the two
+  checks saw: `--clear --show` exit 1 with both limits gone, `--clear
+  --ingress 1Mbit/s` leaving none, `--ingress 1.5Mbit/s` shown by ipfw as
+  "1.000 bit/s", a burst of 1.5MB leaving no ingress limit, the first
+  throttle failing for want of dummynet, and rctl(8) answering "invalid
+  numeric value '1.5G'". With it (81135a3): `--clear --show` exit 0,
+  `--clear --ingress 1Mbit/s` leaving 1.000 Mbit/s and no egress pipe,
+  1.5Mbit/s as "1.500 Mbit/s", a bare 125000 as "1.000 Mbit/s", bursts of
+  1572864 and 1048576, queues of 100 sl., 100 KB, 1024 KB and 512 KB, a
+  queue of 500 slots refused by ipfw(8) with the 5 Mbit/s limit still
+  there, and `rctl -a jail:<name>:memoryuse:deny=1610612736`. Not run on
+  FreeBSD: a host without ipfw, a jail past jid 4999, and a limit taking
+  effect on traffic (the checks read `ipfw pipe show`; racct is off in
+  the CI VM, so rctl(8) itself set nothing there).
 
 ## [1.1.159] — 2026-12-25
 
