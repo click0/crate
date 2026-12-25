@@ -422,37 +422,23 @@ static void handleContainerStop(const httplib::Request &req, httplib::Response &
   auto jail = findRouteJail(req, config, "admin", name, res);   // 1.1.70
   if (!jail) return;
 
+  // 1.1.159: crate's own stop path, as DELETE and the control socket have
+  // it. This ran the jail's /bin/kill, which a crate seldom has, gave up on
+  // the first error and answered "stopped" with the container running on.
+  Args args;
+  args.cmd = CmdStop;
+  args.stopTarget = jail->name;
+  args.stopTimeout = 10;
   try {
-    Util::execCommand({CRATE_PATH_JEXEC, std::to_string(jail->jid),
-                       "/bin/kill", "-TERM", "-1"},
-      "send SIGTERM to jail processes");
-  } catch (...) {}
-
-  // Wait up to 10 seconds for jail to exit
-  for (int i = 0; i < 10; i++) {
-    auto check = JailQuery::getJailByJid(jail->jid);
-    if (!check) {
-      jsonOk(res, "{\"stopped\":true,\"name\":\"" + jail->name + "\"}");
+    if (!stopCrate(args)) {
+      jsonError(res, 500, "stop returned failure");
       return;
     }
-    ::sleep(1);
+  } catch (const std::exception &e) {
+    jsonError(res, 500, std::string("stop failed: ") + e.what());
+    return;
   }
-
-  // Force kill
-  try {
-    Util::execCommand({CRATE_PATH_JEXEC, std::to_string(jail->jid),
-                       "/bin/kill", "-KILL", "-1"},
-      "send SIGKILL to jail processes");
-    ::sleep(1);
-    auto still = JailQuery::getJailByJid(jail->jid);
-    if (still) {
-      // 1.1.142: reading no /etc/jail.conf (RunPure::jailRemoveArgv)
-      Util::execCommand(RunPure::jailRemoveArgv(std::to_string(jail->jid), /*force=*/false),
-        "force remove jail");
-    }
-  } catch (...) {}
-
-  jsonOk(res, "{\"stopped\":true,\"name\":\"" + jail->name + "\",\"forced\":true}");
+  jsonOk(res, "{\"stopped\":true,\"name\":" + JsonPure::quote(jail->name) + "}");
 }
 
 // --- F2: POST /api/v1/containers/:name/start ---

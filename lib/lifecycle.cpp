@@ -9,6 +9,7 @@
 #include "pathnames.h"
 #include "privops_client.h"
 #include "run_jail.h"
+#include "restart.h"        // 1.1.159
 #include "run_pure.h"       // 1.1.70: containerNameOf
 #include "spec_registry.h"
 #include "util.h"
@@ -430,6 +431,30 @@ bool stopCrate(const Args &args) {
   // name it was started under.
   unsigned matches = 0;
   auto jail = JailQuery::findContainer(args.stopTarget, &matches);
+  // 1.1.159: a container with a restart policy may have no jail right now:
+  // its run waits between two starts, or makes the next jail
+  if (!jail && matches == 0) {
+    Restart::Waiting waiting;
+    matches = waiting.take(args.stopTarget);
+    if (matches == 1) {
+      std::cout << "Stopping container " << args.stopTarget << " (between two starts)..." << std::endl;
+      for (unsigned i = 0; i <= args.stopTimeout * 2; i++) {
+        if (waiting.ended()) {
+          std::cout << rang::fg::green << "Container " << args.stopTarget
+                    << " stopped." << rang::style::reset << std::endl;
+          return true;
+        }
+        if ((jail = JailQuery::findContainer(args.stopTarget))) break;   // it was that far already
+        ::usleep(500 * 1000);
+      }
+      if (!jail) {
+        std::cerr << rang::fg::red << "the crate run of " << args.stopTarget
+                  << " has not ended yet; it will not start the container again"
+                  << rang::style::reset << std::endl;
+        return false;
+      }
+    }
+  }
   if (!jail) {
     if (matches > 1)
       std::cerr << rang::fg::red << "'" << args.stopTarget << "' names " << matches
@@ -442,6 +467,10 @@ bool stopCrate(const Args &args) {
   }
 
   std::cout << "Stopping container " << jail->name << " (jid=" << jail->jid << ")..." << std::endl;
+
+  // 1.1.159: first of all, so that the run does not start it again however
+  // the command ends
+  Restart::takeMark(jail->path);
 
   // Send SIGTERM to all processes in the jail.
   // 1.1.11: route through signal_jail privops verb when the socket
@@ -536,7 +565,7 @@ bool stopCrate(const Args &args) {
 
 // --- crate restart TARGET ---
 
-bool restartCrate(const Args &args) {
+bool restartCrate(const Args &args, int &outReturnCode) {
   // Find the running container's crate file before stopping.
   // 1.1.70: by kernel name, jid or container name (findContainer).
   unsigned matches = 0;
@@ -617,8 +646,7 @@ bool restartCrate(const Args &args) {
     runArgs.runName = containerName;
     runArgs.logProgress = args.logProgress;
     runArgs.vars = args.vars;
-    int returnCode = 0;
-    return runCrate(runArgs, 0, nullptr, returnCode);
+    return Restart::runWithPolicy(runArgs, 0, nullptr, outReturnCode);
   }
 
   std::cout << "Restarting container " << containerName << "..." << std::endl;
@@ -632,6 +660,7 @@ bool restartCrate(const Args &args) {
   // (--warm-base / --name runs are replayed from the registry above, 1.1.69;
   // a -f run's jail name is derived from the file, so nothing else to record.)
 
-  int returnCode = 0;
-  return runCrate(runArgs, 0, nullptr, returnCode);
+  // 1.1.159: with its restart policy, and its exit status is ours: both
+  // were lost here
+  return Restart::runWithPolicy(runArgs, 0, nullptr, outReturnCode);
 }

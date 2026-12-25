@@ -73,7 +73,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # quotas, rctlname, macs, tmpfs, jailconf, admin, leasename, epairid,
 # vnetback, counts, cpus, wire, caps, dataplane,
 # stackrules, outbound, killedrun, leftjail, rootname,
-# prune, snaplist, replicate, exitcodes) runs those checks the other way
+# prune, snaplist, replicate, exitcodes, stopagain) runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
 # file goes with the fix; release.yml refuses a tree that has it.
@@ -451,11 +451,176 @@ jailconf() {
 
 # http <verb> <json>: the admin's privops request — POST
 # /api/v1/privops/<verb> on crated's unix socket, as root — "<status> <body>"
-http() {
+http() { post "/api/v1/privops/$1" "$2"; }
+# post <path> <json>: the same for any path of crated's API
+post() {
   _hb=$2
-  _ho=$(printf 'POST /api/v1/privops/%s HTTP/1.0\r\nHost: crated\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
+  _ho=$(printf 'POST %s HTTP/1.0\r\nHost: crated\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
           "$1" "${#_hb}" "$_hb" | sudo -n timeout 30 nc -U /var/run/crate/crated.sock | tr -d '\r') || true
   echo "$(printf '%s\n' "$_ho" | awk 'NR == 1 { print $2 }') $(printf '%s\n' "$_ho" | sed '1,/^$/d' | tr '\n' ' ')"
+}
+
+# stopagain: 1.1.159 — `crate stop` ends a container with a restart policy.
+# Up to 1.1.158 `crate run` knew a stop by the exit code alone, 130 or 143:
+# a command that handled SIGTERM and exited with something else, or had to
+# be killed, was started again; one that exited with 143 by itself was not;
+# between two starts `crate stop` found nothing to stop. `crate restart`
+# exited with 0 whatever the command gave. And POST .../stop of the API ran
+# the jail's own /bin/kill, which a crate seldom has: it stopped nothing
+# and answered "stopped".
+# seven: exits with 7 on SIGTERM; again, pause: a script after `--`
+stopagain() {
+  _at= _abad= _ar=/var/run/crate/$(id -u) _ao=$D/user/again.log
+  say "crate stop and the restart policy, as $(id -un)"
+  if [ "$(id -u)" = 0 ]; then
+    _ao=$D/again.log
+    mkdir -p "$D/again"
+    tar -cf "$D/again/rest.tar" --exclude '*+CRATE.SPEC' "@$D/$NAME.crate"
+    for _c in seven again pause; do
+      { echo "run:"
+        if [ "$_c" = seven ]; then
+          echo "    command: \"/bin/sh -c 'trap \\\"exit 7\\\" TERM; echo xran; /bin/sleep 600; exit 1'\""
+        else
+          echo "    command: \"/bin/sh -c 'echo xran; eval \\\"\$0\\\"'\""
+        fi
+        echo "restart:"
+        echo "    policy: always"
+        case "$_c" in
+        seven) echo "    max_retries: 1"; echo "    delay: 1" ;;
+        again) echo "    max_retries: 2"; echo "    delay: 1" ;;
+        pause) echo "    max_retries: 2"; echo "    delay: 40" ;;
+        esac
+      } > "$D/again/+CRATE.SPEC"
+      cat "$D/again/+CRATE.SPEC"
+      tar -cJf "$D/$_c.crate" "@$D/again/rest.tar" -C "$D/again" +CRATE.SPEC
+      chmod 0644 "$D/$_c.crate"
+    done
+    rm -rf "$D/again"
+  fi
+  aran() { _an=$(grep -c "^xran" "$_ao") || true; [ "$_an" -ge "$1" ]; }
+  # aback: the run ended, or its command was started again
+  aback() { gone "$_apid" || aran 2; }
+  # arun <crate> [<script>]: crate run in the background: _apid; J, its jail
+  arun() {
+    _ac=$1
+    : > "$_ao"
+    if [ $# -gt 1 ]; then
+      crate run -f "$D/$1.crate" -- "$2" > "$_ao" 2>&1 < /dev/null &
+    else
+      crate run -f "$D/$1.crate" > "$_ao" 2>&1 < /dev/null &
+    fi
+    _apid=$!
+    waitfor 60 aran 1 || { cat "$_ao"; fail "the command of $1 did not start"; }
+  }
+  # aend: _arc, what the run exits with; what the old code starts again is
+  # stopped again
+  aend() {
+    _ai=60
+    until gone "$_apid"; do
+      _ai=$((_ai - 1))
+      [ "$_ai" -gt 0 ] || { cat "$_ao"; fail "crate run of $_ac ($_apid) does not end"; }
+      ! findjail "$_ar/jail-$_ac-" || crate stop -t 1 "$J" > /dev/null 2>&1 || true
+      sleep 1
+    done
+    _arc=0; wait "$_apid" || _arc=$?
+  }
+  # averdict <case>: after a stop — the run has to end, its command run once
+  averdict() {
+    waitfor 40 aback || { cat "$_ao"; fail "$1: crate run of $_ac neither ended nor went on"; }
+    aran 1; _aonce=$_an
+    aend
+    echo "$1: the command ran $_aonce time(s) after one stop, crate run exited with $_arc"
+    [ "$_aonce" = 1 ] || _at="$_at $1"
+  }
+
+  # the command handles SIGTERM and exits with 7
+  arun seven
+  crate stop seven || fail "crate stop seven"
+  averdict handled
+  [ "$_aonce" != 1 ] || [ "$_arc" = 7 ] || _abad="$_abad handled-exits-$_arc"
+
+  # it ignores SIGTERM and is killed
+  arun again 'trap "" TERM; while :; do /bin/sleep 1; done'
+  crate stop -t 2 again || fail "crate stop again"
+  averdict killed
+
+  # between two starts
+  arun pause 'exit 3'
+  waitfor 30 grep -q "restarting container" "$_ao" || { cat "$_ao"; fail "pause was not started again"; }
+  _asrc=0
+  crate stop pause || _asrc=$?
+  echo "crate stop between two starts: exit $_asrc"
+  if [ "$_asrc" != 0 ]; then
+    _at="$_at between"
+    kill "$_apid"
+  else
+    waitfor 20 gone "$_apid" || _abad="$_abad between-goes-on"
+  fi
+  aend
+
+  if [ "$(id -u)" = 0 ]; then
+    # 143 of the command's own is no stop
+    arun again 'exit 143'
+    waitfor 60 gone "$_apid" || { cat "$_ao"; fail "crate run of again does not end"; }
+    aend; aran 1
+    echo "own 143: the command ran $_an time(s), crate run exited with $_arc"
+    case "$_an" in
+    3) [ "$_arc" = 143 ] || _abad="$_abad own-143-exits-$_arc" ;;
+    1) _at="$_at own-143" ;;
+    *) _abad="$_abad own-143-ran-$_an" ;;
+    esac
+
+    # crate restart: the old run ends, the new one says how it ended
+    arun seven
+    _aold=$_apid _aolog=$_ao _ao=$D/again2.log
+    : > "$_ao"
+    crate restart seven > "$_ao" 2>&1 < /dev/null &
+    _apid=$! _ac=seven
+    waitfor 60 aran 1 || { cat "$_ao"; fail "crate restart seven did not start it"; }
+    # the old run's, started again by the old code: 1 s after its teardown
+    if waitfor 15 gone "$_aold"; then
+      wait "$_aold" || true
+    else
+      _at="$_at two-after-restart"
+    fi
+    findjail "$_ar/jail-seven-" || fail "no jail of seven after crate restart"
+    while findjail "$_ar/jail-seven-"; do
+      crate stop "$J" > /dev/null || true
+      sleep 3
+    done
+    aend
+    echo "crate restart exited with $_arc"
+    case "$_arc" in
+    7) ;;
+    0) _at="$_at restart-exits-0" ;;
+    *) _abad="$_abad restart-exits-$_arc" ;;
+    esac
+    waitfor 30 gone "$_aold" || fail "the first crate run of seven ($_aold) does not end"
+    _ao=$_aolog
+  else
+    # crated's API stops it
+    sudo -n true 2> /dev/null || fail "the stopagain check needs sudo -n for the HTTP side"
+    arun seven
+    _h=$(post /api/v1/containers/seven/stop '{}')
+    echo "POST /api/v1/containers/seven/stop: $_h"
+    [ "$(st "$_h")" = 200 ] || fail "POST .../stop: $_h"
+    waitfor 5 aback || true
+    if findjail "$_ar/jail-seven-" && ! gone "$_apid" && aran 1 && [ "$_an" = 1 ]; then
+      _at="$_at API-stopped-nothing"
+      crate stop "$J" > /dev/null || true
+    fi
+    averdict by-API
+  fi
+
+  # shellcheck disable=SC2012
+  _al=$(ls "$_ar" 2> /dev/null | grep '^jail-.*\.restart$' || true)
+  [ -z "$_al" ] || _abad="$_abad left:$_al"
+  [ -z "$_abad" ] || fail "crate stop and the restart policy:$_abad${_at:+; bugs:$_at}"
+  if [ -n "$_at" ]; then
+    vulnerable stopagain "crate stop and the restart policy:$_at"
+  else
+    fixed stopagain
+  fi
 }
 
 # admin: 1.1.143 — the admin's privops over HTTP does what the privops
@@ -2043,6 +2208,7 @@ root)
   snaplist  # 1.1.156
   replicate # 1.1.157
   exitcodes # 1.1.158
+  stopagain # 1.1.159
   ;;
 
 crated)
@@ -2098,6 +2264,7 @@ user)
   [ ! -f "$REPRO" ] || echo "::notice::smoke: $REPRO — reproducing on the code before the fix: $(sed 's/#.*//' "$REPRO" | awk '{ print $1 }' | tr '\n' ' ')"
   run_and_stop "/var/run/crate/$(id -u)" "/var/run/crate/$(id -u)/logs/$NAME/console.log" "$D/user/run.log"
   exitcodes # 1.1.158
+  stopagain # 1.1.159
   macs
   tmpfs
   jailconf  # 1.1.142
@@ -2128,7 +2295,7 @@ clean)
   ;;
 
 report)
-  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/user/run.log "$D"/crated.log \
+  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
            /var/log/crate/$NAME/console.log /var/run/crate/*/logs/$NAME/console.log; do
     [ -f "$f" ] || continue
     echo "----- $f"; tail -n 60 "$f"

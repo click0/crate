@@ -194,7 +194,10 @@ Resume a container from its
 file
 .Pq Pa /var/run/crate/<name>.crate No before 1.1.73, still read .
 .It POST Pa /api/v1/containers/:name/stop
-Send SIGTERM, then SIGKILL after a grace window.
+Send SIGTERM, then SIGKILL after a grace window of 10 seconds, then
+remove the jail; a restart policy does not start the container again.
+500 when it is still there
+.Pq before 1.1.159 the answer was Dq stopped No even then .
 .It POST Pa /api/v1/containers/:name/restart
 Stop + start in one call.
 .It DELETE Pa /api/v1/containers/:name
