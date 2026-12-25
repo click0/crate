@@ -320,10 +320,12 @@ The bhyve/VM track is in TODO2.
   other bridges carry. Nothing checks that ruleset.
 * (LOW, left open by 1.1.128) the throttle binds (20000+2*jid, up to
   29999) share rule numbers with the IN rules of firewall slots 1000 and
-  up (10000+10*slot+1, crated's slots run to 1499): `crate throttle
-  --clear` on jid 500+ deletes the IN rules of the slot with that number
-  (`ipfw delete N` takes every rule numbered N). `crate clean` checks the
-  action since 1.1.128; the layouts themselves still overlap.
+  up (10000+10*slot+1, crated's slots run to 1499). Since 1.1.161
+  `crate throttle`, a jail's teardown and `crate clean` delete such a
+  number only when a bind is there (`pipe <number - 10000>`), but `ipfw
+  delete N` takes every rule numbered N: a jail past jid 499 that is
+  throttled while slot 1000+ is in use still takes that slot's IN rule
+  with its bind. The layouts themselves overlap.
 * (LOW, found by 1.1.128) with `ifconfig_DEFAULT="DHCP"` in rc.conf (cloud
   images) devd starts dhclient on every new epair half; a lease that
   dhclient kept for that name from an earlier interface replaced
@@ -622,10 +624,16 @@ The bhyve/VM track is in TODO2.
   net.inet.ip.dummynet.pipe_slot_limit (100) and pipe_byte_limit: the
   larger ones are refused by ipfw(8), with its message. `--show` prints
   ipfw's own lines; there is no -j form.
-* (LOW) clean.cpp deletes orphan throttle RULES (20000+) but never
-  the dummynet PIPES (kPipeBase 10000+; needs `ipfw pipe list`
-  parsing). clean.cpp:97-98 iface-record liveness uses
+* (LOW) clean.cpp:97-98 iface-record liveness uses
   path.find(name) substring match. (comment fixed in 1.1.48)
+* (LOW, left open by 1.1.161) a jail's throttle goes with the jail where
+  crate or crated removes it; a jail removed by hand (`jail -r`) keeps
+  its rules and pipes until `crate clean`. `crate clean` and `crate
+  doctor` take "no jail could be listed" for "no jail runs" when the
+  listing fails without an error (JailQuery's jls fallback), and the NAT
+  instances and auto-fw rules are judged by that list too. A dummynet
+  queue (`ipfw queue N config pipe P`) of the operator's on a pipe of
+  crate's range is not seen as a use of that pipe.
 * (LOW) import.cpp: outFile == archivePath is a raw string compare, so
   `-o foo.crate` on ./foo.crate is not taken for "validate only" and
   ends in "already exists" (the output is a new file since 1.1.77);

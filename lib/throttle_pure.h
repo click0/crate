@@ -21,6 +21,7 @@
 //
 
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -118,7 +119,30 @@ struct Plan {
 // nothing, and a value crate refuses was refused after the clear.
 std::string planFor(const ThrottleSpec &s, bool clear, bool show, Plan &out);
 
+// 1.1.161: what the throttle of jails that are gone left in ipfw. The
+// bind of pipe P is the rule numbered P + 10000 whose action is `pipe P`
+// (ruleIdForJail / pipeIdForJail); 20001 up is also the IN rule of
+// firewall slot 1000 up, and anything else at those numbers is not
+// crate's. A pipe of crate's range that some other rule hands packets to
+// is the operator's, and is `kept`.
+struct Leftovers {
+  std::vector<unsigned> rules;   // binds to delete
+  std::vector<unsigned> pipes;   // pipes to delete
+  std::vector<unsigned> kept;    // pipes of the range another rule uses
+  bool empty() const { return rules.empty() && pipes.empty(); }
+};
+// ipfwList: `ipfw list`; pipeShow: `ipfw pipe show`. Of the one jail:
+Leftovers leftoversOfJail(const std::string &ipfwList, const std::string &pipeShow, int jid);
+// and of every jid that is not in `running`:
+Leftovers leftoversBut(const std::string &ipfwList, const std::string &pipeShow,
+                       const std::set<int> &running);
+// Is rule `ruleId` in that list a bind of crate's?
+bool hasBind(const std::string &ipfwList, unsigned ruleId);
+
 // --- Argv builders ---
+
+// `ipfw pipe show` — every pipe (1.1.161)
+std::vector<std::string> buildPipeShowAllArgv();
 
 // `ipfw pipe <id> config bw <rate> [burst <burst>] [queue <queue>]`
 // (1.1.160: the values through ipfwRate, ipfwBurst, ipfwQueue)

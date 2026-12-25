@@ -150,6 +150,14 @@ Clean up orphaned resources: jail and
 directories without a jail
 .Pq one a running Cm crate run or Cm crate create still holds is skipped ,
 interface records, firewall rules, leases, registry entries, pf anchors.
+Of a
+.Cm throttle
+that outlived its jail the bind rules go, and since 1.1.161 the
+.Xr dummynet 4
+pipes too
+.Pq 10000 to 19999 ;
+a pipe of that range that a rule of the operator's hands packets to
+stays, and is named.
 The ZFS clone of a
 .Cm run Fl -warm-base
 that was killed before its teardown is destroyed the way the run would
@@ -433,6 +441,19 @@ as 1048576 bytes.
 Before 1.1.160 the first set a limit of 1 bit/s, the second failed, the
 third made a queue of one packet, and a bare number was taken for bits
 per second.
+The limits go with the jail
+.Pq since 1.1.161 :
+when it stops, its two rules and two pipes are deleted, by
+.Nm
+or, for a jail removed through
+.Xr crated 8 ,
+by the daemon.
+Before that they stayed until
+.Cm crate clean ,
+and the rules match by the name of the jail's
+.Xr epair 4 ,
+which the next jail gets: that one ran at the limit of a jail that was
+gone.
 A vnet jail \(em every networked crate jail \(em is shaped on the host
 half of its epair
 .Pq since 1.1.105 ;

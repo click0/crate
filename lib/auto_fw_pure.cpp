@@ -478,33 +478,6 @@ bool rdrHostPortTaken(const std::vector<RdrHostPort> &taken, const std::string &
   return false;
 }
 
-std::vector<unsigned> pickOrphanIpfwThrottleRulesByJid(
-  const std::string &ipfwListOutput,
-  const std::set<int> &runningJids) {
-  std::vector<unsigned> orphans;
-  std::istringstream is(ipfwListOutput);
-  std::string line;
-  while (std::getline(is, line)) {
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    long n = parseLeadingNumber(line);
-    if (n < 20000 || n >= 30000) continue;
-    // 1.1.128: a throttle bind's action is `pipe`; 20001 up is also the
-    // IN rule of firewall slot 1000 up (10000+10*slot+1)
-    {
-      std::istringstream ws(line);
-      std::string num, action;
-      ws >> num >> action;
-      if (action != "pipe") continue;
-    }
-    // Throttle uses pairs (20000+jid*2, 20000+jid*2+1) — derive
-    // jid by dividing the offset by 2 (integer division).
-    int jid = (static_cast<int>(n) - 20000) / 2;
-    if (runningJids.count(jid) == 0)
-      orphans.push_back(static_cast<unsigned>(n));
-  }
-  return orphans;
-}
-
 std::vector<unsigned> pickOrphanIpfwNatIds(
   const std::string &ipfwNatListOutput,
   const std::set<int> &runningJids) {

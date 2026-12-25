@@ -27,6 +27,7 @@
 #include "cow_pure.h"
 #include "runtime_paths_pure.h"   // 1.1.73: rootJailsRoot
 #include "util.h"
+#include "throttle.h"   // 1.1.161
 #include "warm_pure.h"   // 1.1.106: a killed warm-base run's clone
 #include "warm_run.h"
 #include "err.h"
@@ -700,7 +701,7 @@ bool cleanCrates(const Args &args) {
   // `crate doctor` (0.8.14) has warned about these for a while;
   // this section actually deletes them. Three reserved ranges:
   //
-  //   10000..19999  dummynet PIPES (throttle, kPipeBase) — not swept yet (TODO §7)
+  //   10000..19999  dummynet PIPES (throttle, kPipeBase; swept since 1.1.161)
   //   20000..29999  throttle RULES (per-jail pair from 0.7.7, kRuleBase)
   //   30000..39999  auto-fw NAT instances (per-jail from 0.8.0)
   //   40000..49999  auto-fw NAT-rule pointers (per-jail from 0.8.0)
@@ -716,18 +717,25 @@ bool cleanCrates(const Args &args) {
     // 1.1.82: was "ipfw: retrieving config failed: Protocol not available" twice
     std::cout << "  ipfw is not loaded — nothing to scan" << std::endl;
   } else {
+    // 1.1.161: when the jails cannot be listed, every rule here would look
+    // like one of a jail that is gone
     std::set<int> runningJids;
+    bool jailsKnown = true;
     try {
       for (auto &j : JailQuery::getAllJails(/*crateOnly=*/true))
         runningJids.insert(j.jid);
-    } catch (...) {}
+    } catch (const std::exception &e) {
+      jailsKnown = false;
+      std::cerr << rang::fg::yellow << "  warning: cannot list the jails (" << e.what()
+                << ") — the ipfw rules are left alone" << rang::style::reset << std::endl;
+    }
 
-    // 5a. orphan auto-fw rules (40000-range) + throttle binds (20000-range).
-    try {
+    // 5a. orphan auto-fw rules (40000-range) + the throttle's binds
+    // (20000-range) and pipes (10000-range; 1.1.161 — never swept before).
+    if (jailsKnown) try {
       auto out = Util::execCommandGetOutput({CRATE_PATH_IPFW, "-q", "list"},
                                              "ipfw -q list");
       auto autoFw = AutoFwPure::pickOrphanIpfwRulesByJid(out, runningJids);
-      auto throttles = AutoFwPure::pickOrphanIpfwThrottleRulesByJid(out, runningJids);
       for (auto n : autoFw) {
         if (dryRun) {
           std::cout << "  [dry-run] would delete ipfw auto-fw rule " << n << std::endl;
@@ -741,19 +749,9 @@ bool cleanCrates(const Args &args) {
           }
         }
       }
-      for (auto n : throttles) {
-        if (dryRun) {
-          std::cout << "  [dry-run] would delete ipfw throttle bind " << n << std::endl;
-        } else {
-          std::cout << "  deleting ipfw throttle bind " << n << std::endl;
-          try { IpfwOps::deleteRule(n); cleaned++; }
-          catch (...) {
-            // Throttle binds come in pairs; one half failing is
-            // common (the pair was already half-removed by an
-            // earlier `crate throttle --clear`). Soft-fail.
-          }
-        }
-      }
+      // ThrottlePure::leftoversBut: a bind by its pipe, a pipe that no
+      // rule of the operator's uses
+      cleaned += Throttle::sweepGone(out, runningJids, dryRun);
     } catch (const std::exception &e) {
       std::cerr << rang::fg::yellow
                 << "  warning: ipfw -q list failed: " << e.what()
@@ -762,7 +760,7 @@ bool cleanCrates(const Args &args) {
 
     // 5b. orphan NAT instances (30000-range). Separate ipfw call
     // because `nat list` and `list` are different commands.
-    try {
+    if (jailsKnown) try {
       // 1.1.128: `nat show` alone is "Please specify action" on 14.x
       auto natOut = Util::execCommandGetOutput({CRATE_PATH_IPFW, "nat", "show", "config"},
                                                 "ipfw nat show config");

@@ -33,6 +33,7 @@
 #include "../lib/mounts_pure.h"        // 1.1.136: rootless.quotas.tmpfs_size
 #include "epair_isolation.h"           // 1.1.128
 #include "../lib/epair_run_pure.h"     // 1.1.150: whose run a pair is for
+#include "../lib/throttle.h"           // 1.1.161: a jail's throttle goes with it
 
 #include <iostream>
 #include <memory>
@@ -1832,6 +1833,32 @@ void maybeReleaseFwLease(Verb v, int status, unsigned preDestroyJid) {
   }
 }
 
+// 1.1.161: so does its throttle — the bind rules and dummynet pipes that
+// `crate throttle` numbered by the jid. They stayed, and the rules match
+// by the name of the jail's epair, which the next jail gets. The jid is
+// what was looked up before the handler, or the name itself: crate(1)'s
+// own teardown names the jail by its jid. Whatever the handler said, a
+// jail that is not there has no use for them.
+void maybeForgetThrottle(Verb v, const PrivOpsNvPure::FieldMap &m, unsigned preDestroyJid) {
+  if (v != Verb::DestroyJail) return;
+  unsigned long long jid = preDestroyJid;
+  if (jid == 0) {
+    auto it = m.find("name");
+    if (it == m.end() || !PrivOpsPure::allDigitsName(it->second)) return;
+    for (char c : it->second)
+      if (jid <= 0x7fffffffull) jid = jid * 10 + (unsigned)(c - '0');
+  }
+  if (jid == 0 || jid > 0x7fffffffull) return;
+  try {
+    if (JailQuery::getJailByJid((int)jid)) return;   // it stayed
+  } catch (...) {
+    return;
+  }
+  if (unsigned n = Throttle::forgetJail((int)jid))
+    std::cerr << "privops: the throttle of jid " << jid << " went with the jail ("
+              << n << " ipfw rule(s) / pipe(s))" << std::endl;
+}
+
 // --- handleExecInJail (1.1.40) ---
 
 #ifdef __FreeBSD__
@@ -2487,6 +2514,7 @@ void afterVerb(Verb v, bool rootlessPerUser, uint32_t uid, const PrivOpsNvPure::
   maybeUpdateJidOwnerRegistry(v, uid, m, result.status, a.preDestroyJid);
   maybeUpdateIfaceOwnerRegistry(v, uid, m, result);
   maybeReleaseFwLease(v, result.status, a.preDestroyJid);   // 1.1.57
+  maybeForgetThrottle(v, m, a.preDestroyJid);               // 1.1.161
 }
 
 } // anon

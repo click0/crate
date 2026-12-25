@@ -250,6 +250,109 @@ std::string planFor(const ThrottleSpec &s, bool clear, bool show, Plan &out) {
   return "";
 }
 
+std::vector<std::string> buildPipeShowAllArgv() {
+  return {"/sbin/ipfw", "pipe", "show"};
+}
+
+// --- 1.1.161: leftovers ---
+
+namespace {
+
+// The number a line starts with, or -1
+long leadingNumber(const std::string &line, size_t *end = nullptr) {
+  size_t i = 0;
+  long n = 0;
+  while (i < line.size() && line[i] >= '0' && line[i] <= '9') {
+    n = n * 10 + (line[i] - '0');
+    if (n > 99999999) return -1;
+    i++;
+  }
+  if (i == 0) return -1;
+  if (end) *end = i;
+  return n;
+}
+
+// "<digits>" as a number, or -1
+long wholeNumber(const std::string &s) {
+  size_t end = 0;
+  long n = leadingNumber(s, &end);
+  return (n >= 0 && end == s.size()) ? n : -1;
+}
+
+struct Rule {
+  long number = -1;
+  bool bind = false;          // crate's bind of its pipe
+  std::vector<long> pipes;    // the pipes it hands packets to
+};
+
+std::vector<Rule> rulesOf(const std::string &ipfwList) {
+  std::vector<Rule> rules;
+  std::istringstream is(ipfwList);
+  std::string line;
+  while (std::getline(is, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    std::istringstream ws(line);
+    std::vector<std::string> words;
+    for (std::string w; ws >> w;) words.push_back(w);
+    if (words.empty()) continue;
+    Rule r;
+    r.number = wholeNumber(words[0]);
+    if (r.number < 0) continue;
+    for (size_t i = 1; i + 1 < words.size(); i++)
+      if (words[i] == "pipe")
+        if (long p = wholeNumber(words[i + 1]); p >= 0) r.pipes.push_back(p);
+    r.bind = words.size() > 2 && words[1] == "pipe"
+             && r.number >= (long)kRuleBase && r.number < (long)kRuleBase + 10000
+             && wholeNumber(words[2]) == r.number - ((long)kRuleBase - (long)kPipeBase);
+    rules.push_back(r);
+  }
+  return rules;
+}
+
+template<class Gone>
+Leftovers leftovers(const std::string &ipfwList, const std::string &pipeShow, Gone gone) {
+  Leftovers left;
+  const auto rules = rulesOf(ipfwList);
+  for (const auto &r : rules)
+    if (r.bind && gone((int)((r.number - (long)kRuleBase) / 2)))
+      left.rules.push_back((unsigned)r.number);
+  std::istringstream is(pipeShow);
+  std::string line;
+  std::set<long> seen;
+  while (std::getline(is, line)) {
+    // "10098:  10.000 Mbit/s    0 ms burst 0"
+    size_t end = 0;
+    long p = leadingNumber(line, &end);
+    if (p < (long)kPipeBase || p >= (long)kPipeBase + 10000) continue;
+    if (end >= line.size() || line[end] != ':') continue;
+    if (!gone((int)((p - (long)kPipeBase) / 2)) || !seen.insert(p).second) continue;
+    bool used = false;
+    for (const auto &r : rules)
+      if (!r.bind)
+        for (long q : r.pipes)
+          if (q == p) used = true;
+    (used ? left.kept : left.pipes).push_back((unsigned)p);
+  }
+  return left;
+}
+
+} // anon
+
+Leftovers leftoversOfJail(const std::string &ipfwList, const std::string &pipeShow, int jid) {
+  return leftovers(ipfwList, pipeShow, [jid](int j) { return j == jid; });
+}
+
+Leftovers leftoversBut(const std::string &ipfwList, const std::string &pipeShow,
+                       const std::set<int> &running) {
+  return leftovers(ipfwList, pipeShow, [&running](int j) { return running.count(j) == 0; });
+}
+
+bool hasBind(const std::string &ipfwList, unsigned ruleId) {
+  for (const auto &r : rulesOf(ipfwList))
+    if (r.bind && r.number == (long)ruleId) return true;
+  return false;
+}
+
 std::vector<std::string> buildPipeConfigArgv(unsigned pipeId,
                                               const std::string &rate,
                                               const std::string &burst,

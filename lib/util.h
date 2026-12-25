@@ -177,6 +177,8 @@ void ensureKernelModuleIsLoaded(const char *name);
 // the host's traffic is left as it was, and a warning says so. A host
 // that already has ipfw (module or built in) is not touched.
 void ensureIpfwNatIsLoaded();
+// 1.1.161: is that module in the kernel (loaded, or compiled in)
+bool kernelModuleIsLoaded(const char *name);
 // What a non-root operator is told to run as root when ipfw_nat is not
 // loaded (pure). ipfwPresent: ipfw itself is there already.
 std::string ipfwNatLoadAdvice(bool ipfwPresent);

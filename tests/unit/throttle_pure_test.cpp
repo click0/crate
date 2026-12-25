@@ -370,7 +370,81 @@ ATF_TEST_CASE_BODY(values_that_are_no_whole_number) {
   ATF_REQUIRE(!validateQueue("1GB").empty());
 }
 
+// 1.1.161: what jails that are gone left
+ATF_TEST_CASE_WITHOUT_HEAD(leftovers_of_jails_that_are_gone);
+ATF_TEST_CASE_BODY(leftovers_of_jails_that_are_gone) {
+  using namespace ThrottlePure;
+  const std::string rules =
+    "00100 allow ip from any to any via lo0\n"
+    "20010 pipe 10010 ip from any to any out xmit epair0a\n"   // jid 5
+    "20011 pipe 10011 ip from any to any in recv epair0a\n"
+    "20020 pipe 10020 ip from any to any out xmit epair1a\n"   // jid 10
+    "20021 pipe 10021 ip from any to any in recv epair1a\r\n"
+    // 1.1.128: firewall slot 1000's IN rule has a throttle's number
+    "20001 nat 20001 tcp from any to 10.0.2.15 8080 in recv vtnet0\n"
+    // not crate's: another pipe at a bind's number, a bind's pipe elsewhere
+    "20030 pipe 7 ip from any to any out xmit em0\n"
+    "00500 pipe 10041 ip from any to any out xmit em1\n"
+    "00600 prob 0.5 pipe 10050 ip from any to any\n"
+    "65535 deny ip from any to any\n";
+  const std::string pipes =
+    "10010:  10.000 Mbit/s    0 ms burst 0 \n"
+    "q141082  50 sl. 0 flows (1 buckets) sched 75546 weight 0 lmax 0 pri 0 droptail\n"
+    " sched 75546 type FIFO flags 0x0 0 buckets 0 active\n"
+    "10011:   5.000 Mbit/s    0 ms burst 0 \n"
+    "10020:   1.000 Mbit/s    0 ms burst 0 \n"
+    "10021:   1.000 Mbit/s    0 ms burst 0 \n"
+    "10040:   1.000 Mbit/s    0 ms burst 0 \n"    // jid 20: no bind left
+    "10041:   1.000 Mbit/s    0 ms burst 0 \n"    // jid 20: rule 500 uses it
+    "10050:   1.000 Mbit/s    0 ms burst 0 \n"    // jid 25: rule 600 uses it
+    "00007:   1.000 Mbit/s    0 ms burst 0 \n"    // below the range
+    "20000:   1.000 Mbit/s    0 ms burst 0 \n";   // above it
+  // jid 5 runs
+  auto left = leftoversBut(rules, pipes, {5});
+  ATF_REQUIRE_EQ(left.rules.size(), (size_t)2);
+  ATF_REQUIRE_EQ(left.rules[0], 20020u);
+  ATF_REQUIRE_EQ(left.rules[1], 20021u);
+  ATF_REQUIRE_EQ(left.pipes.size(), (size_t)3);
+  ATF_REQUIRE_EQ(left.pipes[0], 10020u);
+  ATF_REQUIRE_EQ(left.pipes[1], 10021u);
+  ATF_REQUIRE_EQ(left.pipes[2], 10040u);
+  ATF_REQUIRE_EQ(left.kept.size(), (size_t)2);
+  ATF_REQUIRE_EQ(left.kept[0], 10041u);
+  ATF_REQUIRE_EQ(left.kept[1], 10050u);
+  ATF_REQUIRE(!left.empty());
+  // every jail runs
+  left = leftoversBut(rules, pipes, {5, 10, 20, 25});
+  ATF_REQUIRE(left.empty() && left.kept.empty());
+  // one jail
+  left = leftoversOfJail(rules, pipes, 5);
+  ATF_REQUIRE_EQ(left.rules.size(), (size_t)2);
+  ATF_REQUIRE_EQ(left.rules[0], 20010u);
+  ATF_REQUIRE_EQ(left.pipes.size(), (size_t)2);
+  ATF_REQUIRE_EQ(left.pipes[1], 10011u);
+  left = leftoversOfJail(rules, pipes, 20);
+  ATF_REQUIRE(left.rules.empty());
+  ATF_REQUIRE_EQ(left.pipes.size(), (size_t)1);
+  ATF_REQUIRE_EQ(left.kept.size(), (size_t)1);
+  // jid 0 is firewall slot 1000's number: nothing of it is a bind; jid 15
+  // has another pipe at its number
+  ATF_REQUIRE(leftoversOfJail(rules, pipes, 0).empty());
+  ATF_REQUIRE(leftoversOfJail(rules, pipes, 15).empty());
+  ATF_REQUIRE(leftoversOfJail("", "", 5).empty());
+  ATF_REQUIRE(leftoversBut("", "", {}).empty());
+  // no dummynet (no pipes text): the binds still go
+  ATF_REQUIRE_EQ(leftoversOfJail(rules, "", 10).rules.size(), (size_t)2);
+
+  ATF_REQUIRE(hasBind(rules, 20010));
+  ATF_REQUIRE(hasBind(rules, 20021));
+  ATF_REQUIRE(!hasBind(rules, 20001));   // the nat rule
+  ATF_REQUIRE(!hasBind(rules, 20030));   // pipe 7
+  ATF_REQUIRE(!hasBind(rules, 500));
+  ATF_REQUIRE(!hasBind(rules, 20012));
+  ATF_REQUIRE_EQ(buildPipeShowAllArgv().size(), (size_t)3);
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, leftovers_of_jails_that_are_gone);
   ATF_ADD_TEST_CASE(tcs, values_as_ipfw_reads_them);
   ATF_ADD_TEST_CASE(tcs, values_that_are_no_whole_number);
   ATF_ADD_TEST_CASE(tcs, plan_for_a_request);

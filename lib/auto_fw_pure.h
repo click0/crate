@@ -296,13 +296,8 @@ std::vector<unsigned> pickOrphanIpfwRulesByJid(
   const std::string &ipfwListOutput,
   const std::set<int> &runningJids);
 
-// Same shape for the throttle-bind range (20000..29999). Each
-// jail gets two consecutive rules (20000+jid*2, 20000+jid*2+1)
-// per 0.7.7. A rule is orphan if EITHER its even or odd half
-// doesn't match a running jid pair.
-std::vector<unsigned> pickOrphanIpfwThrottleRulesByJid(
-  const std::string &ipfwListOutput,
-  const std::set<int> &runningJids);
+// (The throttle's binds, 20000..29999, and pipes: ThrottlePure::leftoversBut
+// since 1.1.161.)
 
 // Parse `ipfw nat list` output and return NAT instance numbers
 // in the auto-fw range (30000..39999) whose derived jid

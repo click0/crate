@@ -6,6 +6,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.161] — 2026-12-25
+
+**A jail's throttle goes with the jail, and `crate clean` takes the
+dummynet pipes of jails that are gone (TODO §7 LOW).**
+
+- **The limits of `crate throttle` outlived the jail.** Its two bind
+  rules and two pipes stayed after `crate stop`, until a `crate clean`.
+  The rules match by the name of the host half of the jail's epair
+  (`out xmit epair0a`), and the next jail gets that name: it ran at the
+  limit of a jail that was gone. They are deleted where the jail is
+  removed now (`Throttle::forgetJail`): by `crate run`'s teardown and
+  `crate stop` when crate removes the jail itself, and by crated after a
+  `destroy_jail` — for root's jails as for a user's.
+- **`crate clean` deleted such rules and never the pipes** (10000 to
+  19999). It deletes both now. A pipe of that range that a rule of the
+  operator's hands packets to stays, and is named. `crate doctor` counts
+  the pipes with the rules.
+- A bind is told by what it does: the rule numbered for the jail whose
+  action is `pipe <number - 10000>` (`ThrottlePure::leftoversOfJail`,
+  `leftoversBut`, `hasBind`). `crate throttle` deleted the number
+  whatever was there — the IN rule of firewall slot 1000 and up has the
+  same numbers — and `crate clean` any `pipe` rule at it.
+  `AutoFwPure::pickOrphanIpfwThrottleRulesByJid` is replaced by these.
+- `crate clean` leaves the ipfw rules alone when the jails cannot be
+  listed: every rule looked like one of a jail that is gone.
+- Smoke: `pipesleft` (root's NAT-mode jail throttled and stopped; pipes
+  and a bind of a jid that does not run, and a pipe in use by another
+  rule, before `crate clean -n` and `crate clean`).
+- Verified in CI on FreeBSD 14.4. Before the fix (4e13abf): after `crate
+  stop` of jid 50 both rules and both pipes were there, the next jail
+  (jid 51) was on epair0a, which the rules of jid 50 matched, and `crate
+  clean` deleted bind 29998 and left pipes 19998 and 19999. With it
+  (bfa6984): no rule and no pipe after `crate stop`; `crate clean -n`
+  names the bind and both pipes and deletes nothing; `crate clean`
+  deletes them and leaves pipe 19996, which rule 64000 uses. That run
+  goes through crated (`destroy_jail`). Not run on FreeBSD: the same on
+  a host without crated (crate's own teardown and stop), which a Linux
+  harness ran against a stand-in for ipfw(8), and a user's jail.
+
 ## [1.1.160] — 2026-12-25
 
 **`crate throttle` checks all it was given before it changes anything,

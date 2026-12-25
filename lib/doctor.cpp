@@ -27,6 +27,8 @@
 #include "run_gui_pure.h"
 #include "runtime_paths_pure.h"   // 1.1.41: per-user root for an unprivileged doctor
 #include "util.h"
+#include "throttle.h"   // 1.1.161
+#include "throttle_pure.h"
 #include "wayland_security_context.h"   // 1.1.78
 #include "zfs_ops.h"
 #include "err.h"
@@ -467,17 +469,18 @@ void checkIpfwReservedRanges(Report &r) {
   try {
     for (const auto &j : JailQuery::getAllJails(/*crateOnly=*/true)) runningJids.insert(j.jid);
   } catch (...) {}
+  // 1.1.161: the throttle's pipes too, and its binds by their pipe
+  const auto throttle = ThrottlePure::leftoversBut(out, Throttle::pipesText(), runningJids);
   const size_t orphanCount = AutoFwPure::pickOrphanIpfwRulesByJid(out, runningJids).size()
-                           + AutoFwPure::pickOrphanIpfwThrottleRulesByJid(out, runningJids).size();
+                           + throttle.rules.size() + throttle.pipes.size();
   if (orphanCount == 0) {
     r.checks.push_back(passCheck("network", "ipfw",
-      "no orphan rules in crate-reserved ranges (20000+, 40000+)"));
+      "no orphan rules or pipes in crate-reserved ranges (10000+, 20000+, 40000+)"));
   } else {
     std::ostringstream detail;
-    detail << orphanCount << " ipfw rule(s) in crate-reserved ranges "
+    detail << orphanCount << " ipfw rule(s) / dummynet pipe(s) in crate-reserved ranges "
               "without a matching running jail — likely stale from "
-              "a destroyed jail; clean with `ipfw delete <N>` or wait "
-              "for next `crate clean` to surface them";
+              "a destroyed jail; `crate clean` removes them";
     r.checks.push_back(warnCheck("network", "ipfw", detail.str()));
   }
 }

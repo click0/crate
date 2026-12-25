@@ -1,0 +1,33 @@
+// Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
+
+#pragma once
+
+//
+// 1.1.161: the throttle of a jail goes with the jail (lib/throttle.cpp).
+//
+// `crate throttle` leaves two bind rules and two dummynet pipes numbered
+// by the jid. Nothing took them away when the jail stopped: the rules
+// match by the name of the host half of the jail's epair, which the next
+// jail gets, so that one ran at the limit of a jail that was gone.
+//
+
+#include <set>
+#include <string>
+
+namespace Throttle {
+
+// The binds and pipes of the jail of that jid go, when the caller is root
+// and dummynet is loaded (without it there is nothing to take). Quiet,
+// and nothing is thrown: it is called where a jail is removed. Returns
+// how many rules and pipes it deleted.
+unsigned forgetJail(int jid);
+
+// `crate clean`: the binds and the pipes of every jid that is not in
+// `running`, out of `ipfwList` (`ipfw list`). Says what it does (dryRun:
+// what it would do) and returns how many it deleted.
+unsigned sweepGone(const std::string &ipfwList, const std::set<int> &running, bool dryRun);
+
+// `ipfw pipe show`, or "" when dummynet is not loaded
+std::string pipesText();
+
+}
