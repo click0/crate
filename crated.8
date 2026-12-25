@@ -755,6 +755,17 @@ leaves the owner registries whoever removed it; up to 1.1.142 root's
 and
 .Ar teardown_iface
 left the tenant's entry behind.
+Since 1.1.161
+.Ar destroy_jail
+also deletes the jail's
+.Cm crate throttle
+\(em its two
+.Xr ipfw 8
+bind rules and two
+.Xr dummynet 4
+pipes, numbered by the jid.
+They stayed, and the rules match by the name of the jail's epair, which
+the next jail gets.
 Since 1.1.146 one removed outside
 .Nm
 .Pq Ql ifconfig epairNa destroy
