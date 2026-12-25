@@ -35,6 +35,14 @@ MED, found by 1.1.158).**
 - A signal between two starts ends `crate run` with 128+N; it was killed
   by it.
 - `crate clean` removes the file a killed run left.
+- Checked on FreeBSD 14.4 in CI (the smoke check `stopagain`), first on
+  1.1.158, where each of these was seen: a command that exits with 7 on
+  SIGTERM, one that has to be killed, a stop between two starts, as root
+  and as a user; a command's own 143 and `crate restart` as root; the API
+  for a user's container. On Linux with the real restart code and a stand-in
+  for the run: signals between two starts, a stop while the jail is being
+  made, the file of a killed run. Not run on FreeBSD: those three, `crate
+  clean` of such a file, and the policy of a `crate restart`ed container.
 
 ## [1.1.158] — 2026-12-24
 
