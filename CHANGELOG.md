@@ -34,6 +34,16 @@ dummynet pipes of jails that are gone (TODO §7 LOW).**
 - Smoke: `pipesleft` (root's NAT-mode jail throttled and stopped; pipes
   and a bind of a jid that does not run, and a pipe in use by another
   rule, before `crate clean -n` and `crate clean`).
+- Verified in CI on FreeBSD 14.4. Before the fix (4e13abf): after `crate
+  stop` of jid 50 both rules and both pipes were there, the next jail
+  (jid 51) was on epair0a, which the rules of jid 50 matched, and `crate
+  clean` deleted bind 29998 and left pipes 19998 and 19999. With it
+  (bfa6984): no rule and no pipe after `crate stop`; `crate clean -n`
+  names the bind and both pipes and deletes nothing; `crate clean`
+  deletes them and leaves pipe 19996, which rule 64000 uses. That run
+  goes through crated (`destroy_jail`). Not run on FreeBSD: the same on
+  a host without crated (crate's own teardown and stop), which a Linux
+  harness ran against a stand-in for ipfw(8), and a user's jail.
 
 ## [1.1.160] — 2026-12-25
 
