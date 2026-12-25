@@ -421,19 +421,14 @@ The bhyve/VM track is in TODO2.
   last-wins. (plausible — yaml-cpp iteration semantics)
 * (LOW) locs.cpp:18-22 static initialiser calls getSysctlString; a
   throw there is std::terminate before main.
-* (LOW) `unless-stopped` == `always` in cli/main.cpp; no backoff
+* (LOW) `unless-stopped` == `always` (RestartPure::next); no backoff
   between restarts.
-* (MED, found by 1.1.158, by reading) `crate stop` does not stop a
-  container with `restart: always` or `unless-stopped`: it signals the
-  jail's processes, not `crate run`, and cli/main.cpp knows a stop only by
-  the exit code. A command that dies of SIGTERM gives 143 since 1.1.158
-  and is not restarted; one that handles SIGTERM and exits with 0, or had
-  to be killed (137), is. The other way round, a command that exits with
-  130 or 143 by itself is taken for stopped. `crate stop` has to tell
-  `crate run` (its pid is in the jail's name), or leave it a mark.
-* (LOW, found by 1.1.158) `crate restart` runs the container in the
-  foreground and drops its exit code (lifecycle.cpp, restartCrate): it
-  exits with 0 whatever the command gave.
+* (LOW, left open by 1.1.159) A container with a restart policy that has
+  no jail right now (between two starts, up to `delay` seconds) is stopped
+  by `crate stop <container>` of its own user only. crated's API and
+  control sockets answer 404 for it (findRouteJail, findNamed), and
+  `crate stack down` passes it over as "not running" (stack.cpp): stop it
+  again once it is up, or end its `crate run`.
 * (LOW, left open by 1.1.71) the `.local` key list (profile_pure.cpp
   forbiddenLocalKeys) is a deny list two levels deep: `run/user: root`,
   `firewall` (a default `allow`) and `options` details (`tor: {…}`,

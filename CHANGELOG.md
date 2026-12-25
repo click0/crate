@@ -6,6 +6,36 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.159] — 2026-12-25
+
+**`crate stop` ends a container with a `restart:` policy, and crated's
+`POST /containers/:name/stop` stops one that has no `/bin/kill` (TODO §7
+MED, found by 1.1.158).**
+
+- **`crate stop` did not always stop a container with `restart: always`,
+  `unless-stopped` or `on-failure`.** It signals the jail's processes, and
+  `crate run` knew a stop only by the exit status 130 or 143. A command
+  that handled SIGTERM and exited with something else, or had to be
+  killed, was started again. A run with a policy now keeps a file beside
+  its jail directory, `jail-<name>-<hex>.restart`, which `crate stop`
+  removes first of all; without it the run starts nothing more.
+- Between two starts there was no jail, and `crate stop` answered "not
+  found". Now it ends the run, by the container's name and for its own
+  user. So it does while the next jail is still being made.
+- **`POST /api/v1/containers/:name/stop` answered `"stopped":true` and
+  stopped nothing** unless the jail had a `/bin/kill`, which a crate
+  seldom has. It now stops a container as `crate stop` does, and answers
+  500 when the container is still there. `forced` is gone from the answer.
+  `crate migrate` stops the old container this way.
+- `crate restart` exits with the status of the container it starts, and
+  keeps its restart policy. It exited with 0 and started it only once,
+  while the old `crate run` could start the container a second time.
+- A command that exits with 130 or 143 by itself is no longer taken for
+  stopped. A `crate run` that got SIGHUP is, as with SIGINT and SIGTERM.
+- A signal between two starts ends `crate run` with 128+N; it was killed
+  by it.
+- `crate clean` removes the file a killed run left.
+
 ## [1.1.158] — 2026-12-24
 
 **A command that exits with 126 in the jail runs once, and `crate run`

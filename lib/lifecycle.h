@@ -20,4 +20,4 @@ class Args;
 bool statsCrate(const Args &args);
 bool logsCrate(const Args &args);
 bool stopCrate(const Args &args);
-bool restartCrate(const Args &args);
+bool restartCrate(const Args &args, int &outReturnCode);   // 1.1.159: of the new run

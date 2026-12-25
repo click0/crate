@@ -9,15 +9,14 @@
 #include "audit.h"
 #include "commands.h"
 #include "profile.h"   // 1.1.59: `crate run <profile>`, --template merge persisted
+#include "restart.h"   // 1.1.159
 #include "net_env.h"   // 1.1.116: proxy / TLS variables kept for fetch(1) and pkg(8)
 
 #include <rang.hpp>
-#include <yaml-cpp/yaml.h>
 
 #include <paths.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <signal.h>   // 1.1.46: SIGINT/SIGTERM in the restart loop
 #include <sys/stat.h>
 
 #include <iostream>
@@ -190,15 +189,6 @@ static int mainGuarded(int argc, char** argv) {
       Util::Fs::rmdirHier(tmpDir);
     break;
   } case CmdRun: {
-    // Extract restart policy from the crate spec (if any) before running.
-    // The spec is inside the .crate archive at +CRATE.SPEC — extract it
-    // via a lightweight tar pipe without unpacking the whole archive.
-    // For --warm-base runs there is no .crate file; the restart policy
-    // (if any) lives in the cloned dataset's +CRATE.SPEC and is honoured
-    // by lib/run.cpp once the clone is mounted, but not by this outer
-    // restart loop. Operators wanting outer-loop restart should run the
-    // jail under a daemon (rc.d) wrapper instead.
-    //
     // 1.1.59: `crate run <profile>` resolves to an ordinary -f run on the
     // .crate built from the profile (+ its .local) under
     // ~/.local/share/crate/profiles/ (lib/profile.cpp). Everything below,
@@ -209,88 +199,8 @@ static int mainGuarded(int argc, char** argv) {
     if (!args.runProfile.empty())
       runArgs.runCrateFile = Profile::resolveForRun(args);
 
-    std::unique_ptr<Spec::RestartPolicy> restartPolicy;
-    if (!runArgs.runCrateFile.empty()) try {
-      auto specYaml = Util::execCommandGetOutput(
-        {"/usr/bin/tar", "xf", runArgs.runCrateFile, "-O", "+CRATE.SPEC"},
-        "extract spec for restart policy");
-      auto specNode = YAML::Load(specYaml);
-      if (specNode["restart"] || specNode["restart_policy"]) {
-        auto key = specNode["restart"] ? "restart" : "restart_policy";
-        restartPolicy = std::make_unique<Spec::RestartPolicy>();
-        if (specNode[key].IsScalar()) {
-          restartPolicy->policy = specNode[key].as<std::string>();
-        } else if (specNode[key].IsMap()) {
-          if (specNode[key]["policy"])
-            restartPolicy->policy = specNode[key]["policy"].as<std::string>();
-          if (specNode[key]["max_retries"])
-            restartPolicy->maxRetries = specNode[key]["max_retries"].as<unsigned>();
-          if (specNode[key]["delay"])
-            restartPolicy->delaySec = specNode[key]["delay"].as<unsigned>();
-        }
-        // 1.1.46: the embedded spec was validated at create time, but an
-        // older .crate may carry a typo — say so instead of "run once".
-        const auto &pol = restartPolicy->policy;
-        if (pol != "no" && pol != "on-failure" && pol != "always" && pol != "unless-stopped") {
-          std::cerr << rang::fg::yellow << "restart policy '" << pol
-                    << "' is not one of no/on-failure/always/unless-stopped — treating as 'no'"
-                    << rang::style::reset << std::endl;
-          restartPolicy->policy = "no";
-        }
-        if (restartPolicy->delaySec == 0) restartPolicy->delaySec = 1;   // never a tight loop
-      }
-    } catch (...) {
-      // If spec extraction fails, no restart policy — run once.
-    }
-
-    unsigned attempt = 0;
-    for (;;) {
-      attempt++;
-      succ = runCrate(runArgs, argc - numArgsProcessed, argv + numArgsProcessed, returnCode);
-
-      if (!restartPolicy || restartPolicy->policy == "no")
-        break;
-
-      // 1.1.46: a run that ended because WE were signalled (Ctrl-C,
-      // `crate stop`, service stop) must not be restarted — runCrate
-      // reports that as 128+signal (lib/run.cpp). The comment below
-      // always promised this; the check was missing, so `restart:
-      // always` looped forever after Ctrl-C.
-      if (returnCode == 128 + SIGINT || returnCode == 128 + SIGTERM) {
-        std::cerr << rang::fg::yellow << "restart policy (" << restartPolicy->policy
-                  << "): stopped by signal, not restarting" << rang::style::reset << std::endl;
-        break;
-      }
-
-      // "always" restarts on any exit (except explicit crate stop via SIGTERM)
-      // "on-failure" restarts only on non-zero exit
-      bool shouldRestart = false;
-      if (restartPolicy->policy == "always") {
-        shouldRestart = true;
-      } else if (restartPolicy->policy == "on-failure") {
-        shouldRestart = (returnCode != 0);
-      } else if (restartPolicy->policy == "unless-stopped") {
-        shouldRestart = true;
-      }
-
-      if (!shouldRestart)
-        break;
-
-      if (attempt > restartPolicy->maxRetries) {
-        std::cerr << rang::fg::yellow << "restart policy: max retries ("
-                  << restartPolicy->maxRetries << ") reached, giving up"
-                  << rang::style::reset << std::endl;
-        break;
-      }
-
-      std::cerr << rang::fg::yellow << "restart policy (" << restartPolicy->policy
-                << "): restarting container (attempt " << attempt
-                << "/" << restartPolicy->maxRetries << ") in "
-                << restartPolicy->delaySec << "s..."
-                << rang::style::reset << std::endl;
-
-      ::sleep(restartPolicy->delaySec);
-    }
+    // 1.1.159: with the restart policy of the .crate (lib/restart.cpp)
+    succ = Restart::runWithPolicy(runArgs, argc - numArgsProcessed, argv + numArgsProcessed, returnCode);
     break;
   } case CmdValidate: {
     succ = validateCrateSpec(args);
@@ -332,7 +242,7 @@ static int mainGuarded(int argc, char** argv) {
     succ = stopCrate(args);
     break;
   } case CmdRestart: {
-    succ = restartCrate(args);
+    succ = restartCrate(args, returnCode);
     break;
   } case CmdTop: {
     succ = topCrate(args);

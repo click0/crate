@@ -251,6 +251,12 @@ shows the jail's
 .It Cm stop Ar target
 Stop a running container
 .Pq SIGTERM, then the jail is removed .
+Since 1.1.159 its
+.Cm crate run
+does not start it again, whatever
+.Sy restart
+policy it has and however the command ended, and a container that waits
+between two starts is stopped too, by its name and by its own user.
 .It Cm restart Ar target
 Stop and start again from the recorded
 .Pa .crate
@@ -1876,11 +1882,24 @@ Either the policy name or a map.
 or
 .Cm unless-stopped .
 .Cm crate run
-stops restarting after
-.Dv SIGINT
-or
+stops restarting in every policy after
+.Cm crate stop
+and when it gets
+.Dv SIGINT ,
 .Dv SIGTERM
-in every policy.
+or
+.Dv SIGHUP
+itself.
+The exit status of the application does not tell a stop: one that exits
+with 143 by itself is started again.
+.Pq Before 1.1.159 it did , and an application that handled Dv SIGTERM No was started again after Cm crate stop .
+While
+.Cm crate run
+may start the container again, a file beside its jail directory,
+.Pa /var/run/crate/<uid>/jail-<name>-<hex>.restart ,
+says so;
+.Cm crate stop
+removes it.
 .It Sy restart/policy
 The policy name.
 .It Sy restart/max_retries

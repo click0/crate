@@ -55,6 +55,7 @@
 #include "passwd_pure.h"      // 1.1.64: run/user account lookup
 #include "status_fd.h"        // 1.1.65: --status-fd lifecycle stream
 #include "dir_lock.h"         // 1.1.69: the jail directory is locked against `crate clean`
+#include "restart.h"          // 1.1.159: the mark of a run with a restart policy
 #include "privacy_pure.h"     // 1.1.67: privacy/hostid, privacy/hostname
 #include "status_pure.h"
 #include "fs_beneath.h"       // 1.1.76: writes into the tree never follow its symlinks
@@ -362,19 +363,19 @@ static const char *netModeName(const Spec::NetOptDetails *n) {
 // interface
 //
 static bool runCrateInner(const Args &args, int argc, char** argv, int &outReturnCode,
-                          StatusFd::Writer &status);
+                          StatusFd::Writer &status, Restart::Run *run);
 
 // 1.1.65: the --status-fd stream wraps the whole run: `started` before
 // anything, and after runCrateInner returned or threw — i.e. after every
 // RunAtEnd has run — `failed` (with the error) and `teardown_done`.
-bool runCrate(const Args &args, int argc, char** argv, int &outReturnCode) {
+bool runCrate(const Args &args, int argc, char** argv, int &outReturnCode, Restart::Run *run) {
   StatusFd::Writer status(args.runStatusFd);
   if (auto e = status.open(); !e.empty())
     ERR(e)
   status.emit(StatusPure::kStarted, {StatusPure::num("pid", (long long)::getpid())});
   bool ok = false;
   try {
-    ok = runCrateInner(args, argc, argv, outReturnCode, status);
+    ok = runCrateInner(args, argc, argv, outReturnCode, status, run);
   } catch (const std::exception &e) {
     status.emit(StatusPure::kFailed, {StatusPure::str("error", e.what())});
     status.emit(StatusPure::kTeardownDone);
@@ -385,7 +386,7 @@ bool runCrate(const Args &args, int argc, char** argv, int &outReturnCode) {
 }
 
 static bool runCrateInner(const Args &args, int argc, char** argv, int &outReturnCode,
-                          StatusFd::Writer &status) {
+                          StatusFd::Writer &status, Restart::Run *run) {
   LOG("'run' command is invoked, " << argc << " arguments are provided")
 
   // Install signal handlers so SIGINT/SIGTERM don't kill the process immediately.
@@ -706,6 +707,12 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   }
   if (!warmBase)
     jailDirLock.acquire(jailPath);
+  // 1.1.159: what `crate stop` takes away, for the run not to start the
+  // container again; it may have done so since the start before
+  if (run && !run->mark.set(jailPath)) {
+    LOG("`crate stop` came between two starts")
+    return true;
+  }
   // 1.1.110: the upper layer of an ephemeral unionfs cow goes after the
   // overlay is unmounted — declared before `mounts`, which unmounts it
   // (and after the lock it drops first)
@@ -1442,6 +1449,11 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   jailLimits.securelevel = RunPure::effectiveJailLimit(spec.securelevel, Config::get().securelevel);
   jailLimits.childrenMax = RunPure::effectiveJailLimit(spec.childrenMax, Config::get().childrenMax);
 
+  // 1.1.159: stopped while there was no jail yet
+  if (run && run->mark.taken()) {
+    LOG("`crate stop` came before the jail was made")
+    return true;
+  }
   auto jailInfo = RunJail::createJail(spec, jailPath, jailXname, args.logProgress, identity, jailLimits);
   int jid = jailInfo.jid;
   hookJid = jid;   // 1.1.75: scripts from here on run inside the jail
@@ -3094,6 +3106,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     LOG("interrupted by signal " << g_signalReceived << ", skipping post-exec, cleaning up")
     returnCode = 128 + g_signalReceived;
     exitReason = STR("interrupted by signal " << g_signalReceived);
+    if (run) run->signal = g_signalReceived;   // 1.1.159
   }
   if (consoleLog)   // 1.1.111
     consoleLog->write(ConsoleLogPure::endMarker(::time(nullptr), nameComponent, returnCode, exitReason));

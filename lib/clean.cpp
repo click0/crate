@@ -20,6 +20,7 @@
 #include "pathnames.h"
 #include "pfctl_ops.h"
 #include "spec_registry.h"
+#include "restart.h"    // 1.1.159: the marks of killed runs
 #include "dir_lock.h"   // 1.1.69: skip directories a run/create holds
 #include "run_pure.h"   // 1.1.72: jailXnamePid
 #include "cow.h"        // 1.1.110: a killed run's persistent cow state
@@ -399,6 +400,16 @@ bool cleanCrates(const Args &args) {
         if (name.find("jail-") != 0 && name.find("chroot-create-") != 0) continue;
         auto fullPath = jailDir + "/" + name;
         struct stat sb;
+        // 1.1.159: the mark of a killed run with a restart policy
+        if (Restart::isLeft(fullPath)) {
+          if (dryRun) {
+            std::cout << "  [dry-run] would remove: " << fullPath << std::endl;
+          } else if (::unlink(fullPath.c_str()) == 0) {
+            std::cout << "  removing: " << fullPath << std::endl;
+            cleaned++;
+          }
+          continue;
+        }
         if (::stat(fullPath.c_str(), &sb) != 0 || !S_ISDIR(sb.st_mode))
           continue;
         // Check if this directory is a running jail root
