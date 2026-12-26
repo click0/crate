@@ -43,6 +43,16 @@ the check found behind it).**
   what 500 KB take at 1 Mbit/s each way). `pipesleft` now runs `crate
   clean` beside a throttled jail that runs, with a rule of the
   operator's at the binds' number.
+- Checked in CI on FreeBSD 14.4. Before the fix: `reproduced
+  (thrpolicy): root:reaches-the-host user:reaches-the-host
+  user:sends-as-anyone`. With it: both jails "behind its firewall";
+  500 KB at 1 Mbit/s take 5 s out of the jail and 4 s into it (0 s
+  without a limit); `crate clean` beside a running throttled jail took
+  the leftover binds (29998, and one at 64999) and their pipes, and left
+  the running jail's binds, the operator's `count` rule at 64999 and
+  pipe 19996. Not run: a stack's `network_policy` with a throttled
+  jail, two throttles changed at the same moment (the lock), a layout
+  moved with `CRATE_IPFW_RULE_BASE_OUT`.
 
 ## [1.1.161] — 2026-12-25
 
