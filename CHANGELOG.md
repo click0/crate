@@ -26,8 +26,8 @@ the check found behind it).**
   and `ipfw delete N` takes every rule numbered N. The throttle has no
   number in that range any more.
 - The binds of every jail share the number: one jail's go by deleting it
-  and putting the others — and anything else there — back
-  (`IpfwOps::deleteRuleKeeping`), under a lock that `crate throttle`, a
+  and putting the others — and anything else there — back,
+  under a lock that `crate throttle`, a
   jail's teardown, crated and `crate clean` hold from before they list
   the rules (`/var/run/crate/throttle.lock`). A bind that is there as
   wanted is left alone when a limit changes.

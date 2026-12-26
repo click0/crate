@@ -30,6 +30,7 @@
 #include <iostream>
 #include <memory>
 #include <set>
+#include <sstream>
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -98,12 +99,28 @@ unsigned dropLeftovers(const ThrottlePure::Leftovers &left, unsigned rule) {
     n++;
   }
   if (!left.binds.empty()) {
+    // The number goes, and what else had it is put back, each on its
+    // own: one that ipfw(8) does not take again is named, and the rest
+    // still return (IpfwOps::deleteRuleKeeping stops at the first, and
+    // its `ipfw add` prints every rule).
     try {
-      IpfwOps::deleteRuleKeeping(rule, left.others);
+      IpfwOps::deleteRule(rule);
       n += left.binds.size();
     } catch (const std::exception &e) {
       std::cerr << rang::fg::yellow << "throttle: ipfw rule " << rule << ": " << e.what()
                 << rang::style::reset << std::endl;
+      return n;
+    }
+    for (const auto &o : left.others) {
+      std::vector<std::string> argv = {CRATE_PATH_IPFW, "-q", "add", std::to_string(rule)};
+      std::istringstream words(o);
+      for (std::string w; words >> w;) argv.push_back(w);
+      try {
+        Util::execCommand(argv, "ipfw add (put back)");
+      } catch (const std::exception &e) {
+        std::cerr << rang::fg::yellow << "throttle: ipfw rule '" << rule << " " << o
+                  << "' was not put back: " << e.what() << rang::style::reset << std::endl;
+      }
     }
   }
   for (auto p : left.pipes) {

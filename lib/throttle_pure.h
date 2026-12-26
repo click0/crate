@@ -137,8 +137,7 @@ std::string planFor(const ThrottleSpec &s, bool clear, bool show, Plan &out);
 // is also the IN rule of firewall slot 1000 up; anything else at those
 // numbers is not crate's). The binds share `bindRule`, and `ipfw delete N`
 // takes every rule numbered N: those that go are `binds`, and what else
-// is at that number is `others`, to be put back (IpfwOps::
-// deleteRuleKeeping). A pipe of crate's range that some other rule hands
+// is at that number is `others`, to be put back. A pipe of crate's range that some other rule hands
 // packets to is the operator's, and is `kept`.
 struct Leftovers {
   std::vector<unsigned> rules;       // binds of the old layout: `ipfw delete N` each
