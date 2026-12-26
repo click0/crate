@@ -22,6 +22,12 @@ namespace Throttle {
 // how many rules and pipes it deleted.
 unsigned forgetJail(int jid);
 
+// 1.1.163: what an earlier interface of that name left — called where an
+// epair is created, for its host half. A jail removed by hand
+// (`jail -r`) keeps its binds, and they would shape the jail that gets
+// an interface of the same name. Quiet, nothing thrown; how many went.
+unsigned forgetIface(const std::string &iface);
+
 // `crate clean`: the binds and the pipes of every jid that is not in
 // `running`. Says what it does (dryRun: what it would do) and returns how
 // many it deleted. 1.1.162: it lists the rules itself, under the lock the
@@ -30,7 +36,8 @@ unsigned sweepGone(const std::set<int> &running, bool dryRun);
 // The rule number the binds have (1.1.162), 0 when the layout has none.
 unsigned bindRuleNumber();
 
-// `ipfw pipe show`, or "" when dummynet is not loaded
+// `ipfw pipe show` and (1.1.163) `ipfw queue show`, or "" when dummynet
+// is not loaded
 std::string pipesText();
 
 }

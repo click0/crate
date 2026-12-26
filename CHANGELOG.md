@@ -6,6 +6,50 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.163] — 2026-12-26
+
+**The throttle of a jail removed by hand does not shape the next jail;
+`crate clean` does not take "the jails cannot be listed" for "no jail
+runs" (TODO §3 LOW, what 1.1.161 left open).**
+
+- **A jail removed by hand left its throttle to the next one.** A jail
+  crate or crated removes takes its bind rules and pipes with it
+  (1.1.161); one removed with `jail -r` keeps them, and the rules name
+  the host half of its epair. Once that epair was destroyed, the next
+  jail got an interface of the same name and ran at the dead jail's
+  limits. Where an epair is created — `crate run` as root, crated's
+  `create_epair` — the binds that name the new interface go now, with
+  their pipes when no other rule uses them (`Throttle::forgetIface`,
+  `ThrottlePure::leftoversOfIface`): an interface that was just created
+  is nobody's yet.
+- **`crate clean` with jails that cannot be listed.**
+  `JailQuery::getAllJails` returned an empty list, without an error,
+  when the kernel refused the query and jls(8) failed too, and every
+  step of `crate clean` read that as "no jail runs": the directories,
+  mounts, firewall rules, NAT instances and pipes of every running jail
+  were left-overs. `getAllJails` says now whether the list is complete
+  (the walk ending on anything but ENOENT, as jls(8) reads it, is not);
+  `crate clean` stops before it deletes anything, and `crate doctor`'s
+  ipfw check says that it cannot tell.
+- **A queue of the operator's on a pipe of crate's range**
+  (`ipfw queue N config pipe P`, P in 10000..19999): no rule names the
+  pipe, so `crate clean` and a jail's teardown deleted it under the
+  queue. `ipfw queue show` is read too, and such a pipe is kept and
+  named.
+- A pipe is also kept when a bind that stays still uses it (a jail with
+  two epairs, one of them replaced).
+- Smoke: `thrstale` (a throttled jail's run killed, the jail and its
+  epair removed by hand, the next run; `crate clean` with a queue on
+  pipe 19994).
+- Checked in CI on FreeBSD 14.4. Before the fix: `reproduced
+  (thrstale): shapes-the-next-jail its-pipes-stay
+  clean-takes-a-pipe-under-a-queue`. With it: the next jail on epair0a
+  has no bind and no pipe of the jail before, and `crate clean` names
+  pipe 19994 and leaves it under queue 5. The path there is crated's
+  `create_epair`. Not run on FreeBSD: `crate run` creating the epair
+  itself (a host without crated), and a jail list that cannot be read —
+  the smoke shows only that `crate clean` still works when it can.
+
 ## [1.1.162] — 2026-12-26
 
 **A throttled jail stays behind its firewall: the rules of `crate

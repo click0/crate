@@ -631,14 +631,17 @@ The bhyve/VM track is in TODO2.
   ipfw's own lines; there is no -j form.
 * (LOW) clean.cpp:97-98 iface-record liveness uses
   path.find(name) substring match. (comment fixed in 1.1.48)
-* (LOW, left open by 1.1.161) a jail's throttle goes with the jail where
-  crate or crated removes it; a jail removed by hand (`jail -r`) keeps
-  its rules and pipes until `crate clean`. `crate clean` and `crate
-  doctor` take "no jail could be listed" for "no jail runs" when the
-  listing fails without an error (JailQuery's jls fallback), and the NAT
-  instances and auto-fw rules are judged by that list too. A dummynet
-  queue (`ipfw queue N config pipe P`) of the operator's on a pipe of
-  crate's range is not seen as a use of that pipe.
+* (LOW, left open by 1.1.163) JailQuery::getAllJails says when the jails
+  could not be listed (`complete`), and `crate clean` and `crate
+  doctor`'s ipfw check ask. The other callers still take such a list
+  for "no jail runs": crated's per-user jail count (a quota that then
+  counts none), `crate list` / `top` / the API's container list (shown
+  empty), inter_dns (the zone rewritten without the jails), stack.cpp
+  (a stack's jails "not running"). A jail removed by hand keeps its
+  throttle binds when they are by address (a jail with ip4 and no vnet):
+  only binds by interface go when an epair of that name is created, and
+  the pipes of a jail removed by hand stay until `crate clean` when no
+  epair of that name follows.
 * (LOW) import.cpp: outFile == archivePath is a raw string compare, so
   `-o foo.crate` on ./foo.crate is not taken for "validate only" and
   ends in "already exists" (the output is a new file since 1.1.77);

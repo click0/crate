@@ -1005,6 +1005,11 @@ DispatchResult handleCreateEpair(const PrivOpsPure::CreateEpairReq &r, uint32_t 
     return {500, PrivOpsWirePure::formatHandlerError("ifconfig_failed",
                                                      e.what())};
   }
+  // 1.1.163: a throttle bind that names the new interface is of a jail
+  // removed by hand, whose epair had this name — it would shape this one
+  if (unsigned n = Throttle::forgetIface(pair.first))
+    std::cerr << "privops: " << pair.first << " is new; " << n
+              << " ipfw rule(s) / pipe(s) of the throttle of an earlier " << pair.first << " removed" << std::endl;
   // 1.1.135: recorded here, under the quota's lock (the dispatcher's
   // record after the reply came too late for a request running alongside)
   if (perUser) recordEpairOwner(pair.first, pair.second, uid);

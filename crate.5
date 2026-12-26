@@ -157,7 +157,14 @@ that outlived its jail the bind rules go, and since 1.1.161 the
 pipes too
 .Pq 10000 to 19999 ;
 a pipe of that range that a rule of the operator's hands packets to
-stays, and is named.
+stays, and is named \(em and since 1.1.163 one that a queue of the
+operator's is on
+.Pq Cm ipfw queue Ar N Cm config pipe Ar P .
+What is left over is told by the jails that run: since 1.1.163
+.Cm clean
+stops, and deletes nothing, when the jails cannot be listed.
+Before that a list that could not be read was an empty one, and the
+directories, rules and pipes of every running jail were left-overs.
 The ZFS clone of a
 .Cm run Fl -warm-base
 that was killed before its teardown is destroyed the way the run would
@@ -483,6 +490,16 @@ and the rules match by the name of the jail's
 .Xr epair 4 ,
 which the next jail gets: that one ran at the limit of a jail that was
 gone.
+A jail removed by hand
+.Pq Cm jail -r
+keeps its rules and pipes until
+.Cm crate clean ;
+since 1.1.163 a rule that names an epair goes when
+.Nm
+or
+.Xr crated 8
+creates an epair of that name, so the jail that gets it is not shaped by
+them.
 A vnet jail \(em every networked crate jail \(em is shaped on the host
 half of its epair
 .Pq since 1.1.105 ;

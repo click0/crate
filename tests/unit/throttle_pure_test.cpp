@@ -489,6 +489,98 @@ ATF_TEST_CASE_BODY(leftovers_of_jails_that_are_gone) {
   ATF_REQUIRE_EQ(buildPipeShowAllArgv().size(), (size_t)3);
 }
 
+// 1.1.163: the binds that name an interface (one that was just created:
+// they are of a jail whose interface had the name before), and a pipe a
+// queue of the operator's is on
+ATF_TEST_CASE_WITHOUT_HEAD(leftovers_of_an_interface_and_pipes_under_queues);
+ATF_TEST_CASE_BODY(leftovers_of_an_interface_and_pipes_under_queues) {
+  using namespace ThrottlePure;
+  const unsigned B = 64999;
+  const std::string rules =
+    "20020 pipe 10020 ip from any to any out xmit epair0a\n"   // jid 10, the layout before
+    "20021 pipe 10021 ip from any to any in recv epair0a\n"
+    "00700 pipe 10031 ip from any to any via epair0a\n"        // not a bind: stays
+    "64999 pipe 10010 ip from any to any out xmit epair0a\n"   // jid 5
+    "64999 pipe 10011 ip from any to any in recv epair0a\n"
+    "64999 pipe 10010 ip from any to any out xmit epair7a\n"   // jid 5's second interface
+    "64999 pipe 10030 ip from any to any out xmit epair0a\n"   // jid 15; its other pipe is rule 700's
+    "64999 pipe 10031 ip from any to any in recv epair0a\n"
+    "64999 count ip from any to any via epair0a\n"             // the operator's
+    "64999 pipe 10060 ip from any to any out xmit epair10a\n"  // jid 30: epair10a is not epair0a
+    "64999 pipe 10061 ip from 10.0.0.9 to any out\n"
+    "65535 deny ip from any to any\n";
+  const std::string pipes =
+    "10010:  10.000 Mbit/s    0 ms burst 0 \n"
+    "q141082  50 sl. 0 flows (1 buckets) sched 75546 weight 0 lmax 0 pri 0 droptail\n"
+    " sched 75546 type FIFO flags 0x0 0 buckets 0 active\n"
+    "10011:   5.000 Mbit/s    0 ms burst 0 \n"
+    "10020:   1.000 Mbit/s    0 ms burst 0 \n"
+    "10021:   1.000 Mbit/s    0 ms burst 0 \n"
+    "10030:   1.000 Mbit/s    0 ms burst 0 \n"
+    "10031:   1.000 Mbit/s    0 ms burst 0 \n"
+    "10060:   1.000 Mbit/s    0 ms burst 0 \n"
+    "10061:   1.000 Mbit/s    0 ms burst 0 \n";
+  auto left = leftoversOfIface(rules, pipes, "epair0a", B);
+  ATF_REQUIRE_EQ(left.rules.size(), (size_t)2);
+  ATF_REQUIRE_EQ(left.rules[0], 20020u);
+  ATF_REQUIRE_EQ(left.rules[1], 20021u);
+  ATF_REQUIRE_EQ(left.binds.size(), (size_t)4);
+  ATF_REQUIRE_EQ(left.binds[0], std::string("pipe 10010 ip from any to any out xmit epair0a"));
+  ATF_REQUIRE_EQ(left.binds[3], std::string("pipe 10031 ip from any to any in recv epair0a"));
+  // what stays at the number: the other interface's bind, the operator's
+  // rule, another jail's binds
+  ATF_REQUIRE_EQ(left.others.size(), (size_t)4);
+  ATF_REQUIRE_EQ(left.others[0], std::string("pipe 10010 ip from any to any out xmit epair7a"));
+  ATF_REQUIRE_EQ(left.others[1], std::string("count ip from any to any via epair0a"));
+  ATF_REQUIRE_EQ(left.others[2], std::string("pipe 10060 ip from any to any out xmit epair10a"));
+  // pipe 10010 is still bound to epair7a, 10031 is rule 700's: kept
+  ATF_REQUIRE_EQ(left.pipes.size(), (size_t)4);
+  ATF_REQUIRE_EQ(left.pipes[0], 10011u);
+  ATF_REQUIRE_EQ(left.pipes[1], 10020u);
+  ATF_REQUIRE_EQ(left.pipes[2], 10021u);
+  ATF_REQUIRE_EQ(left.pipes[3], 10030u);
+  ATF_REQUIRE_EQ(left.kept.size(), (size_t)2);
+  ATF_REQUIRE_EQ(left.kept[0], 10010u);
+  ATF_REQUIRE_EQ(left.kept[1], 10031u);
+  // an interface no bind names, a name that is only the start of one, none
+  ATF_REQUIRE(leftoversOfIface(rules, pipes, "epair3a", B).empty());
+  ATF_REQUIRE(leftoversOfIface(rules, pipes, "epair1", B).empty());
+  ATF_REQUIRE(leftoversOfIface(rules, pipes, "epair", B).empty());
+  ATF_REQUIRE(leftoversOfIface(rules, pipes, "", B).empty());
+  ATF_REQUIRE(leftoversOfIface(rules, pipes, "any", B).empty());
+  left = leftoversOfIface(rules, pipes, "epair10a", B);
+  ATF_REQUIRE_EQ(left.binds.size(), (size_t)1);
+  ATF_REQUIRE_EQ(left.pipes.size(), (size_t)1);
+  ATF_REQUIRE_EQ(left.pipes[0], 10060u);   // 10061 is bound by address: not this interface's
+  ATF_REQUIRE(left.kept.empty());
+
+  // a queue on a pipe of crate's range: `ipfw queue show` after the pipes
+  const std::string queues =
+    "q00005  50 sl. 0 flows (1 buckets) sched 10020 weight 1 lmax 0 pri 0 droptail\n"
+    "q00006  50 sl. 0 flows (1 buckets) sched 7 weight 1 lmax 0 pri 0 droptail\n"
+    "q00007  50 sl. 0 flows (1 buckets) sched 10061 weight 3 lmax 0 pri 0 droptail\n"
+    "quux sched 10021\n";                                       // no queue's line
+  left = leftoversOfJail(rules, pipes + "\n" + queues, 10, B);
+  ATF_REQUIRE_EQ(left.rules.size(), (size_t)2);                 // the binds go all the same
+  ATF_REQUIRE_EQ(left.pipes.size(), (size_t)1);
+  ATF_REQUIRE_EQ(left.pipes[0], 10021u);
+  ATF_REQUIRE_EQ(left.kept.size(), (size_t)1);
+  ATF_REQUIRE_EQ(left.kept[0], 10020u);
+  left = leftoversBut(rules, pipes + "\n" + queues, {5, 15}, B);
+  ATF_REQUIRE_EQ(left.kept.size(), (size_t)2);
+  ATF_REQUIRE_EQ(left.kept[0], 10020u);
+  ATF_REQUIRE_EQ(left.kept[1], 10061u);
+  ATF_REQUIRE_EQ(left.pipes.size(), (size_t)2);
+  ATF_REQUIRE_EQ(left.pipes[0], 10021u);
+  ATF_REQUIRE_EQ(left.pipes[1], 10060u);
+  // a pipe's own queue line (its scheduler is the pipe's number + 65536) is no use of it
+  left = leftoversOfJail(rules, pipes, 5, B);
+  ATF_REQUIRE_EQ(left.pipes.size(), (size_t)2);
+  ATF_REQUIRE(left.kept.empty());
+  ATF_REQUIRE_EQ(buildQueueShowAllArgv().size(), (size_t)3);
+  ATF_REQUIRE_EQ(buildQueueShowAllArgv()[1], std::string("queue"));
+}
+
 // 1.1.162: the one number the binds have — after every slot's OUT rules
 ATF_TEST_CASE_WITHOUT_HEAD(bind_rule_is_the_last_of_the_out_range);
 ATF_TEST_CASE_BODY(bind_rule_is_the_last_of_the_out_range) {
@@ -508,6 +600,7 @@ ATF_TEST_CASE_BODY(bind_rule_is_the_last_of_the_out_range) {
 
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, leftovers_of_jails_that_are_gone);
+  ATF_ADD_TEST_CASE(tcs, leftovers_of_an_interface_and_pipes_under_queues);
   ATF_ADD_TEST_CASE(tcs, bind_rule_is_the_last_of_the_out_range);
   ATF_ADD_TEST_CASE(tcs, values_as_ipfw_reads_them);
   ATF_ADD_TEST_CASE(tcs, values_that_are_no_whole_number);

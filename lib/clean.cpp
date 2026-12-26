@@ -314,6 +314,18 @@ bool cleanCrates(const Args &args) {
   bool dryRun = args.cleanDryRun;
   unsigned cleaned = 0;
 
+  // 1.1.163: every step below takes what no jail that runs has. When the
+  // jails cannot be listed, that is everything: the directories, mounts,
+  // firewall rules and pipes of the jails that do run. (The list came
+  // back empty, without an error, and was read as "no jail runs".)
+  {
+    bool listed = true;
+    (void)JailQuery::getAllJails(/*crateOnly=*/false, &listed);
+    if (!listed)
+      ERR("the jails cannot be listed (jail_get(2) and jls(8) both failed): crate clean tells what is left "
+          "over by the jails that run, and deleted nothing")
+  }
+
   // 0. 1.1.151: first — what a jail held is free for the steps below
   try {
     cleanJails(dryRun, cleaned);
@@ -720,17 +732,15 @@ bool cleanCrates(const Args &args) {
     std::cout << "  ipfw is not loaded — nothing to scan" << std::endl;
   } else {
     // 1.1.161: when the jails cannot be listed, every rule here would look
-    // like one of a jail that is gone
+    // like one of a jail that is gone. 1.1.163: getAllJails says so now
+    // (it never threw); asked again here, the list may be minutes old.
     std::set<int> runningJids;
     bool jailsKnown = true;
-    try {
-      for (auto &j : JailQuery::getAllJails(/*crateOnly=*/true))
-        runningJids.insert(j.jid);
-    } catch (const std::exception &e) {
-      jailsKnown = false;
-      std::cerr << rang::fg::yellow << "  warning: cannot list the jails (" << e.what()
-                << ") — the ipfw rules are left alone" << rang::style::reset << std::endl;
-    }
+    for (auto &j : JailQuery::getAllJails(/*crateOnly=*/true, &jailsKnown))
+      runningJids.insert(j.jid);
+    if (!jailsKnown)
+      std::cerr << rang::fg::yellow << "  warning: cannot list the jails — the ipfw rules are left alone"
+                << rang::style::reset << std::endl;
 
     // 5a. orphan auto-fw rules (40000-range) + the throttle's binds
     // (20000-range) and pipes (10000-range; 1.1.161 — never swept before).
