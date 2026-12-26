@@ -702,7 +702,9 @@ bool cleanCrates(const Args &args) {
   // this section actually deletes them. Three reserved ranges:
   //
   //   10000..19999  dummynet PIPES (throttle, kPipeBase; swept since 1.1.161)
-  //   20000..29999  throttle RULES (per-jail pair from 0.7.7, kRuleBase)
+  //   20000..29999  throttle RULES up to 1.1.161 (a pair per jail); since
+  //                 1.1.162 every bind is at one number, the last of the
+  //                 OUT range (ThrottlePure::bindRuleFor)
   //   30000..39999  auto-fw NAT instances (per-jail from 0.8.0)
   //   40000..49999  auto-fw NAT-rule pointers (per-jail from 0.8.0)
   //
@@ -751,7 +753,7 @@ bool cleanCrates(const Args &args) {
       }
       // ThrottlePure::leftoversBut: a bind by its pipe, a pipe that no
       // rule of the operator's uses
-      cleaned += Throttle::sweepGone(out, runningJids, dryRun);
+      cleaned += Throttle::sweepGone(runningJids, dryRun);
     } catch (const std::exception &e) {
       std::cerr << rang::fg::yellow
                 << "  warning: ipfw -q list failed: " << e.what()

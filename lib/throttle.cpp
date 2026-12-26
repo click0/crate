@@ -16,6 +16,8 @@
 #include "args.h"
 #include "commands.h"
 #include "ipfw_ops.h"     // 1.1.160: present()
+#include "fw_lease_pure.h"   // 1.1.162: kMaxSlots
+#include "run_net.h"         // 1.1.162: ipfwLayout
 #include "jail_query.h"
 #include "throttle.h"
 #include "throttle_pure.h"
@@ -26,6 +28,14 @@
 #include <rang.hpp>
 
 #include <iostream>
+#include <memory>
+#include <set>
+#include <sstream>
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <string>
 #include <vector>
 
@@ -54,16 +64,64 @@ std::string rulesText() {
   }
 }
 
-// 1.1.161: what is deleted is what ThrottlePure::leftoversOfJail names —
-// a bind is the rule numbered for the jail whose action is its pipe (the
-// number alone is also the IN rule of a firewall slot past 999, and
-// `ipfw delete N` took that), and a pipe no other rule uses. Rules first
-// (they reference pipes), then pipes. Returns how many went.
-unsigned dropLeftovers(const ThrottlePure::Leftovers &left) {
+// 1.1.162: the rule number every bind has (ThrottlePure::bindRuleFor)
+unsigned bindRule() {
+  const auto l = RunNet::ipfwLayout();
+  return ThrottlePure::bindRuleFor(l.outBase, l.slotSize, (unsigned)FwLeasePure::kMaxSlots);
+}
+
+// 1.1.162: the binds share a rule number, and one that goes is deleted
+// with the others, which are put back: whoever changes the binds — crate
+// throttle, a jail's teardown, crated, crate clean — holds this lock from
+// before it lists the rules. Without it two of them would each put back
+// the other's list.
+struct BindLock {
+  int fd = -1;
+  BindLock() {
+    static const char *path = "/var/run/crate/throttle.lock";
+    ::mkdir("/var/run/crate", 0755);
+    fd = ::open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd >= 0) ::flock(fd, LOCK_EX);
+  }
+  ~BindLock() { if (fd >= 0) ::close(fd); }
+  BindLock(const BindLock &) = delete;
+  BindLock &operator=(const BindLock &) = delete;
+};
+
+// 1.1.161: what is deleted is what ThrottlePure::leftovers* names — the
+// binds by what they do, not by their number, and a pipe no other rule
+// uses. Rules first (they reference pipes), then pipes. Returns how many
+// went. The caller holds the BindLock.
+unsigned dropLeftovers(const ThrottlePure::Leftovers &left, unsigned rule) {
   unsigned n = 0;
-  for (auto r : left.rules) {
+  for (auto r : left.rules) {   // the layout before 1.1.162
     softDelete(ThrottlePure::buildRuleDeleteArgv(r), "ipfw delete (rule)");
     n++;
+  }
+  if (!left.binds.empty()) {
+    // The number goes, and what else had it is put back, each on its
+    // own: one that ipfw(8) does not take again is named, and the rest
+    // still return (IpfwOps::deleteRuleKeeping stops at the first, and
+    // its `ipfw add` prints every rule).
+    try {
+      IpfwOps::deleteRule(rule);
+      n += left.binds.size();
+    } catch (const std::exception &e) {
+      std::cerr << rang::fg::yellow << "throttle: ipfw rule " << rule << ": " << e.what()
+                << rang::style::reset << std::endl;
+      return n;
+    }
+    for (const auto &o : left.others) {
+      std::vector<std::string> argv = {CRATE_PATH_IPFW, "-q", "add", std::to_string(rule)};
+      std::istringstream words(o);
+      for (std::string w; words >> w;) argv.push_back(w);
+      try {
+        Util::execCommand(argv, "ipfw add (put back)");
+      } catch (const std::exception &e) {
+        std::cerr << rang::fg::yellow << "throttle: ipfw rule '" << rule << " " << o
+                  << "' was not put back: " << e.what() << rang::style::reset << std::endl;
+      }
+    }
   }
   for (auto p : left.pipes) {
     softDelete(ThrottlePure::buildPipeDeleteArgv(p), "ipfw pipe delete");
@@ -72,9 +130,9 @@ unsigned dropLeftovers(const ThrottlePure::Leftovers &left) {
   return n;
 }
 
-void clearJailThrottle(int jid) {
-  const auto left = ThrottlePure::leftoversOfJail(rulesText(), Throttle::pipesText(), jid);
-  dropLeftovers(left);
+void clearJailThrottle(int jid, unsigned rule) {
+  const auto left = ThrottlePure::leftoversOfJail(rulesText(), Throttle::pipesText(), jid, rule);
+  dropLeftovers(left, rule);
   for (auto p : left.kept)
     std::cerr << rang::fg::yellow << "throttle: pipe " << p << " is used by a rule that is not crate's; left"
               << rang::style::reset << std::endl;
@@ -90,9 +148,8 @@ struct BindTarget {
 
 void applyDirection(int jid, const BindTarget &target,
                     const std::string &rate, const std::string &burst,
-                    const std::string &queue, bool egress) {
+                    const std::string &queue, bool egress, unsigned rule) {
   auto pipeId = ThrottlePure::pipeIdForJail(jid, egress);
-  auto ruleId = ThrottlePure::ruleIdForJail(jid, egress);
 
   // 1.1.160: the pipe is configured where it is, and only then the rule
   // replaced. The rule and the pipe were deleted first, so a value ipfw(8)
@@ -107,18 +164,23 @@ void applyDirection(int jid, const BindTarget &target,
   Util::execCommand(
     ThrottlePure::buildPipeConfigArgv(pipeId, rate, burst, queue),
     "ipfw pipe config");
-  if (ThrottlePure::hasBind(rulesText(), ruleId))   // 1.1.161: the bind, not whatever has the number
-    softDelete(ThrottlePure::buildRuleDeleteArgv(ruleId), "ipfw delete (rule)");
-  if (!target.ip.empty()) {
-    Util::execCommand(
-      ThrottlePure::buildBindArgv(ruleId, pipeId, target.ip, egress),
-      "ipfw add (bind)");
-    return;
-  }
-  for (auto &iface : target.hostIfaces)
-    Util::execCommand(
-      ThrottlePure::buildBindIfaceArgv(ruleId, pipeId, iface, egress),
-      "ipfw add (bind)");
+
+  // 1.1.162: the binds, at the one number after every rule of crate's.
+  // Those that are there as wanted stay; any other of this pipe (another
+  // interface, the layout before) goes first.
+  std::vector<std::vector<std::string>> binds;
+  if (!target.ip.empty())
+    binds.push_back(ThrottlePure::buildBindArgv(rule, pipeId, target.ip, egress));
+  else
+    for (auto &iface : target.hostIfaces)
+      binds.push_back(ThrottlePure::buildBindIfaceArgv(rule, pipeId, iface, egress));
+  std::vector<std::string> wanted;
+  for (auto &b : binds) wanted.push_back(ThrottlePure::bindText(b));
+  const auto there = ThrottlePure::bindsOfPipe(rulesText(), pipeId, rule);
+  if (there.rules.empty() && there.binds == wanted) return;
+  dropLeftovers(there, rule);
+  for (auto &b : binds)
+    Util::execCommand(b, "ipfw add (bind)");
 }
 
 // 1.1.105: a vnet jail's epairs — "epair<N>b" in the jail, "epair<N>a" on
@@ -175,33 +237,32 @@ std::string Throttle::pipesText() {
   }
 }
 
+unsigned Throttle::bindRuleNumber() { return bindRule(); }
+
 unsigned Throttle::forgetJail(int jid) {
   try {
     if (::geteuid() != 0 || !ThrottlePure::validateJidForIds(jid).empty()) return 0;
-    const auto pipes = pipesText();   // "" without dummynet: no pipe was ever set
-    if (pipes.empty()) return 0;
-    return dropLeftovers(ThrottlePure::leftoversOfJail(rulesText(), pipes, jid));
+    if (!Util::kernelModuleIsLoaded("dummynet")) return 0;   // no pipe was ever set
+    const unsigned rule = bindRule();
+    BindLock lock;
+    return dropLeftovers(ThrottlePure::leftoversOfJail(rulesText(), pipesText(), jid, rule), rule);
   } catch (...) {
     return 0;
   }
 }
 
-unsigned Throttle::sweepGone(const std::string &ipfwList, const std::set<int> &running, bool dryRun) {
-  const auto left = ThrottlePure::leftoversBut(ipfwList, pipesText(), running);
-  unsigned n = 0;
-  for (auto r : left.rules) {
-    std::cout << (dryRun ? "  [dry-run] would delete" : "  deleting") << " ipfw throttle bind " << r << std::endl;
-    if (dryRun) continue;
-    softDelete(ThrottlePure::buildRuleDeleteArgv(r), "ipfw delete (rule)");
-    n++;
-  }
-  for (auto p : left.pipes) {
-    std::cout << (dryRun ? "  [dry-run] would delete" : "  deleting") << " dummynet pipe " << p
-              << " (the throttle of a jail that is gone)" << std::endl;
-    if (dryRun) continue;
-    softDelete(ThrottlePure::buildPipeDeleteArgv(p), "ipfw pipe delete");
-    n++;
-  }
+unsigned Throttle::sweepGone(const std::set<int> &running, bool dryRun) {
+  const unsigned rule = bindRule();
+  BindLock lock;   // 1.1.162: from before the rules are listed
+  const auto left = ThrottlePure::leftoversBut(rulesText(), pipesText(), running, rule);
+  const char *verb = dryRun ? "  [dry-run] would delete" : "  deleting";
+  for (auto r : left.rules)
+    std::cout << verb << " ipfw throttle bind " << r << std::endl;
+  for (auto &b : left.binds)
+    std::cout << verb << " ipfw throttle bind " << rule << " " << b << std::endl;
+  for (auto p : left.pipes)
+    std::cout << verb << " dummynet pipe " << p << " (the throttle of a jail that is gone)" << std::endl;
+  const unsigned n = dryRun ? 0 : dropLeftovers(left, rule);
   for (auto p : left.kept)
     std::cout << "  dummynet pipe " << p << " is in crate's range, and a rule that is not crate's uses it — left"
               << std::endl;
@@ -264,6 +325,13 @@ bool throttleCommand(const Args &args) {
     Util::ensureKernelModuleIsLoaded("dummynet");
   }
 
+  // 1.1.162: one number for every jail's binds; held while they change
+  const unsigned rule = plan.changes() ? bindRule() : 0;
+  if (plan.changes() && rule == 0)
+    ERR("the ipfw layout (CRATE_IPFW_RULE_BASE_OUT) leaves no rule number for the throttle below 65535")
+  std::unique_ptr<BindLock> lock;
+  if (plan.changes()) lock.reset(new BindLock);
+
   // --clear strips all throttle for the jail; rates given with it are set
   // after that, so `--clear --ingress R` leaves the ingress limit and no other.
   if (plan.clear) {
@@ -271,18 +339,18 @@ bool throttleCommand(const Args &args) {
               << "throttle: clearing pipes for jail " << jail->name
               << " (jid " << jail->jid << ")"
               << rang::style::reset << std::endl;
-    clearJailThrottle(jail->jid);
+    clearJailThrottle(jail->jid, rule);
   }
 
   // Apply per direction.
   if (plan.ingress)
     applyDirection(jail->jid, target,
                    spec.ingressRate, spec.ingressBurst, spec.queue,
-                   /*egress*/false);
+                   /*egress*/false, rule);
   if (plan.egress)
     applyDirection(jail->jid, target,
                    spec.egressRate, spec.egressBurst, spec.queue,
-                   /*egress*/true);
+                   /*egress*/true, rule);
 
   if (plan.show)
     showPipes(jail->jid);

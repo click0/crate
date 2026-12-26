@@ -470,9 +470,10 @@ void checkIpfwReservedRanges(Report &r) {
     for (const auto &j : JailQuery::getAllJails(/*crateOnly=*/true)) runningJids.insert(j.jid);
   } catch (...) {}
   // 1.1.161: the throttle's pipes too, and its binds by their pipe
-  const auto throttle = ThrottlePure::leftoversBut(out, Throttle::pipesText(), runningJids);
+  const auto throttle = ThrottlePure::leftoversBut(out, Throttle::pipesText(), runningJids,
+                                                   Throttle::bindRuleNumber());
   const size_t orphanCount = AutoFwPure::pickOrphanIpfwRulesByJid(out, runningJids).size()
-                           + throttle.rules.size() + throttle.pipes.size();
+                           + throttle.rules.size() + throttle.binds.size() + throttle.pipes.size();
   if (orphanCount == 0) {
     r.checks.push_back(passCheck("network", "ipfw",
       "no orphan rules or pipes in crate-reserved ranges (10000+, 20000+, 40000+)"));

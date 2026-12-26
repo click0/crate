@@ -370,22 +370,31 @@ ATF_TEST_CASE_BODY(values_that_are_no_whole_number) {
   ATF_REQUIRE(!validateQueue("1GB").empty());
 }
 
-// 1.1.161: what jails that are gone left
+// 1.1.161: what jails that are gone left. 1.1.162: the binds share one
+// rule number; those of the layout before are still told.
 ATF_TEST_CASE_WITHOUT_HEAD(leftovers_of_jails_that_are_gone);
 ATF_TEST_CASE_BODY(leftovers_of_jails_that_are_gone) {
   using namespace ThrottlePure;
+  const unsigned B = 64999;
   const std::string rules =
     "00100 allow ip from any to any via lo0\n"
-    "20010 pipe 10010 ip from any to any out xmit epair0a\n"   // jid 5
-    "20011 pipe 10011 ip from any to any in recv epair0a\n"
+    // the layout before 1.1.162
     "20020 pipe 10020 ip from any to any out xmit epair1a\n"   // jid 10
     "20021 pipe 10021 ip from any to any in recv epair1a\r\n"
-    // 1.1.128: firewall slot 1000's IN rule has a throttle's number
+    // 1.1.128: firewall slot 1000's IN rule has a throttle's old number
     "20001 nat 20001 tcp from any to 10.0.2.15 8080 in recv vtnet0\n"
-    // not crate's: another pipe at a bind's number, a bind's pipe elsewhere
+    // not crate's: another pipe at an old bind's number, a bind's pipe elsewhere
     "20030 pipe 7 ip from any to any out xmit em0\n"
     "00500 pipe 10041 ip from any to any out xmit em1\n"
     "00600 prob 0.5 pipe 10050 ip from any to any\n"
+    "64991 deny ip from 10.0.0.2 to any out xmit em0\n"
+    // the binds
+    "64999 pipe 10010 ip from any to any out xmit epair0a\n"   // jid 5
+    "64999 pipe 10011 ip from any to any in recv epair0a\n"
+    "64999 count ip from any to any via em9\n"                 // the operator's
+    "64999 pipe 10060 ip from any to any out xmit epair3a\n"   // jid 30
+    "64999 pipe 10061 ip from 10.0.0.9 to any out\n"
+    "64999 pipe 7 ip from any to any out xmit em0\n"           // no pipe of crate's
     "65535 deny ip from any to any\n";
   const std::string pipes =
     "10010:  10.000 Mbit/s    0 ms burst 0 \n"
@@ -397,54 +406,109 @@ ATF_TEST_CASE_BODY(leftovers_of_jails_that_are_gone) {
     "10040:   1.000 Mbit/s    0 ms burst 0 \n"    // jid 20: no bind left
     "10041:   1.000 Mbit/s    0 ms burst 0 \n"    // jid 20: rule 500 uses it
     "10050:   1.000 Mbit/s    0 ms burst 0 \n"    // jid 25: rule 600 uses it
+    "10060:   1.000 Mbit/s    0 ms burst 0 \n"
+    "10061:   1.000 Mbit/s    0 ms burst 0 \n"
     "00007:   1.000 Mbit/s    0 ms burst 0 \n"    // below the range
     "20000:   1.000 Mbit/s    0 ms burst 0 \n";   // above it
   // jid 5 runs
-  auto left = leftoversBut(rules, pipes, {5});
+  auto left = leftoversBut(rules, pipes, {5}, B);
   ATF_REQUIRE_EQ(left.rules.size(), (size_t)2);
   ATF_REQUIRE_EQ(left.rules[0], 20020u);
   ATF_REQUIRE_EQ(left.rules[1], 20021u);
-  ATF_REQUIRE_EQ(left.pipes.size(), (size_t)3);
+  ATF_REQUIRE_EQ(left.binds.size(), (size_t)2);
+  ATF_REQUIRE_EQ(left.binds[0], std::string("pipe 10060 ip from any to any out xmit epair3a"));
+  ATF_REQUIRE_EQ(left.binds[1], std::string("pipe 10061 ip from 10.0.0.9 to any out"));
+  // what else has the number is put back, in its order
+  ATF_REQUIRE_EQ(left.others.size(), (size_t)4);
+  ATF_REQUIRE_EQ(left.others[0], std::string("pipe 10010 ip from any to any out xmit epair0a"));
+  ATF_REQUIRE_EQ(left.others[1], std::string("pipe 10011 ip from any to any in recv epair0a"));
+  ATF_REQUIRE_EQ(left.others[2], std::string("count ip from any to any via em9"));
+  ATF_REQUIRE_EQ(left.others[3], std::string("pipe 7 ip from any to any out xmit em0"));
+  ATF_REQUIRE_EQ(left.pipes.size(), (size_t)5);
   ATF_REQUIRE_EQ(left.pipes[0], 10020u);
   ATF_REQUIRE_EQ(left.pipes[1], 10021u);
   ATF_REQUIRE_EQ(left.pipes[2], 10040u);
+  ATF_REQUIRE_EQ(left.pipes[3], 10060u);
+  ATF_REQUIRE_EQ(left.pipes[4], 10061u);
   ATF_REQUIRE_EQ(left.kept.size(), (size_t)2);
   ATF_REQUIRE_EQ(left.kept[0], 10041u);
   ATF_REQUIRE_EQ(left.kept[1], 10050u);
   ATF_REQUIRE(!left.empty());
-  // every jail runs
-  left = leftoversBut(rules, pipes, {5, 10, 20, 25});
-  ATF_REQUIRE(left.empty() && left.kept.empty());
+  // every jail runs: nothing goes, and nothing at the number is touched
+  left = leftoversBut(rules, pipes, {5, 10, 20, 25, 30}, B);
+  ATF_REQUIRE(left.empty() && left.kept.empty() && left.others.empty());
   // one jail
-  left = leftoversOfJail(rules, pipes, 5);
-  ATF_REQUIRE_EQ(left.rules.size(), (size_t)2);
-  ATF_REQUIRE_EQ(left.rules[0], 20010u);
+  left = leftoversOfJail(rules, pipes, 5, B);
+  ATF_REQUIRE(left.rules.empty());
+  ATF_REQUIRE_EQ(left.binds.size(), (size_t)2);
+  ATF_REQUIRE_EQ(left.others.size(), (size_t)4);
+  ATF_REQUIRE_EQ(left.others[1], std::string("pipe 10060 ip from any to any out xmit epair3a"));
   ATF_REQUIRE_EQ(left.pipes.size(), (size_t)2);
   ATF_REQUIRE_EQ(left.pipes[1], 10011u);
-  left = leftoversOfJail(rules, pipes, 20);
-  ATF_REQUIRE(left.rules.empty());
+  left = leftoversOfJail(rules, pipes, 10, B);   // of the layout before
+  ATF_REQUIRE_EQ(left.rules.size(), (size_t)2);
+  ATF_REQUIRE(left.binds.empty() && left.others.empty());
+  ATF_REQUIRE_EQ(left.pipes.size(), (size_t)2);
+  left = leftoversOfJail(rules, pipes, 20, B);
+  ATF_REQUIRE(left.rules.empty() && left.binds.empty());
   ATF_REQUIRE_EQ(left.pipes.size(), (size_t)1);
   ATF_REQUIRE_EQ(left.kept.size(), (size_t)1);
   // jid 0 is firewall slot 1000's number: nothing of it is a bind; jid 15
-  // has another pipe at its number
-  ATF_REQUIRE(leftoversOfJail(rules, pipes, 0).empty());
-  ATF_REQUIRE(leftoversOfJail(rules, pipes, 15).empty());
-  ATF_REQUIRE(leftoversOfJail("", "", 5).empty());
-  ATF_REQUIRE(leftoversBut("", "", {}).empty());
+  // has another pipe at its old number
+  ATF_REQUIRE(leftoversOfJail(rules, pipes, 0, B).empty());
+  ATF_REQUIRE(leftoversOfJail(rules, pipes, 15, B).empty());
+  ATF_REQUIRE(leftoversOfJail("", "", 5, B).empty());
+  ATF_REQUIRE(leftoversBut("", "", {}, B).empty());
   // no dummynet (no pipes text): the binds still go
-  ATF_REQUIRE_EQ(leftoversOfJail(rules, "", 10).rules.size(), (size_t)2);
+  ATF_REQUIRE_EQ(leftoversOfJail(rules, "", 10, B).rules.size(), (size_t)2);
+  ATF_REQUIRE_EQ(leftoversOfJail(rules, "", 30, B).binds.size(), (size_t)2);
+  // a layout with no number for them: only the old binds are told
+  left = leftoversBut(rules, pipes, {}, 0);
+  ATF_REQUIRE_EQ(left.rules.size(), (size_t)2);
+  ATF_REQUIRE(left.binds.empty() && left.others.empty());
 
-  ATF_REQUIRE(hasBind(rules, 20010));
-  ATF_REQUIRE(hasBind(rules, 20021));
-  ATF_REQUIRE(!hasBind(rules, 20001));   // the nat rule
-  ATF_REQUIRE(!hasBind(rules, 20030));   // pipe 7
-  ATF_REQUIRE(!hasBind(rules, 500));
-  ATF_REQUIRE(!hasBind(rules, 20012));
+  // one pipe's binds: a direction that is bound again
+  left = bindsOfPipe(rules, 10010, B);
+  ATF_REQUIRE_EQ(left.binds.size(), (size_t)1);
+  ATF_REQUIRE_EQ(left.binds[0], std::string("pipe 10010 ip from any to any out xmit epair0a"));
+  ATF_REQUIRE_EQ(left.others.size(), (size_t)5);
+  ATF_REQUIRE(left.pipes.empty() && left.rules.empty());
+  left = bindsOfPipe(rules, 10021, B);
+  ATF_REQUIRE_EQ(left.rules.size(), (size_t)1);
+  ATF_REQUIRE_EQ(left.rules[0], 20021u);
+  ATF_REQUIRE(bindsOfPipe(rules, 10012, B).empty());
+  ATF_REQUIRE(bindsOfPipe(rules, 7, B).empty());      // not a pipe of crate's
+  // what a builder asks for is what ipfw lists
+  ATF_REQUIRE_EQ(bindText(buildBindIfaceArgv(B, 10010, "epair0a", false)),
+                 std::string("pipe 10010 ip from any to any out xmit epair0a"));
+  ATF_REQUIRE_EQ(bindText(buildBindIfaceArgv(B, 10011, "epair0a", true)),
+                 std::string("pipe 10011 ip from any to any in recv epair0a"));
+  ATF_REQUIRE_EQ(bindText(buildBindArgv(B, 10061, "10.0.0.9", true)),
+                 std::string("pipe 10061 ip from 10.0.0.9 to any out"));
+  ATF_REQUIRE_EQ(buildBindIfaceArgv(B, 10010, "epair0a", false)[2], std::string("64999"));
   ATF_REQUIRE_EQ(buildPipeShowAllArgv().size(), (size_t)3);
+}
+
+// 1.1.162: the one number the binds have — after every slot's OUT rules
+ATF_TEST_CASE_WITHOUT_HEAD(bind_rule_is_the_last_of_the_out_range);
+ATF_TEST_CASE_BODY(bind_rule_is_the_last_of_the_out_range) {
+  using ThrottlePure::bindRuleFor;
+  ATF_REQUIRE_EQ(bindRuleFor(50000, 10, 1500), 64999u);
+  // past the last slot's rules (outBase + slot*slotSize + 1, + 2)
+  ATF_REQUIRE(bindRuleFor(50000, 10, 1500) > 50000u + 1499u * 10u + 2u);
+  ATF_REQUIRE_EQ(bindRuleFor(40000, 10, 1500), 54999u);
+  // no room below ipfw's default rule
+  ATF_REQUIRE_EQ(bindRuleFor(50536, 10, 1500), 0u);
+  ATF_REQUIRE_EQ(bindRuleFor(60000, 10, 1500), 0u);
+  ATF_REQUIRE_EQ(bindRuleFor(50535, 10, 1500), 65534u);
+  ATF_REQUIRE_EQ(bindRuleFor(50000, 2, 1500), 0u);    // a slot's own rules take +1 and +2
+  ATF_REQUIRE_EQ(bindRuleFor(50000, 10, 0), 0u);
+  ATF_REQUIRE_EQ(bindRuleFor(4294967295u, 10, 1500), 0u);
 }
 
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, leftovers_of_jails_that_are_gone);
+  ATF_ADD_TEST_CASE(tcs, bind_rule_is_the_last_of_the_out_range);
   ATF_ADD_TEST_CASE(tcs, values_as_ipfw_reads_them);
   ATF_ADD_TEST_CASE(tcs, values_that_are_no_whole_number);
   ATF_ADD_TEST_CASE(tcs, plan_for_a_request);

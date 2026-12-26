@@ -6,6 +6,54 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.162] — 2026-12-26
+
+**A throttled jail stays behind its firewall: the rules of `crate
+throttle` come after every ipfw rule of crate's (TODO §3 LOW, and what
+the check found behind it).**
+
+- **`crate throttle` took a jail out of its firewall.** A `pipe` rule
+  ends ipfw's pass (`net.inet.ip.fw.one_pass=1`, the default), and the
+  throttle's rules sat at 20000+2*jid — before crated's isolation of the
+  jail (30000), a stack's `network_policy` (40000) and the jail's own
+  `outbound:` rules (50000). Once throttled, a jail with `outbound: none`
+  reached the host's ports, and a tenant's jail sent with any source
+  address; what was sent to such a jail skipped the rules between jails.
+  The rules are now at one number after all of those — the last of the
+  OUT range, 64999 (`ThrottlePure::bindRuleFor`). The pipe takes what no
+  rule of crate's decided.
+- **Those numbers were also the IN rules of firewall slots 1000 and up**,
+  and `ipfw delete N` takes every rule numbered N. The throttle has no
+  number in that range any more.
+- The binds of every jail share the number: one jail's go by deleting it
+  and putting the others — and anything else there — back,
+  under a lock that `crate throttle`, a
+  jail's teardown, crated and `crate clean` hold from before they list
+  the rules (`/var/run/crate/throttle.lock`). A bind that is there as
+  wanted is left alone when a limit changes.
+- Binds of the layout before (`20000+2*jid pipe 10000+2*jid`) are still
+  told, and go with their jail, with `--clear`, with a new limit and
+  with `crate clean`.
+- What an earlier rule accepts does not reach the pipe and is not
+  limited: the jail's DNS to the host's resolver, the answers of its
+  forwarded ports over IPv6, what the operator's own rules accept before
+  64999. crate.5 and the usage text say so.
+- Smoke: `thrpolicy` (a throttled jail with `outbound: none`, root's and
+  a user's: the host's port and a spoofed source; with `outbound: host`,
+  what 500 KB take at 1 Mbit/s each way). `pipesleft` now runs `crate
+  clean` beside a throttled jail that runs, with a rule of the
+  operator's at the binds' number.
+- Checked in CI on FreeBSD 14.4. Before the fix: `reproduced
+  (thrpolicy): root:reaches-the-host user:reaches-the-host
+  user:sends-as-anyone`. With it: both jails "behind its firewall";
+  500 KB at 1 Mbit/s take 5 s out of the jail and 4 s into it (0 s
+  without a limit); `crate clean` beside a running throttled jail took
+  the leftover binds (29998, and one at 64999) and their pipes, and left
+  the running jail's binds, the operator's `count` rule at 64999 and
+  pipe 19996. Not run: a stack's `network_policy` with a throttled
+  jail, two throttles changed at the same moment (the lock), a layout
+  moved with `CRATE_IPFW_RULE_BASE_OUT`.
+
 ## [1.1.161] — 2026-12-25
 
 **A jail's throttle goes with the jail, and `crate clean` takes the

@@ -318,14 +318,19 @@ The bhyve/VM track is in TODO2.
   while one bridge jail with `firewall:` runs, pf filters every bridge
   member of the host, and the host's own ruleset has to pass what its
   other bridges carry. Nothing checks that ruleset.
-* (LOW, left open by 1.1.128) the throttle binds (20000+2*jid, up to
-  29999) share rule numbers with the IN rules of firewall slots 1000 and
-  up (10000+10*slot+1, crated's slots run to 1499). Since 1.1.161
-  `crate throttle`, a jail's teardown and `crate clean` delete such a
-  number only when a bind is there (`pipe <number - 10000>`), but `ipfw
-  delete N` takes every rule numbered N: a jail past jid 499 that is
-  throttled while slot 1000+ is in use still takes that slot's IN rule
-  with its bind. The layouts themselves overlap.
+* (LOW, left open by 1.1.162) `crate throttle` limits what reaches its
+  pipes, after every rule of crate's (64999): what an earlier rule
+  accepts is not limited, and nothing says so — the jail's DNS to the
+  host's resolver, the answers of its forwarded ports over IPv6, a
+  bridge jail under a stack's network_policy `allow`, and anything the
+  operator's own rules accept before that number. `--show` could say how
+  much went through the pipes. With net.inet.ip.fw.one_pass=1 a pipe
+  accepts what reaches it: on a host whose default rule is deny, what
+  neither crate's nor the operator's rules decide for a throttled jail
+  is let through. The binds share one rule number, so one jail's go by
+  deleting the number and putting the others back (under a lock, but
+  ipfw is without them for that moment, and a rule of the operator's at
+  64999 loses its counters).
 * (LOW, found by 1.1.128) with `ifconfig_DEFAULT="DHCP"` in rc.conf (cloud
   images) devd starts dhclient on every new epair half; a lease that
   dhclient kept for that name from an earlier interface replaced
@@ -713,11 +718,11 @@ The bhyve/VM track is in TODO2.
   host): root inside the jail can rename its interface to another
   jail's and point the operator's throttle there. A host-side record of
   each jail's epairs (crated's iface registry has owners, not jids)
-  would close it. And the pipe / rule ids are jid*2 above 10000 / 20000
+  would close it. And the pipe ids are jid*2 above 10000
   (ThrottlePure::validateJidForIds): a jail past jid 4999 — jids grow
-  until a reboot — cannot be throttled (nor, since 1.1.160, cleared:
-  that deleted rules which are not the throttle's); `crate clean` derives the jid
-  back from the rule number, so a new scheme needs both ends.
+  until a reboot — cannot be throttled; `crate clean` derives the jid
+  back from the pipe number, so a new scheme needs both ends. (The
+  rule numbers are no part of it since 1.1.162.)
 * (LOW, left open by 1.1.111) the console log has what the command
   writes, not `crate run`'s own messages: a detached run's warnings and
   errors (stderr is /dev/null there) still reach only crated's status
