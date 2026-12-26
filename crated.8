@@ -766,6 +766,10 @@ bind rules and two
 pipes, numbered by the jid.
 They stayed, and the rules match by the name of the jail's epair, which
 the next jail gets.
+Since 1.1.163
+.Ar create_epair
+deletes the bind rules that name the new epair, and their pipes: they
+are of a jail removed by hand, whose epair had that name.
 Since 1.1.146 one removed outside
 .Nm
 .Pq Ql ifconfig epairNa destroy

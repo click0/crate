@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 
 #include "run_net.h"
+#include "throttle.h"   // 1.1.163: forgetIface
 #include "run_pure.h"
 #include "jail_query.h"   // 1.1.82
 #include "bridge_pure.h"   // 1.1.82
@@ -205,6 +206,9 @@ createEpairPrivopsOrLocal() {
     return {a, b};
   }
   auto pair = IfconfigOps::createEpair();
+  // 1.1.163: a throttle bind that names the new interface is of a jail
+  // removed by hand, whose epair had this name
+  Throttle::forgetIface(pair.first);
   // 1.1.150: whose it is, for `crate clean` once this run is killed
   // (crated marks the pairs it makes, from run_pid)
   try {

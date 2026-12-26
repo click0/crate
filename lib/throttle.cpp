@@ -134,7 +134,7 @@ void clearJailThrottle(int jid, unsigned rule) {
   const auto left = ThrottlePure::leftoversOfJail(rulesText(), Throttle::pipesText(), jid, rule);
   dropLeftovers(left, rule);
   for (auto p : left.kept)
-    std::cerr << rang::fg::yellow << "throttle: pipe " << p << " is used by a rule that is not crate's; left"
+    std::cerr << rang::fg::yellow << "throttle: pipe " << p << " is used by a rule or a queue that is not crate's; left"
               << rang::style::reset << std::endl;
 }
 
@@ -230,11 +230,19 @@ void showPipes(int jid) {
 
 std::string Throttle::pipesText() {
   if (!Util::kernelModuleIsLoaded("dummynet")) return "";
+  std::string text;
   try {
-    return Util::execCommandGetOutput(ThrottlePure::buildPipeShowAllArgv(), "ipfw pipe show");
+    text = Util::execCommandGetOutput(ThrottlePure::buildPipeShowAllArgv(), "ipfw pipe show");
   } catch (...) {
     return "";
   }
+  // 1.1.163: and the queues — one on a pipe of crate's range makes that
+  // pipe the operator's (ThrottlePure::Leftovers::kept)
+  try {
+    text += "\n" + Util::execCommandGetOutput(ThrottlePure::buildQueueShowAllArgv(), "ipfw queue show");
+  } catch (...) {
+  }
+  return text;
 }
 
 unsigned Throttle::bindRuleNumber() { return bindRule(); }
@@ -246,6 +254,18 @@ unsigned Throttle::forgetJail(int jid) {
     const unsigned rule = bindRule();
     BindLock lock;
     return dropLeftovers(ThrottlePure::leftoversOfJail(rulesText(), pipesText(), jid, rule), rule);
+  } catch (...) {
+    return 0;
+  }
+}
+
+unsigned Throttle::forgetIface(const std::string &iface) {
+  try {
+    if (::geteuid() != 0 || iface.empty()) return 0;
+    if (!Util::kernelModuleIsLoaded("dummynet")) return 0;   // no pipe was ever set
+    const unsigned rule = bindRule();
+    BindLock lock;
+    return dropLeftovers(ThrottlePure::leftoversOfIface(rulesText(), pipesText(), iface, rule), rule);
   } catch (...) {
     return 0;
   }
@@ -264,7 +284,7 @@ unsigned Throttle::sweepGone(const std::set<int> &running, bool dryRun) {
     std::cout << verb << " dummynet pipe " << p << " (the throttle of a jail that is gone)" << std::endl;
   const unsigned n = dryRun ? 0 : dropLeftovers(left, rule);
   for (auto p : left.kept)
-    std::cout << "  dummynet pipe " << p << " is in crate's range, and a rule that is not crate's uses it — left"
+    std::cout << "  dummynet pipe " << p << " is in crate's range, and a rule or a queue that is not crate's uses it — left"
               << std::endl;
   return n;
 }

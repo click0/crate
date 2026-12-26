@@ -160,7 +160,7 @@ static std::optional<JailInfo> queryOneJail(
 // 1.1.80: `jls -n` with the parameters named (RunPure::jlsField) — `jls
 // -N` puts the jail's name in the first column, which was read as the
 // jid, and the name was guessed from the path.
-static std::vector<JailInfo> fallbackGetAllJails() {
+static std::vector<JailInfo> fallbackGetAllJails(bool *complete = nullptr) {
   std::vector<JailInfo> result;
   std::string output;
   try {
@@ -168,6 +168,7 @@ static std::vector<JailInfo> fallbackGetAllJails() {
       {CRATE_PATH_JLS, "-n", "jid", "name", "path", "host.hostname", "ip4.addr"},
       "list jails (fallback)");
   } catch (...) {
+    if (complete) *complete = false;   // 1.1.163: not "no jail runs"
     return result;
   }
 
@@ -191,8 +192,9 @@ static std::vector<JailInfo> fallbackGetAllJails() {
   return result;
 }
 
-std::vector<JailInfo> getAllJails(bool crateOnly) {
+std::vector<JailInfo> getAllJails(bool crateOnly, bool *complete) {
   std::vector<JailInfo> result;
+  if (complete) *complete = true;
   // 1.1.39: crate jails live at /var/run/crate/jail-* (root) or
   // /var/run/crate/<uid>/jail-* (rootless); RuntimePathsPure decides.
 
@@ -202,7 +204,7 @@ std::vector<JailInfo> getAllJails(bool crateOnly) {
   JailParamSet ps;
   if (!ps.init(names)) {
     // Fallback to jls
-    auto fallback = fallbackGetAllJails();
+    auto fallback = fallbackGetAllJails(complete);
     if (crateOnly) {
       for (auto &j : fallback)
         if (RuntimePathsPure::isCrateJailPath(j.path))
@@ -214,7 +216,7 @@ std::vector<JailInfo> getAllJails(bool crateOnly) {
 
   // Import lastjid=0 to start iteration
   if (jailparam_import(&ps.params[0], "0") == -1) {
-    auto fallback = fallbackGetAllJails();
+    auto fallback = fallbackGetAllJails(complete);
     if (crateOnly) {
       for (auto &j : fallback)
         if (RuntimePathsPure::isCrateJailPath(j.path))
@@ -226,9 +228,14 @@ std::vector<JailInfo> getAllJails(bool crateOnly) {
 
   // Iterate: jailparam_get with JAIL_DYING flag to see all jails
   while (true) {
+    errno = 0;
     int jid = jailparam_get(ps.params, ps.count, JAIL_DYING);
-    if (jid == -1)
+    if (jid == -1) {
+      // 1.1.163: ENOENT is the end of the list (jls(8) reads it so);
+      // anything else is a query the kernel refused
+      if (errno != 0 && errno != ENOENT && complete) *complete = false;
       break;
+    }
 
     JailInfo info;
     info.jid      = ps.getInt(1);

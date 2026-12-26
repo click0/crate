@@ -466,9 +466,17 @@ void checkIpfwReservedRanges(Report &r) {
   // rule in 40000..49999 (a stack's network_policy is there now) and
   // looked for the numbers of the layout before 1.1.38.
   std::set<int> runningJids;
+  bool jailsListed = true;   // 1.1.163: an empty list was "no jail runs"
   try {
-    for (const auto &j : JailQuery::getAllJails(/*crateOnly=*/true)) runningJids.insert(j.jid);
-  } catch (...) {}
+    for (const auto &j : JailQuery::getAllJails(/*crateOnly=*/true, &jailsListed)) runningJids.insert(j.jid);
+  } catch (...) {
+    jailsListed = false;
+  }
+  if (!jailsListed) {
+    r.checks.push_back(warnCheck("network", "ipfw",
+      "the jails cannot be listed: which rules and pipes are left over is not known"));
+    return;
+  }
   // 1.1.161: the throttle's pipes too, and its binds by their pipe
   const auto throttle = ThrottlePure::leftoversBut(out, Throttle::pipesText(), runningJids,
                                                    Throttle::bindRuleNumber());

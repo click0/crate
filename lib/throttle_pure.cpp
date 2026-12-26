@@ -250,6 +250,10 @@ std::string planFor(const ThrottleSpec &s, bool clear, bool show, Plan &out) {
   return "";
 }
 
+std::vector<std::string> buildQueueShowAllArgv() {
+  return {"/sbin/ipfw", "queue", "show"};
+}
+
 std::vector<std::string> buildPipeShowAllArgv() {
   return {"/sbin/ipfw", "pipe", "show"};
 }
@@ -317,20 +321,46 @@ std::vector<Rule> rulesOf(const std::string &ipfwList, unsigned bindRule) {
   return rules;
 }
 
-// goes(pipe): is that pipe one of those that go
-template<class Goes>
+// 1.1.163: the pipes a queue is on — `ipfw queue show` has a line a
+// queue, "q00005  50 sl. 0 flows (1 buckets) sched 19994 weight 1 ...":
+// the scheduler's number is the pipe's. (`ipfw pipe show` has such lines
+// too, of each pipe's own queue: their scheduler is the pipe's number
+// plus 65536, no pipe of crate's.)
+std::set<long> pipesUnderQueues(const std::string &dummynet) {
+  std::set<long> pipes;
+  std::istringstream is(dummynet);
+  std::string line;
+  while (std::getline(is, line)) {
+    if (line.size() < 2 || line[0] != 'q' || line[1] < '0' || line[1] > '9') continue;
+    std::istringstream ws(line);
+    std::string w, prev;
+    while (ws >> w) {
+      if (prev == "sched")
+        if (long p = wholeNumber(w); cratePipe(p)) pipes.insert(p);
+      prev = w;
+    }
+  }
+  return pipes;
+}
+
+// bindGoes(rule): is that bind one of those that go; pipeGoes(pipe): is
+// that pipe one to delete, unless something else uses it
+template<class BindGoes, class PipeGoes>
 Leftovers leftovers(const std::string &ipfwList, const std::string &pipeShow, unsigned bindRule,
-                    Goes goes) {
+                    BindGoes bindGoes, PipeGoes pipeGoes) {
   Leftovers left;
   const auto rules = rulesOf(ipfwList, bindRule);
-  for (const auto &r : rules) {
-    const bool going = r.bindPipe >= 0 && goes(r.bindPipe);
+  std::vector<bool> going(rules.size(), false);
+  for (size_t i = 0; i < rules.size(); i++) {
+    const auto &r = rules[i];
+    going[i] = r.bindPipe >= 0 && bindGoes(r);
     if (r.number == (long)bindRule)
-      (going ? left.binds : left.others).push_back(r.text);
-    else if (going)
+      (going[i] ? left.binds : left.others).push_back(r.text);
+    else if (going[i])
       left.rules.push_back((unsigned)r.number);
   }
   if (left.binds.empty()) left.others.clear();   // nothing at that number is touched
+  const auto queued = pipesUnderQueues(pipeShow);
   std::istringstream is(pipeShow);
   std::string line;
   std::set<long> seen;
@@ -340,11 +370,13 @@ Leftovers leftovers(const std::string &ipfwList, const std::string &pipeShow, un
     long p = leadingNumber(line, &end);
     if (!cratePipe(p)) continue;
     if (end >= line.size() || line[end] != ':') continue;
-    if (!goes(p) || !seen.insert(p).second) continue;
-    bool used = false;
-    for (const auto &r : rules)
-      if (r.bindPipe < 0)
-        for (long q : r.pipes)
+    if (!pipeGoes(p) || !seen.insert(p).second) continue;
+    // 1.1.163: used by any rule that stays (a bind of another interface
+    // too), or by a queue
+    bool used = queued.count(p) != 0;
+    for (size_t i = 0; i < rules.size() && !used; i++)
+      if (!going[i])
+        for (long q : rules[i].pipes)
           if (q == p) used = true;
     (used ? left.kept : left.pipes).push_back((unsigned)p);
   }
@@ -353,21 +385,46 @@ Leftovers leftovers(const std::string &ipfwList, const std::string &pipeShow, un
 
 int jidOfPipe(long p) { return (int)((p - (long)kPipeBase) / 2); }
 
+// Does the rule name that interface (`xmit epair0a`, `recv epair0a`, `via epair0a`)
+bool namesIface(const std::string &text, const std::string &iface) {
+  std::istringstream ws(text);
+  std::string w, prev;
+  while (ws >> w) {
+    if ((prev == "xmit" || prev == "recv" || prev == "via") && w == iface) return true;
+    prev = w;
+  }
+  return false;
+}
+
 } // anon
 
 Leftovers leftoversOfJail(const std::string &ipfwList, const std::string &pipeShow, int jid,
                           unsigned bindRule) {
-  return leftovers(ipfwList, pipeShow, bindRule, [jid](long p) { return jidOfPipe(p) == jid; });
+  auto mine = [jid](long p) { return jidOfPipe(p) == jid; };
+  return leftovers(ipfwList, pipeShow, bindRule, [&](const Rule &r) { return mine(r.bindPipe); }, mine);
 }
 
 Leftovers leftoversBut(const std::string &ipfwList, const std::string &pipeShow,
                        const std::set<int> &running, unsigned bindRule) {
-  return leftovers(ipfwList, pipeShow, bindRule,
-                   [&running](long p) { return running.count(jidOfPipe(p)) == 0; });
+  auto gone = [&running](long p) { return running.count(jidOfPipe(p)) == 0; };
+  return leftovers(ipfwList, pipeShow, bindRule, [&](const Rule &r) { return gone(r.bindPipe); }, gone);
 }
 
 Leftovers bindsOfPipe(const std::string &ipfwList, unsigned pipeId, unsigned bindRule) {
-  return leftovers(ipfwList, "", bindRule, [pipeId](long p) { return p == (long)pipeId; });
+  return leftovers(ipfwList, "", bindRule,
+                   [pipeId](const Rule &r) { return r.bindPipe == (long)pipeId; },
+                   [](long) { return false; });
+}
+
+Leftovers leftoversOfIface(const std::string &ipfwList, const std::string &pipeShow,
+                           const std::string &iface, unsigned bindRule) {
+  if (iface.empty()) return Leftovers();
+  std::set<long> pipes;
+  for (const auto &r : rulesOf(ipfwList, bindRule))
+    if (r.bindPipe >= 0 && namesIface(r.text, iface)) pipes.insert(r.bindPipe);
+  return leftovers(ipfwList, pipeShow, bindRule,
+                   [&iface](const Rule &r) { return namesIface(r.text, iface); },
+                   [&pipes](long p) { return pipes.count(p) != 0; });
 }
 
 std::string bindText(const std::vector<std::string> &bindArgv) {

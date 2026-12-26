@@ -1115,11 +1115,6 @@ thrstale() {
   sudo -n ipfw -q add 64000 queue 5 ip from any to any out xmit smokenone0
   echo "ipfw queue show:"
   sudo -n ipfw queue show 2>&1 | sed 's/^/  /'
-  if reproing thrstale; then
-    echo "ipfw pipe 19994 show:"; sudo -n ipfw pipe 19994 show 2>&1 | sed 's/^/  /'
-    echo "ipfw sched show:"; sudo -n ipfw sched show 2>&1 | sed 's/^/  /'
-    echo "ipfw queue 5 show:"; sudo -n ipfw queue 5 show 2>&1 | sed 's/^/  /'
-  fi
   # the killed run left its directory and mounts too: crate clean takes them
   sudo -n crate clean -n > "$_tl" 2>&1 || { cat "$_tl"; fail "crate clean -n"; }
   grep -i 'pipe\|throttle\|queue' "$_tl" | sed 's/^/  -n | /'

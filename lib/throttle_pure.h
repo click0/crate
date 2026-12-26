@@ -137,8 +137,10 @@ std::string planFor(const ThrottleSpec &s, bool clear, bool show, Plan &out);
 // is also the IN rule of firewall slot 1000 up; anything else at those
 // numbers is not crate's). The binds share `bindRule`, and `ipfw delete N`
 // takes every rule numbered N: those that go are `binds`, and what else
-// is at that number is `others`, to be put back. A pipe of crate's range that some other rule hands
-// packets to is the operator's, and is `kept`.
+// is at that number is `others`, to be put back. A pipe of crate's range
+// that some other rule hands packets to is the operator's, and is `kept`
+// — and (1.1.163) one that a queue is on (`ipfw queue N config pipe P`):
+// `pipeShow` is `ipfw pipe show` followed by `ipfw queue show`.
 struct Leftovers {
   std::vector<unsigned> rules;       // binds of the old layout: `ipfw delete N` each
   std::vector<std::string> binds;    // lines at bindRule that go (the text after the number)
@@ -155,6 +157,14 @@ Leftovers leftoversBut(const std::string &ipfwList, const std::string &pipeShow,
                        const std::set<int> &running, unsigned bindRule);
 // The binds of one pipe (a direction that is bound again); no pipes.
 Leftovers bindsOfPipe(const std::string &ipfwList, unsigned pipeId, unsigned bindRule);
+// 1.1.163: the binds that name an interface, and their pipes when no
+// rule that stays uses them. An interface that was just created is
+// nobody's yet: a bind that names it is of a jail whose interface had
+// that name before — one removed by hand (`jail -r`, `ifconfig destroy`),
+// which nothing of crate's saw go — and would shape the jail that gets
+// the interface now.
+Leftovers leftoversOfIface(const std::string &ipfwList, const std::string &pipeShow,
+                           const std::string &iface, unsigned bindRule);
 // What `ipfw list` shows of a bind after its number: the builders' argv
 // past "add N".
 std::string bindText(const std::vector<std::string> &bindArgv);
@@ -163,6 +173,8 @@ std::string bindText(const std::vector<std::string> &bindArgv);
 
 // `ipfw pipe show` — every pipe (1.1.161)
 std::vector<std::string> buildPipeShowAllArgv();
+// `ipfw queue show` — every queue (1.1.163)
+std::vector<std::string> buildQueueShowAllArgv();
 
 // `ipfw pipe <id> config bw <rate> [burst <burst>] [queue <queue>]`
 // (1.1.160: the values through ipfwRate, ipfwBurst, ipfwQueue)

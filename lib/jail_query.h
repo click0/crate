@@ -29,7 +29,11 @@ struct JailInfo {
 
 // Query all jails visible to the current process.
 // Filters to crate-managed jails if crateOnly is true (checks path prefix).
-std::vector<JailInfo> getAllJails(bool crateOnly = false);
+// 1.1.163: *complete is false when the jails could not be listed (the
+// kernel refused the query and jls(8) failed too): the answer is then
+// what was read so far, not "no jail runs". What deletes the leftovers
+// of jails that are gone asks.
+std::vector<JailInfo> getAllJails(bool crateOnly = false, bool *complete = nullptr);
 
 // Lookup a specific jail by name (returns nullopt if not found).
 std::optional<JailInfo> getJailByName(const std::string &name);
