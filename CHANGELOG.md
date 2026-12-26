@@ -41,6 +41,14 @@ runs" (TODO §3 LOW, what 1.1.161 left open).**
 - Smoke: `thrstale` (a throttled jail's run killed, the jail and its
   epair removed by hand, the next run; `crate clean` with a queue on
   pipe 19994).
+- Checked in CI on FreeBSD 14.4. Before the fix: `reproduced
+  (thrstale): shapes-the-next-jail its-pipes-stay
+  clean-takes-a-pipe-under-a-queue`. With it: the next jail on epair0a
+  has no bind and no pipe of the jail before, and `crate clean` names
+  pipe 19994 and leaves it under queue 5. The path there is crated's
+  `create_epair`. Not run on FreeBSD: `crate run` creating the epair
+  itself (a host without crated), and a jail list that cannot be read —
+  the smoke shows only that `crate clean` still works when it can.
 
 ## [1.1.162] — 2026-12-26
 
