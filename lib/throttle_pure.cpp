@@ -206,7 +206,7 @@ std::string validateJidForIds(int jid) {
   if (jid < 1) return "jid must be >= 1";
   if (jid > 4999)
     return "jid " + std::to_string(jid) + " exceeds the throttle id space (max jid 4999): "
-           "rule ids would reach the auto-fw NAT range at 30000";
+           "its pipes would be past crate's range (10000..19999)";
   return "";
 }
 
@@ -281,11 +281,14 @@ long wholeNumber(const std::string &s) {
 
 struct Rule {
   long number = -1;
-  bool bind = false;          // crate's bind of its pipe
+  std::string text;           // the line after its number
+  long bindPipe = -1;         // crate's bind of that pipe
   std::vector<long> pipes;    // the pipes it hands packets to
 };
 
-std::vector<Rule> rulesOf(const std::string &ipfwList) {
+bool cratePipe(long p) { return p >= (long)kPipeBase && p < (long)kPipeBase + 10000; }
+
+std::vector<Rule> rulesOf(const std::string &ipfwList, unsigned bindRule) {
   std::vector<Rule> rules;
   std::istringstream is(ipfwList);
   std::string line;
@@ -298,24 +301,36 @@ std::vector<Rule> rulesOf(const std::string &ipfwList) {
     Rule r;
     r.number = wholeNumber(words[0]);
     if (r.number < 0) continue;
+    for (size_t i = 1; i < words.size(); i++)
+      r.text += (i > 1 ? " " : "") + words[i];
     for (size_t i = 1; i + 1 < words.size(); i++)
       if (words[i] == "pipe")
         if (long p = wholeNumber(words[i + 1]); p >= 0) r.pipes.push_back(p);
-    r.bind = words.size() > 2 && words[1] == "pipe"
-             && r.number >= (long)kRuleBase && r.number < (long)kRuleBase + 10000
-             && wholeNumber(words[2]) == r.number - ((long)kRuleBase - (long)kPipeBase);
+    if (words.size() > 2 && words[1] == "pipe") {
+      const long p = wholeNumber(words[2]);
+      if (cratePipe(p) && (r.number == (long)bindRule
+                           || r.number == p + ((long)kRuleBase - (long)kPipeBase)))
+        r.bindPipe = p;
+    }
     rules.push_back(r);
   }
   return rules;
 }
 
-template<class Gone>
-Leftovers leftovers(const std::string &ipfwList, const std::string &pipeShow, Gone gone) {
+// goes(pipe): is that pipe one of those that go
+template<class Goes>
+Leftovers leftovers(const std::string &ipfwList, const std::string &pipeShow, unsigned bindRule,
+                    Goes goes) {
   Leftovers left;
-  const auto rules = rulesOf(ipfwList);
-  for (const auto &r : rules)
-    if (r.bind && gone((int)((r.number - (long)kRuleBase) / 2)))
+  const auto rules = rulesOf(ipfwList, bindRule);
+  for (const auto &r : rules) {
+    const bool going = r.bindPipe >= 0 && goes(r.bindPipe);
+    if (r.number == (long)bindRule)
+      (going ? left.binds : left.others).push_back(r.text);
+    else if (going)
       left.rules.push_back((unsigned)r.number);
+  }
+  if (left.binds.empty()) left.others.clear();   // nothing at that number is touched
   std::istringstream is(pipeShow);
   std::string line;
   std::set<long> seen;
@@ -323,12 +338,12 @@ Leftovers leftovers(const std::string &ipfwList, const std::string &pipeShow, Go
     // "10098:  10.000 Mbit/s    0 ms burst 0"
     size_t end = 0;
     long p = leadingNumber(line, &end);
-    if (p < (long)kPipeBase || p >= (long)kPipeBase + 10000) continue;
+    if (!cratePipe(p)) continue;
     if (end >= line.size() || line[end] != ':') continue;
-    if (!gone((int)((p - (long)kPipeBase) / 2)) || !seen.insert(p).second) continue;
+    if (!goes(p) || !seen.insert(p).second) continue;
     bool used = false;
     for (const auto &r : rules)
-      if (!r.bind)
+      if (r.bindPipe < 0)
         for (long q : r.pipes)
           if (q == p) used = true;
     (used ? left.kept : left.pipes).push_back((unsigned)p);
@@ -336,21 +351,36 @@ Leftovers leftovers(const std::string &ipfwList, const std::string &pipeShow, Go
   return left;
 }
 
+int jidOfPipe(long p) { return (int)((p - (long)kPipeBase) / 2); }
+
 } // anon
 
-Leftovers leftoversOfJail(const std::string &ipfwList, const std::string &pipeShow, int jid) {
-  return leftovers(ipfwList, pipeShow, [jid](int j) { return j == jid; });
+Leftovers leftoversOfJail(const std::string &ipfwList, const std::string &pipeShow, int jid,
+                          unsigned bindRule) {
+  return leftovers(ipfwList, pipeShow, bindRule, [jid](long p) { return jidOfPipe(p) == jid; });
 }
 
 Leftovers leftoversBut(const std::string &ipfwList, const std::string &pipeShow,
-                       const std::set<int> &running) {
-  return leftovers(ipfwList, pipeShow, [&running](int j) { return running.count(j) == 0; });
+                       const std::set<int> &running, unsigned bindRule) {
+  return leftovers(ipfwList, pipeShow, bindRule,
+                   [&running](long p) { return running.count(jidOfPipe(p)) == 0; });
 }
 
-bool hasBind(const std::string &ipfwList, unsigned ruleId) {
-  for (const auto &r : rulesOf(ipfwList))
-    if (r.bind && r.number == (long)ruleId) return true;
-  return false;
+Leftovers bindsOfPipe(const std::string &ipfwList, unsigned pipeId, unsigned bindRule) {
+  return leftovers(ipfwList, "", bindRule, [pipeId](long p) { return p == (long)pipeId; });
+}
+
+std::string bindText(const std::vector<std::string> &bindArgv) {
+  std::string text;
+  for (size_t i = 3; i < bindArgv.size(); i++)
+    text += (i > 3 ? " " : "") + bindArgv[i];
+  return text;
+}
+
+unsigned bindRuleFor(unsigned outBase, unsigned slotSize, unsigned slots) {
+  const unsigned long long n = (unsigned long long)outBase + (unsigned long long)slots * slotSize;
+  if (slotSize < 3 || slots == 0 || n == 0 || n - 1 > 65534ull) return 0;
+  return (unsigned)(n - 1);
 }
 
 std::vector<std::string> buildPipeConfigArgv(unsigned pipeId,

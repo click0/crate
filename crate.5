@@ -441,6 +441,35 @@ as 1048576 bytes.
 Before 1.1.160 the first set a limit of 1 bit/s, the second failed, the
 third made a queue of one packet, and a bare number was taken for bits
 per second.
+Since 1.1.162 the rules that hand the jail's packets to its pipes are
+the last of
+.Nm Ap s
+.Xr ipfw 8
+rules, all at one number
+.Pq 64999 ,
+after
+.Xr crated 8 Ap s
+isolation of the jail, a stack's
+.Cm network_policy
+and the jail's own
+.Cm outbound
+rules.
+A
+.Cm pipe
+rule ends
+.Xr ipfw 8 Ap s
+pass
+.Pq Va net.inet.ip.fw.one_pass ,
+1 by default: before 1.1.162 those rules came first
+.Pq 20000 + 2 * jid ,
+and a throttled jail with
+.Cm outbound: none
+reached the host, and a tenant's sent with any source address.
+What an earlier rule lets through does not reach the pipe and is not
+limited: the jail's DNS to the host's resolver, the answers of its
+forwarded ports over IPv6, and what a rule of the operator's own accepts
+before 64999.
+What no rule decides is accepted by the pipe.
 The limits go with the jail
 .Pq since 1.1.161 :
 when it stops, its two rules and two pipes are deleted, by

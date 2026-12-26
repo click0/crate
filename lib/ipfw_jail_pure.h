@@ -112,7 +112,8 @@ std::vector<std::vector<std::string>> teardown(const std::vector<unsigned> &rule
 // one a set_jail_fw request names (1.1.125), and also when the tenant
 // never sends one. The rules sit past every slot's IN rules and before the
 // OUT range — outBase-20000 .. outBase-10001 (30000..39999), clear of the
-// throttle binds (20000+2*jid, up to 29999) and of the 40000 range
+// throttle binds of the time (20000+2*jid, up to 29999; since 1.1.162 the
+// last number of the OUT range) and of the 40000 range
 // `crate clean` sweeps for the auto-fw layout before 1.1.83 — one rule
 // number per epair unit:
 //   isolationBase      the tenant bridges' rule (ownBridgesUp below)

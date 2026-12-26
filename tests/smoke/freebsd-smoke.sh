@@ -708,11 +708,12 @@ throttle() {
   _tpid=$!
   waitfor 60 findjail /var/run/crate/0/jail-smokenet- && waitfor 60 sudo -n grep -q smoke-ok "$_log" ||
     { cat "$_u/throttle.run.log"; fail "crate run of smokenet as root"; }
-  _pi=$((10000 + 2 * J)) _ri=$((20000 + 2 * J))
-  _pe=$((_pi + 1)) _re=$((_ri + 1))
+  _pi=$((10000 + 2 * J))
+  _pe=$((_pi + 1))
+  _ri=$_pi _re=$_pe   # 1.1.162: a bind is told by its pipe; the binds share a rule number
   # pipe <id>: its line of `ipfw pipe show` ("10050:  10.000 Mbit/s    0 ms burst 0")
   pipe() { sudo -n ipfw pipe show 2> /dev/null | grep "^0*$1:"; }
-  bound() { sudo -n ipfw list 2> /dev/null | grep -q "^0*$1 "; }
+  bound() { sudo -n ipfw list 2> /dev/null | grep -q "^[0-9]* pipe $1 "; }
   state() {
     echo "  ingress: $(pipe "$_pi" || echo none)$(bound "$_ri" || echo ', not bound')"
     echo "  egress:  $(pipe "$_pe" || echo none)$(bound "$_re" || echo ', not bound')"
@@ -864,71 +865,80 @@ pipesleft() {
   say "the throttle of a jail that is stopped"
   kldstat -q -m dummynet || fail "the pipesleft check needs dummynet (throttle loads it)"
   pipe() { sudo -n ipfw pipe show 2> /dev/null | grep "^0*$1:"; }
-  bound() { sudo -n ipfw list 2> /dev/null | grep "^0*$1 "; }
-  # smokenet <log>: root's NAT-mode jail; sets J and _tpid
+  # bound <pipe>: the bind rules of that pipe (1.1.162: they share a rule number)
+  bound() { sudo -n ipfw list 2> /dev/null | grep "^[0-9]* pipe $1 "; }
+  # smokenet <log>: root's NAT-mode jail, throttled; sets J, _tpid, _pi, _pe
   smokenet() {
     sudo -n rm -f "$_log"
     nohup sudo -n crate run --var OUT=none -f "$_u/smokenet.crate" > "$1" 2>&1 &
     _tpid=$!
     waitfor 60 findjail /var/run/crate/0/jail-smokenet- && waitfor 60 sudo -n grep -q smoke-ok "$_log" ||
       { cat "$1"; fail "crate run of smokenet as root"; }
+    _pi=$((10000 + 2 * J))
+    _pe=$((_pi + 1))
+    sudo -n crate throttle "$J" --ingress 10Mbit/s --egress 5Mbit/s > "$_tl" 2>&1 ||
+      { cat "$_tl"; fail "crate throttle --ingress 10Mbit/s --egress 5Mbit/s"; }
+    bound "$_pi" && bound "$_pe" && pipe "$_pi" && pipe "$_pe" ||
+      { cat "$_tl"; fail "crate throttle set no pipes"; }
   }
-  smokenet "$_u/pipesleft.run.log"
-  _j1=$J
-  _pi=$((10000 + 2 * J)) _ri=$((20000 + 2 * J))
-  _pe=$((_pi + 1)) _re=$((_ri + 1))
-  sudo -n crate throttle "$J" --ingress 10Mbit/s --egress 5Mbit/s > "$_tl" 2>&1 ||
-    { cat "$_tl"; fail "crate throttle --ingress 10Mbit/s --egress 5Mbit/s"; }
-  bound "$_ri" && bound "$_re" && pipe "$_pi" && pipe "$_pe" ||
-    { cat "$_tl"; fail "crate throttle set no pipes"; }
-  _if=$(bound "$_ri" | sed -n 's/.* xmit \([a-z0-9]*\).*/\1/p')
-  sudo -n crate stop "$J" > /dev/null || true
-  waitfor 60 gone "$_tpid" || fail "crate run of smokenet ($_tpid) still running after crate stop"
-  echo "after crate stop of jid $_j1:"
-  bound "$_ri" || echo "  no rule $_ri"
-  bound "$_re" || echo "  no rule $_re"
-  pipe "$_pi" || echo "  no pipe $_pi"
-  pipe "$_pe" || echo "  no pipe $_pe"
-  if bound "$_ri" > /dev/null || bound "$_re" > /dev/null; then
-    _tt="$_tt rules-stay-after-stop"
-    # the next jail: is it behind the rules of the one that is gone?
-    smokenet "$_u/pipesleft.run2.log"
-    _if2=$(sudo -n jexec "$J" ifconfig -l | tr ' ' '\n' | sed -n 's/^\(epair[0-9]*\)b$/\1a/p' | head -1)
-    echo "the next jail, jid $J, is on $_if2; the rules of jid $_j1 match $_if"
-    [ -z "$_if" ] || [ "$_if" != "$_if2" ] || _tt="$_tt and-shape-the-next-jail"
+  # stopped: after crate stop, what is left of pipes _pi and _pe
+  stopped() {
     sudo -n crate stop "$J" > /dev/null || true
     waitfor 60 gone "$_tpid" || fail "crate run of smokenet ($_tpid) still running after crate stop"
+    echo "after crate stop of jid $J:"
+    bound "$_pi" || echo "  no bind of pipe $_pi"
+    bound "$_pe" || echo "  no bind of pipe $_pe"
+    pipe "$_pi" || echo "  no pipe $_pi"
+    pipe "$_pe" || echo "  no pipe $_pe"
+  }
+  smokenet "$_u/pipesleft.run.log"
+  stopped
+  if bound "$_pi" > /dev/null || bound "$_pe" > /dev/null; then
+    _tt="$_tt rules-stay-after-stop"
   fi
   if pipe "$_pi" > /dev/null || pipe "$_pe" > /dev/null; then
     _tt="$_tt pipes-stay-after-stop"
   fi
-  sudo -n ipfw delete "$_ri" "$_re" 2> /dev/null || true
-  sudo -n ipfw pipe "$_pi" delete 2> /dev/null || true
-  sudo -n ipfw pipe "$_pe" delete 2> /dev/null || true
 
-  # crate clean: what a jail that is gone left (jid 4999 here), and what
-  # is not crate's — pipe 19996, used by a rule that is no bind of crate's
+  # crate clean, beside a throttled jail that runs: what jails that are
+  # gone left — jid 4999's pipes, one bound as up to 1.1.161 (29998), one
+  # as now (the number the binds share) — and what is not crate's: pipe
+  # 19996, used by a rule that is no bind, and a rule of the operator's at
+  # the binds' number, which is deleted and put back with them
+  smokenet "$_u/pipesleft.run2.log"
+  _bn=$(bound "$_pi" | awk '{ print $1; exit }')
+  echo "the binds are at rule $_bn"
   sudo -n ipfw pipe 19998 config bw 1Mbit/s
   sudo -n ipfw pipe 19999 config bw 1Mbit/s
   sudo -n ipfw -q add 29998 pipe 19998 ip from any to any out xmit smokenone0
+  sudo -n ipfw -q add "$_bn" pipe 19999 ip from any to any in recv smokenone0
+  sudo -n ipfw -q add "$_bn" count ip from any to any via smokenone0
   sudo -n ipfw pipe 19996 config bw 1Mbit/s
   sudo -n ipfw -q add 64000 pipe 19996 ip from any to any out xmit smokenone0
+  theirs() { sudo -n ipfw list | grep -q "^0*$_bn count ip from any to any via smokenone0"; }
   _was=$(sudo -n ipfw pipe show | grep -c '^[0-9]*:')
   sudo -n crate clean -n > "$_tl" 2>&1 || { cat "$_tl"; fail "crate clean -n"; }
   grep -i 'pipe\|throttle' "$_tl" | sed 's/^/  -n | /'
-  [ "$(sudo -n ipfw pipe show | grep -c '^[0-9]*:')" = "$_was" ] && bound 29998 > /dev/null ||
-    _tbad="$_tbad clean-n-deleted"
+  [ "$(sudo -n ipfw pipe show | grep -c '^[0-9]*:')" = "$_was" ] && bound 19998 > /dev/null &&
+    bound 19999 > /dev/null || _tbad="$_tbad clean-n-deleted"
   sudo -n crate clean > "$_tl" 2>&1 || { cat "$_tl"; fail "crate clean"; }
   grep -i 'pipe\|throttle' "$_tl" | sed 's/^/     | /'
   echo "after crate clean:"
+  sudo -n ipfw list | grep -e ' pipe ' -e "^0*$_bn " | sed 's/^/  /'
   sudo -n ipfw pipe show | grep '^[0-9]*:' | sed 's/^/  /'
-  ! bound 29998 > /dev/null || _tbad="$_tbad clean-left-the-bind"
+  ! bound 19998 > /dev/null && ! bound 19999 > /dev/null || _tbad="$_tbad clean-left-a-bind"
   if pipe 19998 > /dev/null || pipe 19999 > /dev/null; then
     _tt="$_tt clean-leaves-pipes"
   fi
-  pipe 19996 > /dev/null && bound 64000 > /dev/null || _tbad="$_tbad clean-took-a-pipe-in-use"
-  sudo -n ipfw delete 64000 2> /dev/null || true
-  for _p in 19996 19998 19999; do sudo -n ipfw pipe "$_p" delete 2> /dev/null || true; done
+  pipe 19996 > /dev/null && bound 19996 > /dev/null || _tbad="$_tbad clean-took-a-pipe-in-use"
+  theirs || _tbad="$_tbad clean-took-the-operators-rule"
+  bound "$_pi" > /dev/null && bound "$_pe" > /dev/null && pipe "$_pi" > /dev/null && pipe "$_pe" > /dev/null ||
+    _tbad="$_tbad clean-took-the-throttle-of-a-jail-that-runs"
+  stopped
+  ! bound "$_pi" > /dev/null && ! bound "$_pe" > /dev/null || _tbad="$_tbad binds-stay-after-the-second-stop"
+  theirs || _tbad="$_tbad stop-took-the-operators-rule"
+  sudo -n ipfw -q delete "$_bn" 64000 2> /dev/null || true
+  for _p in 19996 19998 19999 "$_pi" "$_pe"; do sudo -n ipfw pipe "$_p" delete 2> /dev/null || true; done
 
   [ -z "$_tbad" ] || fail "the throttle of a jail that is gone:$_tbad${_tt:+; bugs:$_tt}"
   if [ -n "$_tt" ]; then
@@ -943,7 +953,8 @@ pipesleft() {
 # the default): up to 1.1.161 the binds sat at 20000+2*jid, before crated's
 # isolation (30000) and the jail's own OUT rules (50000), so a jail with
 # `outbound: none` reached the host once it was throttled, and a per-user
-# jail sent with any source address. The NAT-mode crate of outbound, as
+# jail sent with any source address. They are after every rule of crate's
+# now (one number, the last of the OUT range). The NAT-mode crate of outbound, as
 # root and as the user; then, with `outbound: host`, what 500 KB take at
 # 1 Mbit/s each way. After pipesleft (dummynet); root with sudo -n.
 thrpolicy() {
@@ -991,19 +1002,6 @@ thrpolicy() {
     sudo -n crate throttle "$J" "$@" > "$_tl" 2>&1 || { cat "$_tl"; fail "crate throttle $J $*"; }
     sudo -n ipfw list | grep ' pipe ' | sed 's/^/  /'
   }
-  # by hand, where 1.1.162 puts them: after every rule of crate's
-  byhand() {
-    sudo -n crate throttle "$J" --clear > /dev/null 2>&1 || true
-    sudo -n ipfw pipe 19990 config bw 1Mbit/s
-    sudo -n ipfw pipe 19991 config bw 1Mbit/s
-    sudo -n ipfw -q add 64999 pipe 19990 ip from any to any out xmit "$_if"
-    sudo -n ipfw -q add 64999 pipe 19991 ip from any to any in recv "$_if"
-  }
-  nohand() {
-    sudo -n ipfw -q delete 64999 2> /dev/null || true
-    sudo -n ipfw pipe 19990 delete 2> /dev/null || true
-    sudo -n ipfw pipe 19991 delete 2> /dev/null || true
-  }
 
   for _w in root user; do
     tj "$_w" none
@@ -1018,13 +1016,6 @@ thrpolicy() {
     if [ "$_w" = user ] && spoof "thr-$_w"; then _tw="$_tw user:sends-as-anyone"; fi
     echo "$_w, outbound: none, throttled (jid $J, $_j4 on $_if):${_tw:- behind its firewall}"
     _tt="$_tt$_tw"
-    if reproing thrpolicy; then
-      byhand
-      host && echo "  by hand at 64999: reaches the host" || echo "  by hand at 64999: no host"
-      [ "$_w" != user ] || { spoof "hand-$_w" && echo "  by hand at 64999: sends as anyone" ||
-        echo "  by hand at 64999: no spoofing"; }
-      nohand
-    fi
     tjstop
   done
 
@@ -1056,14 +1047,7 @@ thrpolicy() {
   [ "$_e0" -lt 2 ] && [ "$_i0" -lt 2 ] || _tbad="$_tbad slow-without-a-limit"
   [ "$_e1" -ge 2 ] && [ "$_e1" -lt 30 ] || _tt="$_tt egress-not-held:${_e1}s"
   [ "$_i1" -ge 2 ] && [ "$_i1" -lt 30 ] || _tt="$_tt ingress-not-held:${_i1}s"
-  if reproing thrpolicy; then
-    byhand
-    took egress; _e1=$_s
-    took ingress; _i1=$_s
-    echo "  by hand at 64999: jail to host $_e1 s, host to jail $_i1 s"
-    sudo -n ipfw -a list | grep -e ' pipe ' -e "$_j4" | sed 's/^/  /'
-    nohand
-  fi
+  sudo -n ipfw -a list | grep -e ' pipe ' -e "$_j4" | sed 's/^/  /'
   tjstop
   kill "$_h4p" "$_hup" 2> /dev/null || true
 

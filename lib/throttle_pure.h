@@ -78,15 +78,27 @@ constexpr unsigned kPipeBase = 10000;
 
 unsigned pipeIdForJail(int jid, bool egress);
 
-// Companion ipfw rule ID — same allocation strategy. Distinct
-// from pipe IDs so an operator listing rules sees the correspondence.
+// The bind rules of the layout up to 1.1.161: a pair per jail at
+// kRuleBase + 2*jid. Still told, so that what an older crate left goes.
 constexpr unsigned kRuleBase = 20000;
 
 unsigned ruleIdForJail(int jid, bool egress);
 
-// 1.1.38: "" when both pipe and rule ids for `jid` fit their 10000-
-// wide ranges (jid 1..4999); otherwise the reason. jid 5000+ would
-// put the rule pair at 30000+, inside the auto-fw NAT instance range.
+// 1.1.162: where the binds are now — one rule number for every jail's,
+// the last of crate's OUT range (IpfwJailPure::Layout: outBase + slots *
+// slotSize - 1, 64999), which no slot uses. ipfw's `pipe` ends the pass
+// (net.inet.ip.fw.one_pass=1, the default): at 20000+2*jid the binds came
+// before crated's isolation rules (30000), a stack's network_policy
+// (40000) and the jail's own OUT rules (50000), so a throttled jail with
+// `outbound: none` reached the host and a tenant's sent with any source
+// address — and the numbers were those of the IN rules of firewall slots
+// 1000 and up. After every rule of crate's the pipe takes what none of
+// them decided. 0 when the layout leaves no such number below 65535.
+unsigned bindRuleFor(unsigned outBase, unsigned slotSize, unsigned slots);
+
+// 1.1.38: "" when the pipe ids for `jid` fit crate's range (jid
+// 1..4999); otherwise the reason. (Up to 1.1.161 jid 5000+ also put the
+// rule pair at 30000+.)
 std::string validateJidForIds(int jid);
 
 // --- Spec ---
@@ -119,25 +131,34 @@ struct Plan {
 // nothing, and a value crate refuses was refused after the clear.
 std::string planFor(const ThrottleSpec &s, bool clear, bool show, Plan &out);
 
-// 1.1.161: what the throttle of jails that are gone left in ipfw. The
-// bind of pipe P is the rule numbered P + 10000 whose action is `pipe P`
-// (ruleIdForJail / pipeIdForJail); 20001 up is also the IN rule of
-// firewall slot 1000 up, and anything else at those numbers is not
-// crate's. A pipe of crate's range that some other rule hands packets to
-// is the operator's, and is `kept`.
+// 1.1.161: what the throttle of jails that are gone left in ipfw.
+// 1.1.162: a bind is a rule whose action is `pipe P`, P a pipe of crate's
+// range, at `bindRule` — or, of the layout before, at P + 10000 (20001 up
+// is also the IN rule of firewall slot 1000 up; anything else at those
+// numbers is not crate's). The binds share `bindRule`, and `ipfw delete N`
+// takes every rule numbered N: those that go are `binds`, and what else
+// is at that number is `others`, to be put back (IpfwOps::
+// deleteRuleKeeping). A pipe of crate's range that some other rule hands
+// packets to is the operator's, and is `kept`.
 struct Leftovers {
-  std::vector<unsigned> rules;   // binds to delete
-  std::vector<unsigned> pipes;   // pipes to delete
-  std::vector<unsigned> kept;    // pipes of the range another rule uses
-  bool empty() const { return rules.empty() && pipes.empty(); }
+  std::vector<unsigned> rules;       // binds of the old layout: `ipfw delete N` each
+  std::vector<std::string> binds;    // lines at bindRule that go (the text after the number)
+  std::vector<std::string> others;   // lines at bindRule that stay, in their order
+  std::vector<unsigned> pipes;       // pipes to delete
+  std::vector<unsigned> kept;        // pipes of the range another rule uses
+  bool empty() const { return rules.empty() && binds.empty() && pipes.empty(); }
 };
 // ipfwList: `ipfw list`; pipeShow: `ipfw pipe show`. Of the one jail:
-Leftovers leftoversOfJail(const std::string &ipfwList, const std::string &pipeShow, int jid);
+Leftovers leftoversOfJail(const std::string &ipfwList, const std::string &pipeShow, int jid,
+                          unsigned bindRule);
 // and of every jid that is not in `running`:
 Leftovers leftoversBut(const std::string &ipfwList, const std::string &pipeShow,
-                       const std::set<int> &running);
-// Is rule `ruleId` in that list a bind of crate's?
-bool hasBind(const std::string &ipfwList, unsigned ruleId);
+                       const std::set<int> &running, unsigned bindRule);
+// The binds of one pipe (a direction that is bound again); no pipes.
+Leftovers bindsOfPipe(const std::string &ipfwList, unsigned pipeId, unsigned bindRule);
+// What `ipfw list` shows of a bind after its number: the builders' argv
+// past "add N".
+std::string bindText(const std::vector<std::string> &bindArgv);
 
 // --- Argv builders ---
 

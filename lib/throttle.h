@@ -23,9 +23,12 @@ namespace Throttle {
 unsigned forgetJail(int jid);
 
 // `crate clean`: the binds and the pipes of every jid that is not in
-// `running`, out of `ipfwList` (`ipfw list`). Says what it does (dryRun:
-// what it would do) and returns how many it deleted.
-unsigned sweepGone(const std::string &ipfwList, const std::set<int> &running, bool dryRun);
+// `running`. Says what it does (dryRun: what it would do) and returns how
+// many it deleted. 1.1.162: it lists the rules itself, under the lock the
+// binds change under.
+unsigned sweepGone(const std::set<int> &running, bool dryRun);
+// The rule number the binds have (1.1.162), 0 when the layout has none.
+unsigned bindRuleNumber();
 
 // `ipfw pipe show`, or "" when dummynet is not loaded
 std::string pipesText();
