@@ -6,6 +6,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.164] — 2026-12-27
+
+**`crate throttle` checks the queue against what the host takes before
+it changes anything, and loads ipfw itself on a host that has none
+(TODO §3 LOW, what 1.1.160 left open).**
+
+- **A queue past the host's limits cleared the jail's throttle.**
+  crate's own check allows 1..1000 slots and any size in KB / MB;
+  ipfw(8) refuses what is past `net.inet.ip.dummynet.pipe_slot_limit`
+  (100) and `pipe_byte_limit` (1 MB). With `--clear` that refusal came
+  after the clear: `crate throttle J --clear --ingress 1Mbit/s --queue
+  500` ended with an error and a jail with no limit. The queue is now
+  checked against the host's two limits before anything is cleared or
+  changed (`ThrottlePure::queueWithinLimits`), and the message names
+  the limit and its value.
+- **A host without ipfw.** Up to 1.1.163 `crate throttle` stopped and
+  named the commands to run. It loads ipfw and dummynet now the way
+  `crate run` loads ipfw_nat for NAT: `net.inet.ip.fw.default_to_accept=1`
+  goes into the kernel environment first, unless the operator has set
+  it, so the host's own traffic stays as it was, and a warning says so.
+  One helper does both (`Util::ensureIpfwModuleIsLoaded`;
+  `ensureIpfwNatIsLoaded` calls it).
+- Smoke: `thrload` (a queue at and past the two limits with `--clear`;
+  ipfw and its modules unloaded under a running jail, then `crate
+  throttle`).
+
 ## [1.1.163] — 2026-12-26
 
 **The throttle of a jail removed by hand does not shape the next jail;

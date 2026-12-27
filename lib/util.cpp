@@ -663,14 +663,14 @@ void ensureKernelModuleIsLoaded(const char *name) {
   SYSCALL(::kldload(name), "kldload", name, [](int err) {return err == EEXIST;});
 }
 
-void ensureIpfwNatIsLoaded() {
-  if (::kldfind("ipfw_nat") != -1) return;
+void ensureIpfwModuleIsLoaded(const char *module, const char *what) {
+  if (::kldfind(module) != -1 || kernelModuleIsLoaded(module)) return;
   // ipfw itself: a module, or compiled into the kernel (its sysctl node)
   size_t len = 0;
   const bool ipfwPresent = ::kldfind("ipfw") != -1 ||
                            ::sysctlbyname("net.inet.ip.fw.enable", nullptr, &len, nullptr, 0) == 0;
   if (::geteuid() != 0)
-    throw std::runtime_error(ipfwNatLoadAdvice(ipfwPresent));
+    throw std::runtime_error(ipfwModuleLoadAdvice(module, ipfwPresent));
   if (!ipfwPresent) {
     static char name[] = "net.inet.ip.fw.default_to_accept";
     char cur[16];
@@ -679,16 +679,27 @@ void ensureIpfwNatIsLoaded() {
       if (::kenv(KENV_SET, name, one, sizeof(one)) == -1)
         throw std::runtime_error(std::string("ipfw is not loaded and its default rule is deny-all, "
           "which would cut this host off the network; setting net.inet.ip.fw.default_to_accept "
-          "failed (") + strerror(errno) + ") — " + ipfwNatLoadAdvice(false));
+          "failed (") + strerror(errno) + ") — " + ipfwModuleLoadAdvice(module, false));
       std::cerr << rang::fg::yellow
-                << "net: this host had no ipfw; loading it for NAT with "
+                << "net: this host had no ipfw; loading it for " << what << " with "
                    "net.inet.ip.fw.default_to_accept=1, so the host's own traffic stays as it was "
                    "(ipfw's default is deny-all). For a firewall policy of your own, configure "
                    "ipfw (rc.conf firewall_enable / firewall_type) or pf."
                 << rang::style::reset << std::endl;
     }
   }
-  SYSCALL(::kldload("ipfw_nat"), "kldload", "ipfw_nat", [](int err) {return err == EEXIST;});
+  SYSCALL(::kldload(module), "kldload", module, [](int err) {return err == EEXIST;});
+}
+
+void ensureIpfwNatIsLoaded() {
+  ensureIpfwModuleIsLoaded("ipfw_nat", "NAT");
+}
+
+long getSysctlLong(const char *name, long fallback) {
+  long value = 0;   // a 4-byte node fills the low bytes (little-endian)
+  size_t size = sizeof(value);
+  if (::sysctlbyname(name, &value, &size, nullptr, 0) != 0) return fallback;
+  return value;
 }
 
 int getFreeBSDMajorVersion() {

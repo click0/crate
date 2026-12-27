@@ -65,6 +65,12 @@ std::string validateQueue(const std::string &queue);
 std::string ipfwRate(const std::string &rate);
 std::string ipfwBurst(const std::string &burst);
 std::string ipfwQueue(const std::string &queue);
+// 1.1.164: "" when the host's dummynet takes that queue, else the reason.
+// validateQueue allows 1..1000 slots and any size in KB / MB; ipfw(8)
+// refuses what is past net.inet.ip.dummynet.pipe_slot_limit (100) and
+// pipe_byte_limit (1048576) — after `--clear` had cleared, which left
+// the jail with no limit. A limit of 0 or less is not known: not checked.
+std::string queueWithinLimits(const std::string &queue, long slotLimit, long byteLimit);
 
 // Validate an IPv4 address string used to bind the pipe rule.
 std::string validateIp(const std::string &ip);

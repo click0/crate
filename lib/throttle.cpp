@@ -334,15 +334,20 @@ bool throttleCommand(const Args &args) {
       std::cerr << rang::style::reset << std::endl;
     }
     // 1.1.160: dummynet is loaded here — ipfw(8) does not do it for a
-    // pipe ("setsockopt(IP_DUMMYNET3): Protocol not available"). Not on a
-    // host without ipfw, though: dummynet.ko pulls ipfw in, and ipfw's
-    // default rule is deny-all (Util::ensureIpfwNatIsLoaded has the story).
-    if (!IpfwOps::present())
-      ERR("this host has no ipfw, which `crate throttle` shapes with. Loading it is the "
-          "operator's to do — its default rule is deny-all: configure ipfw (rc.conf "
-          "firewall_enable / firewall_type), or `kenv net.inet.ip.fw.default_to_accept=1 && "
-          "kldload ipfw dummynet`")
-    Util::ensureKernelModuleIsLoaded("dummynet");
+    // pipe ("setsockopt(IP_DUMMYNET3): Protocol not available").
+    // 1.1.164: on a host without ipfw too, the way `crate run` loads
+    // ipfw_nat for NAT: dummynet.ko pulls ipfw in, whose default rule is
+    // deny-all, so net.inet.ip.fw.default_to_accept=1 is set first unless
+    // the operator has set it (Util::ensureIpfwModuleIsLoaded). Up to
+    // 1.1.163 the command stopped and named the two commands to run.
+    Util::ensureIpfwModuleIsLoaded("dummynet", "crate throttle");
+    // 1.1.164: the queue against what this host's dummynet takes, before
+    // anything is cleared or changed (ThrottlePure::queueWithinLimits);
+    // ipfw(8)'s own defaults when the limits cannot be read
+    if (auto e = ThrottlePure::queueWithinLimits(spec.queue,
+            Util::getSysctlLong("net.inet.ip.dummynet.pipe_slot_limit", 100),
+            Util::getSysctlLong("net.inet.ip.dummynet.pipe_byte_limit", 1024 * 1024)); !e.empty())
+      ERR(e)
   }
 
   // 1.1.162: one number for every jail's binds; held while they change

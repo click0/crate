@@ -581,6 +581,37 @@ ATF_TEST_CASE_BODY(leftovers_of_an_interface_and_pipes_under_queues) {
   ATF_REQUIRE_EQ(buildQueueShowAllArgv()[1], std::string("queue"));
 }
 
+// 1.1.164: the queue against what the host's dummynet takes — checked
+// before anything is cleared (ipfw(8) refused it after)
+ATF_TEST_CASE_WITHOUT_HEAD(queue_against_the_hosts_limits);
+ATF_TEST_CASE_BODY(queue_against_the_hosts_limits) {
+  using ThrottlePure::queueWithinLimits;
+  const long S = 100, B = 1048576;
+  ATF_REQUIRE(queueWithinLimits("", S, B).empty());
+  ATF_REQUIRE(queueWithinLimits("1", S, B).empty());
+  ATF_REQUIRE(queueWithinLimits("100", S, B).empty());
+  ATF_REQUIRE(!queueWithinLimits("101", S, B).empty());
+  ATF_REQUIRE(!queueWithinLimits("1000", S, B).empty());
+  ATF_REQUIRE(queueWithinLimits("1000", 1000, B).empty());    // the operator raised it
+  ATF_REQUIRE(queueWithinLimits("256KB", S, B).empty());
+  ATF_REQUIRE(queueWithinLimits("1024KB", S, B).empty());     // ipfw(8): refused when above, not at
+  ATF_REQUIRE(queueWithinLimits("1MB", S, B).empty());
+  ATF_REQUIRE(!queueWithinLimits("1025KB", S, B).empty());
+  ATF_REQUIRE(!queueWithinLimits("2MB", S, B).empty());
+  ATF_REQUIRE(queueWithinLimits("0.5MB", S, B).empty());
+  ATF_REQUIRE(!queueWithinLimits("1.5MB", S, B).empty());
+  ATF_REQUIRE(queueWithinLimits("2MB", S, 4 * B).empty());
+  // which limit, and its value, are named
+  ATF_REQUIRE(queueWithinLimits("101", S, B).find("pipe_slot_limit is 100") != std::string::npos);
+  ATF_REQUIRE(queueWithinLimits("2MB", S, B).find("pipe_byte_limit is 1048576") != std::string::npos);
+  ATF_REQUIRE(queueWithinLimits("2MB", S, B).find("2097152 bytes") != std::string::npos);
+  // a limit that is not known is not checked; what validateQueue refuses is its to say
+  ATF_REQUIRE(queueWithinLimits("900", 0, B).empty());
+  ATF_REQUIRE(queueWithinLimits("900MB", S, -1).empty());
+  ATF_REQUIRE(queueWithinLimits("lots", S, B).empty());
+  ATF_REQUIRE(!queueWithinLimits("99999999999999999999999", S, B).empty());
+}
+
 // 1.1.162: the one number the binds have — after every slot's OUT rules
 ATF_TEST_CASE_WITHOUT_HEAD(bind_rule_is_the_last_of_the_out_range);
 ATF_TEST_CASE_BODY(bind_rule_is_the_last_of_the_out_range) {
@@ -601,6 +632,7 @@ ATF_TEST_CASE_BODY(bind_rule_is_the_last_of_the_out_range) {
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, leftovers_of_jails_that_are_gone);
   ATF_ADD_TEST_CASE(tcs, leftovers_of_an_interface_and_pipes_under_queues);
+  ATF_ADD_TEST_CASE(tcs, queue_against_the_hosts_limits);
   ATF_ADD_TEST_CASE(tcs, bind_rule_is_the_last_of_the_out_range);
   ATF_ADD_TEST_CASE(tcs, values_as_ipfw_reads_them);
   ATF_ADD_TEST_CASE(tcs, values_that_are_no_whole_number);

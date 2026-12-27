@@ -298,6 +298,20 @@ ATF_TEST_CASE_BODY(ipfw_nat_load_advice)
 	ATF_REQUIRE(without.find("firewall_enable") != std::string::npos);
 }
 
+// 1.1.164: the same for dummynet, which `crate throttle` loads
+ATF_TEST_CASE_WITHOUT_HEAD(ipfw_module_load_advice);
+ATF_TEST_CASE_BODY(ipfw_module_load_advice)
+{
+	ATF_REQUIRE_EQ(Util::ipfwModuleLoadAdvice("ipfw_nat", true), Util::ipfwNatLoadAdvice(true));
+	ATF_REQUIRE_EQ(Util::ipfwModuleLoadAdvice("ipfw_nat", false), Util::ipfwNatLoadAdvice(false));
+	const auto with = Util::ipfwModuleLoadAdvice("dummynet", true);
+	ATF_REQUIRE(with.find("kldload dummynet") != std::string::npos);
+	ATF_REQUIRE(with.find("default_to_accept") == std::string::npos);
+	const auto without = Util::ipfwModuleLoadAdvice("dummynet", false);
+	ATF_REQUIRE(without.find("kenv net.inet.ip.fw.default_to_accept=1 && kldload dummynet") != std::string::npos);
+	ATF_REQUIRE(without.find("ipfw_nat") == std::string::npos);
+}
+
 // 1.1.102: Fs::elfLinkage — a static ELF (no PT_DYNAMIC) gets no ldd(1),
 // which refuses it and used to fail `crate create` (pkg-static).
 static std::string elfHead(bool is64, bool le, std::vector<uint32_t> phTypes, size_t keep = 0)
@@ -362,6 +376,7 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, link_target_in_tree);
 	ATF_ADD_TEST_CASE(tcs, fileExists_dirExists_reject_socket);
 	ATF_ADD_TEST_CASE(tcs, ipfw_nat_load_advice);
+	ATF_ADD_TEST_CASE(tcs, ipfw_module_load_advice);
 	ATF_ADD_TEST_CASE(tcs, filePathToBareName_full_path);
 	ATF_ADD_TEST_CASE(tcs, filePathToBareName_no_dir);
 	ATF_ADD_TEST_CASE(tcs, filePathToBareName_no_ext);
