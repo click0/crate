@@ -44,7 +44,6 @@ jobs:
   lite:
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -101,7 +100,7 @@ jobs:
           # happens in the base", D47473), which is what first broke
           # this job (PR #228: "No packages available to install
           # matching 'kyua'"). FreeBSD 14.x ships /usr/bin/kyua — verified
-          # present in this image. pkg is tried only for older images.
+          # present in this image (і в образі 15.2: 1.1.166). pkg is tried only for older images.
           sudo pkg install -y kyua 2>/dev/null \
             || echo "kyua pkg gone (deleted 2026-05, lives in base) — using /usr/bin/kyua"
           echo "--- kyua/ATF preflight ---"

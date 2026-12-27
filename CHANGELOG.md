@@ -6,6 +6,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.166] — 2026-12-27
+
+**FreeBSD 15.2 in CI and in the release builds: the release now has
+binaries built on 15.2 beside those built on 14.2 and 15.0.**
+
+- `release.yml`: the build matrix is 14.2, 15.0, 15.2 — six files in a
+  release (`crate-X.Y.Z-freebsd-15.2-amd64.tar.xz` and its `.sha256`
+  are new), and the Downloads table of the release notes lists them.
+- `freebsd-build-lite.yml` (every push): compiles and links the four
+  programs and runs the unit tests on 14.2 and on 15.2, as two jobs.
+  `freebsd-build.yml` (manual) has 15.2 in its matrix too.
+- These three workflows boot the VM with cross-platform-actions 1.9.0
+  (was 1.2.0): 15.2 is there since 1.9.0. `freebsd-smoke.yml` is
+  unchanged (14.4, action 1.2.0).
+- No change to crate itself: 15.2-RELEASE (clang 21.1.8) builds the
+  tree as it is, with the warnings 14.2 (clang 18.1.6) gives.
+- 14.2 and 15.0 are past their end of life and stay for now; what that
+  leaves open is in TODO §11.
+
 ## [1.1.165] — 2026-12-27
 
 **`crate throttle --show` says what binds each pipe and how much went

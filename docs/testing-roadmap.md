@@ -5,7 +5,7 @@
 ### Що є зараз
 
 - **`tests/ci-verify.sh`** — 2064 рядки, 29+ тестових секцій (T01–T29)
-- **GitHub Actions CI** — збірка і тести на FreeBSD 14.2 та 15.0
+- **GitHub Actions CI** — збірка і тести на FreeBSD 14.2, 15.0 та 15.2
 - **Тип тестів:** source-level grep перевірки + compile-time верифікація + runtime integration
 - **Запуск:** `sudo sh tests/ci-verify.sh .`
 
