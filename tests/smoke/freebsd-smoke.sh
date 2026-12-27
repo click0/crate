@@ -74,7 +74,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # vnetback, counts, cpus, wire, caps, dataplane,
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
-# thrpolicy, thrstale)
+# thrpolicy, thrstale, thrload)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -1135,6 +1135,108 @@ thrstale() {
     vulnerable thrstale "the throttle of a jail removed by hand:$_tt"
   else
     fixed thrstale
+  fi
+}
+
+# thrload: 1.1.164 — crate throttle and what the host cannot take. A queue
+# past dummynet's limits (net.inet.ip.dummynet.pipe_slot_limit, 100 slots;
+# pipe_byte_limit, 1 MB) passed crate's own check and was refused by
+# ipfw(8) — after `--clear` had cleared, so the jail was left with no
+# limit. And a host without ipfw: the command stopped and named what to
+# load; it loads ipfw now as `crate run` does for NAT, accepting by
+# default. Root's NAT-mode jail; ipfw and its modules are unloaded under
+# it (the kernel environment keeps default_to_accept=1 from dataplane) and
+# loaded again before the jail stops.
+thrload() {
+  _u=$D/user/ob _tt= _tbad= _tl=$D/user/thrload.log _log=/var/log/crate/smokenet/console.log
+  say "crate throttle with a queue past the host's limits, and on a host without ipfw"
+  kldstat -q -m dummynet || fail "the thrload check needs dummynet (throttle loads it)"
+  pipe() { sudo -n ipfw pipe show 2> /dev/null | grep "^0*$1:"; }
+  bound() { sudo -n ipfw list 2> /dev/null | grep "^[0-9]* pipe $1 "; }
+  # what only the part without ipfw can break: told in a repro run, a failure otherwise
+  hard() { if reproing thrload; then echo "note: $1"; else _tbad="$_tbad $1"; fi; }
+  sudo -n rm -f "$_log"
+  nohup sudo -n crate run --var OUT=none -f "$_u/smokenet.crate" > "$_u/thrload.run.log" 2>&1 &
+  _tpid=$!
+  waitfor 60 findjail /var/run/crate/0/jail-smokenet- && waitfor 60 sudo -n grep -q smoke-ok "$_log" ||
+    { cat "$_u/thrload.run.log"; fail "crate run of smokenet as root"; }
+  _pi=$((10000 + 2 * J))
+  _sl=$(sysctl -n net.inet.ip.dummynet.pipe_slot_limit) || fail "no net.inet.ip.dummynet.pipe_slot_limit"
+  _bl=$(sysctl -n net.inet.ip.dummynet.pipe_byte_limit) || fail "no net.inet.ip.dummynet.pipe_byte_limit"
+  echo "dummynet takes a queue of $_sl slots, $_bl bytes"
+  thr() {
+    _trc=0
+    sudo -n crate throttle "$J" "$@" > "$_tl" 2>&1 || _trc=$?
+    echo "crate throttle $J $*: exit $_trc"
+    sed 's/^/  | /' "$_tl"
+  }
+  # held <rate>: the ingress limit is that one, and bound
+  held() { pipe "$_pi" | grep -q " $1 Mbit/s" && bound "$_pi" > /dev/null; }
+  # at the limits: taken
+  thr --ingress 10Mbit/s --queue "$_sl"
+  [ "$_trc" = 0 ] && held 10.000 || _tbad="$_tbad $_sl-slots-not-taken"
+  thr --ingress 10Mbit/s --queue "$((_bl / 1024))KB"
+  [ "$_trc" = 0 ] && held 10.000 || _tbad="$_tbad $((_bl / 1024))KB-not-taken"
+  # past them: refused, and the limit that was set stays
+  thr --clear --ingress 1Mbit/s --queue "$((_sl + 1))"
+  [ "$_trc" != 0 ] || _tbad="$_tbad $((_sl + 1))-slots-taken"
+  held 10.000 || _tt="$_tt cleared-then-refused-$((_sl + 1))-slots"
+  thr --ingress 10Mbit/s
+  [ "$_trc" = 0 ] && held 10.000 || _tbad="$_tbad limit-not-set-again"
+  thr --clear --ingress 1Mbit/s --queue "$((_bl / 1024 + 1))KB"
+  [ "$_trc" != 0 ] || _tbad="$_tbad $((_bl / 1024 + 1))KB-taken"
+  held 10.000 || _tt="$_tt cleared-then-refused-$((_bl / 1024 + 1))KB"
+  thr --clear
+  [ "$_trc" = 0 ] || _tbad="$_tbad clear:$_trc"
+
+  # no ipfw: the modules go under the running jail
+  _unl=
+  for _m in dummynet ipfw_nat ipfw; do
+    if kldstat -q -m "$_m"; then
+      sudo -n kldunload "$_m" 2>&1 || _unl="$_unl $_m"
+    fi
+  done
+  if [ -n "$_unl" ] || kldstat -q -m ipfw; then
+    hard "ipfw-would-not-unload:${_unl# }"
+  else
+    echo "ipfw unloaded; kenv net.inet.ip.fw.default_to_accept: $(kenv -q net.inet.ip.fw.default_to_accept 2> /dev/null || echo unset)"
+    thr --ingress 5Mbit/s
+    if [ "$_trc" != 0 ]; then
+      if grep -q 'no ipfw' "$_tl"; then
+        _tt="$_tt stops-without-ipfw"
+      else
+        _tbad="$_tbad without-ipfw:exit-$_trc"
+      fi
+    else
+      kldstat -q -m ipfw && kldstat -q -m dummynet || _tbad="$_tbad throttle-loaded-no-ipfw"
+      held 5.000 || _tbad="$_tbad not-shaped-after-the-load"
+      echo "ipfw's rules after the load:"
+      sudo -n ipfw list | sed 's/^/  /'
+      sudo -n ipfw list | grep -q '^65535 allow ip from any to any' || _tbad="$_tbad the-default-rule-is-not-allow"
+    fi
+  fi
+  # as it was, before the jail stops: its teardown deletes rules
+  for _m in ipfw ipfw_nat dummynet; do
+    kldstat -q -m "$_m" || sudo -n kldload "$_m" || fail "kldload $_m"
+  done
+  sudo -n ipfw list | grep -q '^65000 allow ip from any to any' ||
+    sudo -n ipfw -q add 65000 allow ip from any to any   # dataplane's
+  sudo -n crate stop "$J" > "$_tl" 2>&1 || { sed 's/^/  stop | /' "$_tl"; hard "crate-stop-failed"; }
+  if ! waitfor 60 gone "$_tpid"; then
+    hard "the-run-did-not-end"
+    sudo -n pkill -9 -f '^crate run .*smokenet\.crate' || true
+    sudo -n jail -r "$J" 2> /dev/null || true
+  fi
+  tail -5 "$_u/thrload.run.log" | sed 's/^/  run | /'
+  sudo -n crate clean > "$_tl" 2>&1 || { cat "$_tl"; fail "crate clean"; }
+  grep -i 'deleting\|destroying\|removing\|warning' "$_tl" | sed 's/^/  clean | /'
+  ! pipe "$_pi" > /dev/null && ! bound "$_pi" > /dev/null || _tbad="$_tbad the-throttle-of-$J-stays"
+
+  [ -z "$_tbad" ] || fail "crate throttle and what the host takes:$_tbad${_tt:+; bugs:$_tt}"
+  if [ -n "$_tt" ]; then
+    vulnerable thrload "crate throttle:$_tt"
+  else
+    fixed thrload
   fi
 }
 
@@ -2797,6 +2899,7 @@ user)
   pipesleft # 1.1.161: after throttle (dummynet)
   thrpolicy # 1.1.162: after pipesleft
   thrstale  # 1.1.163: after thrpolicy; kills a crate run and cleans up after it
+  thrload   # 1.1.164: after thrstale; unloads ipfw under a jail and loads it again
   killedrun # 1.1.150: after outbound (its crate); restarts crated
   leftjail  # 1.1.151-1.1.153
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
@@ -2815,7 +2918,7 @@ clean)
   ;;
 
 report)
-  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/retune.run.log "$D"/user/ob/throttle.run.log "$D"/user/ob/pipesleft.run.log "$D"/user/ob/pipesleft.run2.log "$D"/user/ob/thrpolicy.run.log "$D"/user/ob/thrstale.run.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
+  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/retune.run.log "$D"/user/ob/throttle.run.log "$D"/user/ob/pipesleft.run.log "$D"/user/ob/pipesleft.run2.log "$D"/user/ob/thrpolicy.run.log "$D"/user/ob/thrstale.run.log "$D"/user/ob/thrload.run.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
            /var/log/crate/$NAME/console.log /var/run/crate/*/logs/$NAME/console.log; do
     [ -f "$f" ] || continue
     echo "----- $f"; tail -n 60 "$f"
