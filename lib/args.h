@@ -179,6 +179,7 @@ public:
   std::string throttleQueue;         // --queue (slot count or "100KB")
   bool        throttleClear = false; // --clear: drop pipes + binds
   bool        throttleShow = false;  // --show: dump pipe state
+  bool        throttleJson = false;  // 1.1.165: -j/--json, with --show
 
   // update parameters (0.8.41)
   std::string updateTarget;          // positional: jail name or JID

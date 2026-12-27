@@ -746,12 +746,38 @@ throttle() {
 
   thr --show
   [ "$_trc" = 0 ] || _tbad="$_tbad show:$_trc"
+  # 1.1.165: --show says what binds each pipe, and -j gives it to a script
+  grep -q "bound by rule [0-9]*: .* out xmit " "$_tl" && grep -q "bound by rule [0-9]*: .* in recv " "$_tl" ||
+    _tt="$_tt show-does-not-say-what-binds"
+  thr --show -j
+  if [ "$_trc" != 0 ]; then
+    _tt="$_tt show-has-no-json"
+  else
+    _js=$(grep '^{' "$_tl") || _js=
+    [ "$(printf '%s\n' "$_js" | wc -l)" -eq 1 ] || _tbad="$_tbad json-is-not-one-line"
+    has() { case "$_js" in *"$2"*) ;; *) _tbad="$_tbad json-lacks-$1" ;; esac; }
+    has jid "\"jid\":$J,"
+    has ingress-pipe "\"ingress\":{\"pipe\":$_pi,\"configured\":true,\"rate\":\"10.000 Mbit/s\",\"rate_bps\":10000000,"
+    has egress-pipe "\"egress\":{\"pipe\":$_pe,\"configured\":true,\"rate\":\"5.000 Mbit/s\",\"rate_bps\":5000000,"
+    has queue '"queue":"50 sl."'
+    has ingress-bind 'ip from any to any out xmit epair'
+    has egress-bind 'ip from any to any in recv epair'
+    has bind-counters '","packets":'
+    [ "$(grep -vc '^{' "$_tl")" = 0 ] || _tbad="$_tbad json-with-other-lines"
+  fi
 
   thr --clear --show
   if pipe "$_pi" > /dev/null || pipe "$_pe" > /dev/null || bound "$_ri" || bound "$_re"; then
     _tbad="$_tbad clear-show-cleared-nothing"
   fi
   [ "$_trc" = 0 ] || _tt="$_tt clear-show-fails"
+  # nothing set: the JSON says so, and -j without --show is refused
+  thr --show -j
+  if [ "$_trc" = 0 ]; then
+    grep -q "\"ingress\":{\"pipe\":$_pi,\"configured\":false,\"binds\":\[\]}" "$_tl" || _tbad="$_tbad json-of-no-throttle"
+  fi
+  thr -j
+  [ "$_trc" != 0 ] || _tbad="$_tbad -j-alone-accepted"
 
   both
   thr --clear --ingress 1Mbit/s

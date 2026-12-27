@@ -570,7 +570,7 @@ static void usageDoctor() {
 static void usageThrottle() {
   std::cout << "usage: crate throttle <jail> [--ingress RATE] [--egress RATE]" << std::endl;
   std::cout << "                       [--ingress-burst BYTES] [--egress-burst BYTES]" << std::endl;
-  std::cout << "                       [--queue N] [--clear] [--show]" << std::endl;
+  std::cout << "                       [--queue N] [--clear] [--show [-j]]" << std::endl;
   std::cout << "" << std::endl;
   std::cout << "True token-bucket network rate limiting via dummynet(4) — sustained" << std::endl;
   std::cout << "rate (bw) plus burst capacity. Sister to `crate retune` (which targets" << std::endl;
@@ -593,6 +593,7 @@ static void usageThrottle() {
   std::cout << "  crate throttle torrent --ingress 10Mbit/s --egress 5Mbit/s --ingress-burst 1MB" << std::endl;
   std::cout << "  crate throttle torrent --egress 1Mbit/s --queue 100" << std::endl;
   std::cout << "  crate throttle torrent --show" << std::endl;
+  std::cout << "  crate throttle torrent --show -j                   the limits and counters as JSON" << std::endl;
   std::cout << "  crate throttle torrent --clear" << std::endl;
   std::cout << "  crate throttle torrent --clear --ingress 2Mbit/s   only this limit is left" << std::endl;
   std::cout << "" << std::endl;
@@ -1697,9 +1698,11 @@ Args parseArguments(int argc, char** argv, unsigned &processed) {
       case CmdThrottle:
         if (auto argShort = isShort(argv[a])) {
           if (argShort == 'h') { usageThrottle(); exit(0); }
+          if (argShort == 'j') { args.throttleJson = true; break; }   // 1.1.165
           err("unsupported short option '%s'", argv[a]);
         } else if (auto argLong = isLong(argv[a])) {
           if (strEq(argLong, "help")) { usageThrottle(); exit(0); }
+          else if (strEq(argLong, "json"))           args.throttleJson = true;
           else if (strEq(argLong, "ingress"))        args.throttleIngressRate = getArgParam(++a, argc, argv);
           else if (strEq(argLong, "ingress-burst"))  args.throttleIngressBurst = getArgParam(++a, argc, argv);
           else if (strEq(argLong, "egress"))         args.throttleEgressRate = getArgParam(++a, argc, argv);
