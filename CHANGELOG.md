@@ -38,6 +38,16 @@ it changes anything, and loads ipfw itself on a host that has none
 - Smoke: `thrload` (a queue at and past the two limits with `--clear`;
   ipfw and its modules unloaded under a running jail, then `crate
   throttle`).
+- Checked in CI on FreeBSD 14.4. Before the fix: `reproduced (thrload):
+  cleared-then-refused-101-slots cleared-then-refused-1025KB
+  stops-without-ipfw`. With it: 100 slots and 1024KB are taken, 101
+  slots and 1025KB are refused with the limit named and the 10 Mbit/s
+  limit stays; with ipfw, ipfw_nat and dummynet unloaded `crate
+  throttle` loads ipfw and dummynet (default rule `allow`) and shapes,
+  and again with dummynet there and ipfw unloaded. Not run: a kernel
+  environment without `default_to_accept` (the smoke's is set by an
+  earlier check, so crate setting it itself, and its warning, were not
+  seen), and a non-root caller.
 
 ## [1.1.163] — 2026-12-26
 
