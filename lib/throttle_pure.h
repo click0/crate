@@ -175,6 +175,52 @@ Leftovers leftoversOfIface(const std::string &ipfwList, const std::string &pipeS
 // past "add N".
 std::string bindText(const std::vector<std::string> &bindArgv);
 
+// --- 1.1.165: what `--show` tells ---
+
+// One pipe, out of `ipfw pipe <id> show`:
+//   10098:  10.000 Mbit/s    0 ms burst 0
+//   q141170  50 sl. 0 flows (1 buckets) sched 75634 weight 0 lmax 0 pri 0 droptail
+//    sched 75634 type FIFO flags 0x0 0 buckets 1 active
+//   BKT Prot ___Source IP/port____ ____Dest. IP/port____ Tot_pkt/bytes Pkt/Byte Drp
+//     0 ip           0.0.0.0/0             0.0.0.0/0        1      116  0    0   0
+// The rate is what ipfw(8) prints, to three decimals; rateBps is that in
+// bits per second (0: unlimited, -1: not understood). The flow lines are
+// there while a flow is active, and dummynet forgets an idle one: they
+// are what is in the pipe now, not a total.
+struct PipeState {
+  bool configured = false;
+  std::string rate;                  // "10.000 Mbit/s", "unlimited"
+  long long rateBps = -1;
+  long delayMs = -1;
+  std::string burst;                 // as printed: "0", "1024 K"
+  std::string queue;                 // "50 sl.", "1024 KB"
+  unsigned flows = 0;
+  unsigned long long packets = 0, bytes = 0, queuedPackets = 0, queuedBytes = 0, drops = 0;
+};
+PipeState parsePipeShow(const std::string &pipeShow, unsigned pipeId);
+
+// The binds of a pipe with their counters, out of `ipfw -a list`
+// ("64999  536  539888 pipe 10098 ip from any to any out xmit epair0a"):
+// what was handed to the pipe since the rule was added. No bind: the
+// pipe shapes nothing.
+struct BindState {
+  unsigned rule = 0;
+  std::string match;                 // "ip from any to any out xmit epair0a"
+  unsigned long long packets = 0, bytes = 0;
+};
+std::vector<BindState> bindsWithCounters(const std::string &ipfwAList, unsigned pipeId, unsigned bindRule);
+
+// One direction, and the jail's two as `--show -j` prints them (one line)
+struct DirectionState {
+  unsigned pipe = 0;
+  PipeState state;
+  std::vector<BindState> binds;
+};
+std::string showJson(const std::string &jailName, int jid,
+                     const DirectionState &ingress, const DirectionState &egress);
+// `ipfw -a list`
+std::vector<std::string> buildRuleCountersArgv();
+
 // --- Argv builders ---
 
 // `ipfw pipe show` — every pipe (1.1.161)

@@ -207,20 +207,58 @@ std::vector<std::string> jailHostEpairs(int jid) {
 }
 
 // Both pipes of the jail, as ipfw(8) shows them
-void showPipes(int jid) {
+// 1.1.165: one direction as `--show` tells it — the pipe, and the rules
+// that hand packets to it with their counters. `--show` printed ipfw's
+// lines of the pipe alone: whether anything was bound to it, and how much
+// went through, it did not say.
+ThrottlePure::DirectionState directionState(int jid, bool egress, const std::string &rulesWithCounters,
+                                            unsigned rule, std::string *raw = nullptr) {
+  ThrottlePure::DirectionState d;
+  d.pipe = ThrottlePure::pipeIdForJail(jid, egress);
+  std::string out;
+  try {
+    out = Util::execCommandGetOutput(ThrottlePure::buildPipeShowArgv(d.pipe), "ipfw pipe show");
+  } catch (...) {
+    // no such pipe, or no dummynet
+  }
+  d.state = ThrottlePure::parsePipeShow(out, d.pipe);
+  d.binds = ThrottlePure::bindsWithCounters(rulesWithCounters, d.pipe, rule);
+  if (raw) *raw = out;
+  return d;
+}
+
+std::string rulesWithCounters() {
+  try {
+    return Util::execCommandGetOutput(ThrottlePure::buildRuleCountersArgv(), "ipfw -a list");
+  } catch (...) {
+    return "";
+  }
+}
+
+void showPipes(const std::string &jailName, int jid, bool json) {
+  const unsigned rule = bindRule();
+  const auto counters = rulesWithCounters();
+  if (json) {
+    std::cout << ThrottlePure::showJson(jailName, jid, directionState(jid, false, counters, rule),
+                                        directionState(jid, true, counters, rule))
+              << std::endl;
+    return;
+  }
   for (bool egress : {false, true}) {
-    auto pipeId = ThrottlePure::pipeIdForJail(jid, egress);
     std::string out;
-    try {
-      out = Util::execCommandGetOutput(ThrottlePure::buildPipeShowArgv(pipeId), "ipfw pipe show");
-    } catch (...) {
-      // no such pipe, or no dummynet
-    }
-    std::cout << "--- " << (egress ? "egress" : "ingress") << " (pipe " << pipeId << ") ---";
-    if (out.find_first_not_of(" \t\r\n") == std::string::npos)
+    const auto d = directionState(jid, egress, counters, rule, &out);
+    std::cout << "--- " << (egress ? "egress" : "ingress") << " (pipe " << d.pipe << ") ---";
+    if (out.find_first_not_of(" \t\r\n") == std::string::npos) {
       std::cout << " (no pipe configured)\n";
-    else
+    } else {
       std::cout << "\n" << out;
+      if (!out.empty() && out.back() != '\n') std::cout << "\n";
+    }
+    for (const auto &b : d.binds)
+      std::cout << "bound by rule " << b.rule << ": " << b.match << " (" << b.packets << " packets, "
+                << b.bytes << " bytes)\n";
+    if (d.binds.empty() && d.state.configured)
+      std::cout << "not bound: no rule hands packets to this pipe\n";
   }
 }
 
@@ -292,6 +330,8 @@ unsigned Throttle::sweepGone(const std::set<int> &running, bool dryRun) {
 bool throttleCommand(const Args &args) {
   if (args.throttleTarget.empty())
     ERR("the 'throttle' command requires a jail name (positional arg)")
+  if (args.throttleJson && !args.throttleShow)   // 1.1.165
+    ERR("-j is how --show prints: give it with --show")
 
   // 1.1.160: all that was asked for is checked before anything is changed
   // (ThrottlePure::planFor). --clear came first of all, and what followed
@@ -379,17 +419,20 @@ bool throttleCommand(const Args &args) {
                    /*egress*/true, rule);
 
   if (plan.show)
-    showPipes(jail->jid);
+    showPipes(jail->name, jail->jid, args.throttleJson);
 
+  // 1.1.165: with -j the output is the JSON alone; what was done goes
+  // where the progress lines go
+  std::ostream &done = args.throttleJson ? std::cerr : std::cout;
   if (plan.ingress || plan.egress)
-    std::cout << rang::fg::green
+    done << rang::fg::green
               << "throttle: " << jail->name << " (jid " << jail->jid << ")"
               << (plan.clear ? " cleared, then" : "")
               << (spec.ingressRate.empty() ? "" : (" ingress=" + spec.ingressRate))
               << (spec.egressRate.empty()  ? "" : (" egress="  + spec.egressRate))
               << rang::style::reset << std::endl;
   else if (plan.clear)
-    std::cout << rang::fg::green
+    done << rang::fg::green
               << "throttle: cleared for " << jail->name
               << rang::style::reset << std::endl;
   return true;

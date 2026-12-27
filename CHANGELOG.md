@@ -6,6 +6,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.165] — 2026-12-27
+
+**`crate throttle --show` says what binds each pipe and how much went
+through, and `-j` gives it as JSON (TODO §3 LOW, what 1.1.164 left
+open).**
+
+- `--show` printed ipfw(8)'s lines of the two pipes and nothing about
+  the rules: a pipe nothing is bound to looked the same as one that
+  shapes. Each direction now lists the rules that hand packets to its
+  pipe with their counters (`bound by rule 64999: ip from any to any
+  out xmit epair0a (536 packets, 539888 bytes)`), or says that no rule
+  does.
+- `--show -j` (`--json`): one line of JSON — the jail, its jid, and for
+  `ingress` and `egress` the pipe, whether it is configured, the rate
+  as printed and in bits per second, delay, burst, queue, the flows in
+  the pipe now (packets, bytes, queued, drops) and the binds with their
+  counters. With `-j` only the JSON is on the standard output; what was
+  changed in the same command is reported on the standard error. `-j`
+  without `--show` is refused.
+- `ThrottlePure::parsePipeShow`, `bindsWithCounters`, `showJson`, with
+  unit tests on what FreeBSD 14.4 printed.
+- Smoke: the `throttle` check reads the bind lines and the JSON of a
+  throttled jail and of one with no limit.
+
 ## [1.1.164] — 2026-12-27
 
 **`crate throttle` checks the queue against what the host takes before

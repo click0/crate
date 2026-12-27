@@ -323,8 +323,9 @@ The bhyve/VM track is in TODO2.
   accepts is not limited, and nothing says so — the jail's DNS to the
   host's resolver, the answers of its forwarded ports over IPv6, a
   bridge jail under a stack's network_policy `allow`, and anything the
-  operator's own rules accept before that number. `--show` could say how
-  much went through the pipes. With net.inet.ip.fw.one_pass=1 a pipe
+  operator's own rules accept before that number (`--show` has what
+  reached each pipe since 1.1.165, not what went past it). With
+  net.inet.ip.fw.one_pass=1 a pipe
   accepts what reaches it: on a host whose default rule is deny, what
   neither crate's nor the operator's rules decide for a throttled jail
   is let through. The binds share one rule number, so one jail's go by
@@ -621,9 +622,13 @@ The bhyve/VM track is in TODO2.
   since 1.1.48, WarmPure::validateJailName) JSON at :180-189 emits jail->name / rctl values
   unescaped (non-crate jails can have arbitrary names). Follow mode
   never notices rotation/truncation.
-* (LOW, left open by 1.1.164) `crate throttle --show` prints ipfw's own
-  lines; there is no -j form. A burst is not checked against the host
-  as the queue is (ipfw(8) takes any size). Util::ensureIpfwModuleIsLoaded
+* (LOW, left open by 1.1.164) `crate throttle`: a burst is not checked
+  against the host as the queue is (ipfw(8) takes any size). `--show
+  -j` (1.1.165) gives the rate to the three decimals ipfw(8) prints and
+  the burst as its text, not the numbers that were set; the flow
+  counters are of the flows in the pipe now, and the bind counters
+  start again when the binds' rule is deleted and put back (any jail's
+  throttle changing). Util::ensureIpfwModuleIsLoaded
   takes a default_to_accept the operator has set to 0 for their choice
   and loads ipfw denying by default, as `crate run` does for NAT — on a
   host with no ipfw rules of its own that cuts it off; and what it sets

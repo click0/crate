@@ -2,6 +2,7 @@
 
 #include "throttle_pure.h"
 #include "netaddr_pure.h"
+#include "json_pure.h"     // 1.1.165: showJson
 
 #include <algorithm>
 #include <sstream>
@@ -528,6 +529,157 @@ std::vector<std::string> buildRuleDeleteArgv(unsigned ruleId) {
 
 std::vector<std::string> buildPipeDeleteArgv(unsigned pipeId) {
   return {"/sbin/ipfw", "pipe", std::to_string(pipeId), "delete"};
+}
+
+// --- 1.1.165: what `--show` tells ---
+
+namespace {
+
+std::vector<std::string> wordsOf(const std::string &line) {
+  std::istringstream ws(line);
+  std::vector<std::string> words;
+  for (std::string w; ws >> w;) words.push_back(w);
+  return words;
+}
+
+// "<digits>" as a number; false when it is anything else or does not fit
+bool counter(const std::string &s, unsigned long long &n) {
+  if (s.empty() || s.size() > 19) return false;
+  n = 0;
+  for (char c : s) {
+    if (c < '0' || c > '9') return false;
+    n = n * 10 + (unsigned)(c - '0');
+  }
+  return true;
+}
+
+// "10.000" of a unit as a whole number of bits per second, or -1
+long long rateOf(const std::string &value, unsigned long long unit) {
+  unsigned long long whole = 0, frac = 0, scale = 1;
+  size_t i = 0;
+  if (value.empty()) return -1;
+  for (; i < value.size() && value[i] != '.'; i++) {
+    if (value[i] < '0' || value[i] > '9' || whole > 1000000000000ull) return -1;
+    whole = whole * 10 + (unsigned)(value[i] - '0');
+  }
+  if (i < value.size())
+    for (i++; i < value.size(); i++) {
+      if (value[i] < '0' || value[i] > '9') return -1;
+      if (scale < 1000000) { frac = frac * 10 + (unsigned)(value[i] - '0'); scale *= 10; }
+    }
+  return (long long)(whole * unit + (frac * unit + scale / 2) / scale);
+}
+
+} // anon
+
+PipeState parsePipeShow(const std::string &pipeShow, unsigned pipeId) {
+  PipeState st;
+  std::istringstream is(pipeShow);
+  std::string line;
+  bool mine = false, flowLines = false;
+  while (std::getline(is, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    size_t end = 0;
+    const long head = leadingNumber(line, &end);
+    if (head >= 0 && end < line.size() && line[end] == ':') {   // a pipe's first line
+      mine = head == (long)pipeId;
+      flowLines = false;
+      if (!mine) continue;
+      st.configured = true;
+      const auto w = wordsOf(line.substr(end + 1));
+      size_t i = 0;
+      if (i < w.size() && w[i] == "unlimited") {
+        st.rate = w[i];
+        st.rateBps = 0;
+        i++;
+      } else if (i + 1 < w.size()) {
+        st.rate = w[i] + " " + w[i + 1];
+        const unsigned long long unit = w[i + 1] == "Mbit/s" ? 1000000ull : w[i + 1] == "Kbit/s" ? 1000ull
+                                      : w[i + 1] == "bit/s" ? 1ull : 0ull;
+        st.rateBps = unit ? rateOf(w[i], unit) : -1;
+        i += 2;
+      }
+      if (i + 1 < w.size() && w[i + 1] == "ms") {
+        unsigned long long d = 0;
+        if (counter(w[i], d)) st.delayMs = (long)d;
+        i += 2;
+      }
+      if (i < w.size() && w[i] == "burst")
+        for (i++; i < w.size(); i++) st.burst += (st.burst.empty() ? "" : " ") + w[i];
+      continue;
+    }
+    if (!mine) continue;
+    const auto w = wordsOf(line);
+    if (w.empty()) continue;
+    if (w[0] == "BKT") { flowLines = true; continue; }
+    if (st.queue.empty() && w.size() > 2 && w[0].size() > 1 && w[0][0] == 'q' && w[0][1] >= '0' && w[0][1] <= '9') {
+      st.queue = w[1] + " " + w[2];
+      continue;
+    }
+    if (flowLines && w.size() >= 9) {
+      // bucket, protocol, source, destination, then five counters
+      unsigned long long c[5];
+      bool ok = true;
+      for (size_t k = 0; k < 5; k++) ok = ok && counter(w[w.size() - 5 + k], c[k]);
+      if (!ok) continue;
+      st.flows++;
+      st.packets += c[0]; st.bytes += c[1]; st.queuedPackets += c[2]; st.queuedBytes += c[3]; st.drops += c[4];
+    }
+  }
+  return st;
+}
+
+std::vector<BindState> bindsWithCounters(const std::string &ipfwAList, unsigned pipeId, unsigned bindRule) {
+  std::vector<BindState> binds;
+  std::istringstream is(ipfwAList);
+  std::string line;
+  while (std::getline(is, line)) {
+    const auto w = wordsOf(line);
+    // number, packets, bytes, "pipe", P, the match
+    if (w.size() < 6 || w[3] != "pipe") continue;
+    unsigned long long number = 0, pipe = 0;
+    BindState b;
+    if (!counter(w[0], number) || !counter(w[1], b.packets) || !counter(w[2], b.bytes) || !counter(w[4], pipe))
+      continue;
+    if (pipe != pipeId || !cratePipe((long)pipe)) continue;
+    if (number != bindRule && number != pipe + (kRuleBase - kPipeBase)) continue;   // not a bind of crate's
+    b.rule = (unsigned)number;
+    for (size_t i = 5; i < w.size(); i++) b.match += (i > 5 ? " " : "") + w[i];
+    binds.push_back(b);
+  }
+  return binds;
+}
+
+std::string showJson(const std::string &jailName, int jid,
+                     const DirectionState &ingress, const DirectionState &egress) {
+  auto dir = [](const DirectionState &d) {
+    std::ostringstream o;
+    o << "{\"pipe\":" << d.pipe << ",\"configured\":" << (d.state.configured ? "true" : "false");
+    if (d.state.configured) {
+      o << ",\"rate\":" << JsonPure::quote(d.state.rate);
+      if (d.state.rateBps >= 0) o << ",\"rate_bps\":" << d.state.rateBps;
+      if (d.state.delayMs >= 0) o << ",\"delay_ms\":" << d.state.delayMs;
+      o << ",\"burst\":" << JsonPure::quote(d.state.burst)
+        << ",\"queue\":" << JsonPure::quote(d.state.queue)
+        << ",\"flows\":{\"active\":" << d.state.flows << ",\"packets\":" << d.state.packets
+        << ",\"bytes\":" << d.state.bytes << ",\"queued_packets\":" << d.state.queuedPackets
+        << ",\"queued_bytes\":" << d.state.queuedBytes << ",\"drops\":" << d.state.drops << "}";
+    }
+    o << ",\"binds\":[";
+    for (size_t i = 0; i < d.binds.size(); i++)
+      o << (i ? "," : "") << "{\"rule\":" << d.binds[i].rule << ",\"match\":" << JsonPure::quote(d.binds[i].match)
+        << ",\"packets\":" << d.binds[i].packets << ",\"bytes\":" << d.binds[i].bytes << "}";
+    o << "]}";
+    return o.str();
+  };
+  std::ostringstream o;
+  o << "{\"jail\":" << JsonPure::quote(jailName) << ",\"jid\":" << jid
+    << ",\"ingress\":" << dir(ingress) << ",\"egress\":" << dir(egress) << "}";
+  return o.str();
+}
+
+std::vector<std::string> buildRuleCountersArgv() {
+  return {"/sbin/ipfw", "-a", "list"};
 }
 
 std::vector<std::string> buildPipeShowArgv(unsigned pipeId) {

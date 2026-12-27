@@ -612,6 +612,125 @@ ATF_TEST_CASE_BODY(queue_against_the_hosts_limits) {
   ATF_REQUIRE(!queueWithinLimits("99999999999999999999999", S, B).empty());
 }
 
+// 1.1.165: what --show tells — a pipe out of `ipfw pipe N show`, its
+// binds with counters out of `ipfw -a list`, and the JSON of both
+ATF_TEST_CASE_WITHOUT_HEAD(show_reads_a_pipe_and_its_binds);
+ATF_TEST_CASE_BODY(show_reads_a_pipe_and_its_binds) {
+  using namespace ThrottlePure;
+  // as FreeBSD 14.4 printed it
+  const std::string pipe =
+    "10098:  10.000 Mbit/s    0 ms burst 0 \n"
+    "q141170  50 sl. 0 flows (1 buckets) sched 75634 weight 0 lmax 0 pri 0 droptail\n"
+    " sched 75634 type FIFO flags 0x0 0 buckets 1 active\n"
+    "BKT Prot ___Source IP/port____ ____Dest. IP/port____ Tot_pkt/bytes Pkt/Byte Drp\n"
+    "  0 ip           0.0.0.0/0             0.0.0.0/0        1      116  0    0   0\n";
+  auto st = parsePipeShow(pipe, 10098);
+  ATF_REQUIRE(st.configured);
+  ATF_REQUIRE_EQ(st.rate, std::string("10.000 Mbit/s"));
+  ATF_REQUIRE_EQ(st.rateBps, 10000000ll);
+  ATF_REQUIRE_EQ(st.delayMs, 0l);
+  ATF_REQUIRE_EQ(st.burst, std::string("0"));
+  ATF_REQUIRE_EQ(st.queue, std::string("50 sl."));
+  ATF_REQUIRE_EQ(st.flows, 1u);
+  ATF_REQUIRE_EQ(st.packets, 1ull);
+  ATF_REQUIRE_EQ(st.bytes, 116ull);
+  ATF_REQUIRE_EQ(st.queuedPackets, 0ull);
+  ATF_REQUIRE_EQ(st.drops, 0ull);
+  // another pipe's lines are not this one's; nothing: not configured
+  ATF_REQUIRE(!parsePipeShow(pipe, 10099).configured);
+  ATF_REQUIRE(!parsePipeShow("", 10098).configured);
+  ATF_REQUIRE(!parsePipeShow("\n \n", 10098).configured);
+
+  // several pipes in one listing, other units, a queue in bytes, two flows
+  const std::string many =
+    "10010: 500.000 Kbit/s   20 ms burst 1024 K\r\n"
+    "q141082 1024 KB 0 flows (1 buckets) sched 75546 weight 0 lmax 0 pri 0 droptail\n"
+    " sched 75546 type FIFO flags 0x0 0 buckets 2 active\n"
+    "BKT Prot ___Source IP/port____ ____Dest. IP/port____ Tot_pkt/bytes Pkt/Byte Drp\n"
+    "  0 ip           0.0.0.0/0             0.0.0.0/0      100    64000  3 1500   7\n"
+    "  1 ip           0.0.0.0/0             0.0.0.0/0       20     8000  0    0   1\n"
+    "10011: 300.000 bit/s     0 ms burst 0 \n"
+    "q141083  50 sl. 0 flows (1 buckets) sched 75547 weight 0 lmax 0 pri 0 droptail\n"
+    "10012: unlimited         0 ms burst 0 \n"
+    "10013:   1.500 Mbit/s    0 ms burst 0 \n"
+    "10014: 12.5 furlongs     0 ms burst 0 \n";
+  st = parsePipeShow(many, 10010);
+  ATF_REQUIRE_EQ(st.rate, std::string("500.000 Kbit/s"));
+  ATF_REQUIRE_EQ(st.rateBps, 500000ll);
+  ATF_REQUIRE_EQ(st.delayMs, 20l);
+  ATF_REQUIRE_EQ(st.burst, std::string("1024 K"));
+  ATF_REQUIRE_EQ(st.queue, std::string("1024 KB"));
+  ATF_REQUIRE_EQ(st.flows, 2u);
+  ATF_REQUIRE_EQ(st.packets, 120ull);
+  ATF_REQUIRE_EQ(st.bytes, 72000ull);
+  ATF_REQUIRE_EQ(st.queuedPackets, 3ull);
+  ATF_REQUIRE_EQ(st.queuedBytes, 1500ull);
+  ATF_REQUIRE_EQ(st.drops, 8ull);
+  st = parsePipeShow(many, 10011);
+  ATF_REQUIRE_EQ(st.rateBps, 300ll);
+  ATF_REQUIRE_EQ(st.flows, 0u);             // pipe 10010's flows are not counted here
+  ATF_REQUIRE_EQ(st.queue, std::string("50 sl."));
+  st = parsePipeShow(many, 10012);
+  ATF_REQUIRE_EQ(st.rate, std::string("unlimited"));
+  ATF_REQUIRE_EQ(st.rateBps, 0ll);
+  ATF_REQUIRE_EQ(st.delayMs, 0l);
+  ATF_REQUIRE_EQ(parsePipeShow(many, 10013).rateBps, 1500000ll);
+  st = parsePipeShow(many, 10014);          // a unit that is not known: told as printed
+  ATF_REQUIRE(st.configured);
+  ATF_REQUIRE_EQ(st.rate, std::string("12.5 furlongs"));
+  ATF_REQUIRE_EQ(st.rateBps, -1ll);
+
+  // the binds, with what went through them
+  const std::string rules =
+    "00100     0        0 allow ip from any to any via lo0\n"
+    "20020     7      700 pipe 10020 ip from any to any out xmit epair1a\n"   // the layout before 1.1.162
+    "00500     1       40 pipe 10098 ip from any to any out xmit em1\n"       // not crate's bind
+    "64999   536   539888 pipe 10098 ip from any to any out xmit epair0a\n"
+    "64999     2      120 pipe 10098 ip from any to any out xmit epair7a\n"
+    "64999   537   539984 pipe 10099 ip from any to any in recv epair0a\n"
+    "64999     0        0 count ip from any to any via epair0a\n"
+    "64999     3       90 pipe 7 ip from any to any out xmit em0\n"
+    "65535 12345 67890123 allow ip from any to any\n";
+  auto binds = bindsWithCounters(rules, 10098, 64999);
+  ATF_REQUIRE_EQ(binds.size(), (size_t)2);
+  ATF_REQUIRE_EQ(binds[0].rule, 64999u);
+  ATF_REQUIRE_EQ(binds[0].match, std::string("ip from any to any out xmit epair0a"));
+  ATF_REQUIRE_EQ(binds[0].packets, 536ull);
+  ATF_REQUIRE_EQ(binds[0].bytes, 539888ull);
+  ATF_REQUIRE_EQ(binds[1].match, std::string("ip from any to any out xmit epair7a"));
+  binds = bindsWithCounters(rules, 10020, 64999);
+  ATF_REQUIRE_EQ(binds.size(), (size_t)1);
+  ATF_REQUIRE_EQ(binds[0].rule, 20020u);
+  ATF_REQUIRE_EQ(binds[0].packets, 7ull);
+  ATF_REQUIRE(bindsWithCounters(rules, 10097, 64999).empty());
+  ATF_REQUIRE(bindsWithCounters(rules, 7, 64999).empty());        // no pipe of crate's
+  ATF_REQUIRE(bindsWithCounters("", 10098, 64999).empty());
+  // `ipfw list` without -a has no counters: nothing is taken for one
+  ATF_REQUIRE(bindsWithCounters("64999 pipe 10098 ip from any to any out xmit epair0a\n", 10098, 64999).empty());
+  ATF_REQUIRE_EQ(buildRuleCountersArgv().size(), (size_t)3);
+  ATF_REQUIRE_EQ(buildRuleCountersArgv()[1], std::string("-a"));
+
+  // the JSON: one line; a direction that is not set has its pipe id and no more
+  DirectionState in, out;
+  in.pipe = 10098;
+  in.state = parsePipeShow(pipe, 10098);
+  in.binds = bindsWithCounters(rules, 10098, 64999);
+  out.pipe = 10099;
+  const std::string js = showJson("web_pid\"7", 49, in, out);
+  ATF_REQUIRE_EQ(js, std::string(
+    "{\"jail\":\"web_pid\\\"7\",\"jid\":49,"
+    "\"ingress\":{\"pipe\":10098,\"configured\":true,\"rate\":\"10.000 Mbit/s\",\"rate_bps\":10000000,"
+    "\"delay_ms\":0,\"burst\":\"0\",\"queue\":\"50 sl.\","
+    "\"flows\":{\"active\":1,\"packets\":1,\"bytes\":116,\"queued_packets\":0,\"queued_bytes\":0,\"drops\":0},"
+    "\"binds\":[{\"rule\":64999,\"match\":\"ip from any to any out xmit epair0a\",\"packets\":536,\"bytes\":539888},"
+    "{\"rule\":64999,\"match\":\"ip from any to any out xmit epair7a\",\"packets\":2,\"bytes\":120}]},"
+    "\"egress\":{\"pipe\":10099,\"configured\":false,\"binds\":[]}}"));
+  ATF_REQUIRE(js.find('\n') == std::string::npos);
+  // a rate that was not understood has no rate_bps
+  out.state = parsePipeShow(many, 10014);
+  ATF_REQUIRE(showJson("j", 1, in, out).find("\"rate\":\"12.5 furlongs\",\"delay_ms\":0") != std::string::npos);
+}
+
 // 1.1.162: the one number the binds have — after every slot's OUT rules
 ATF_TEST_CASE_WITHOUT_HEAD(bind_rule_is_the_last_of_the_out_range);
 ATF_TEST_CASE_BODY(bind_rule_is_the_last_of_the_out_range) {
@@ -633,6 +752,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, leftovers_of_jails_that_are_gone);
   ATF_ADD_TEST_CASE(tcs, leftovers_of_an_interface_and_pipes_under_queues);
   ATF_ADD_TEST_CASE(tcs, queue_against_the_hosts_limits);
+  ATF_ADD_TEST_CASE(tcs, show_reads_a_pipe_and_its_binds);
   ATF_ADD_TEST_CASE(tcs, bind_rule_is_the_last_of_the_out_range);
   ATF_ADD_TEST_CASE(tcs, values_as_ipfw_reads_them);
   ATF_ADD_TEST_CASE(tcs, values_that_are_no_whole_number);
