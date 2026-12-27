@@ -29,6 +29,15 @@ open).**
   unit tests on what FreeBSD 14.4 printed.
 - Smoke: the `throttle` check reads the bind lines and the JSON of a
   throttled jail and of one with no limit.
+- Checked in CI on FreeBSD 14.4. Before: `reproduced (throttle):
+  show-does-not-say-what-binds show-has-no-json` (`-j` was "unsupported
+  short option"). With it: `--show` lists `bound by rule 64999: ip from
+  any to any out xmit epair0a` and the `in recv` one; `--show -j` is one
+  line with both pipes, 10000000 and 5000000 bit/s, queue `50 sl.` and
+  the binds; after `--clear` both directions are `"configured":false`
+  with no binds; `-j` alone is refused. Not seen on FreeBSD: counters
+  above 0 (no traffic went through that jail) and active flows — those
+  are read in the unit test, from what 14.4 printed in earlier runs.
 
 ## [1.1.164] — 2026-12-27
 
