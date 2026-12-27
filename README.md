@@ -4,7 +4,7 @@ Crate is a containerizer for FreeBSD. It packages applications and services into
 
 Crate containers contain everything needed to run the containerized software — only the `crate` executable and the FreeBSD kernel are required at runtime.
 
-**Language:** C++17 | **License:** BSD 3-Clause | **Status:** Alpha (active development since 2019)
+**Language:** C++17 | **License:** BSD 3-Clause | **Status:** Alpha (active development since 2026; not yet tested on real hardware)
 
 [Українська версія](README_UK.md) | [Comparison with BastilleBSD](docs/research/COMPARISON-BASTILLEBSD.md)
 
@@ -1157,7 +1157,12 @@ FreeBSD 15.0 adaptations (automatic, no user action needed):
 
 ## Project Status
 
-`crate` is in its alpha stage. Active development since June 2019.
+`crate` is in its alpha stage. The project was started in June 2019; active
+development began in 2026.
+
+It has not been tested on real hardware yet. CI builds it and runs its tests
+in FreeBSD virtual machines only; the checks that still wait for a physical
+host are listed in [docs/on-hardware-validation.md](docs/on-hardware-validation.md).
 
 ## TODO
 
