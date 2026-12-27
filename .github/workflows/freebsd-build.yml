@@ -42,7 +42,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        freebsd-version: ['14.2', '15.0']
+        # 1.1.166: + 15.2 (RELEASE 2026-12-15)
+        freebsd-version: ['14.2', '15.0', '15.2']
     name: FreeBSD ${{ matrix.freebsd-version }} full
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +67,8 @@ jobs:
       # авто-CI = self-hosted FreeBSD-раннер (нативна збірка ~3-5 хв)
       # або upstream-фікс slirp-флейку.
       - name: Build + test on FreeBSD
-        uses: cross-platform-actions/action@v1.2.0
+        # 2026-12: v1.2.0 -> v1.9.0 — FreeBSD 15.2 є лише з 1.9.0.
+        uses: cross-platform-actions/action@v1.9.0
         # Manual-режим: щедрий step-ліміт під здоровий повний прогін.
         timeout-minutes: 190
         with:

@@ -42,7 +42,8 @@ CHANGELOG — англійською. README двомовний (`README.md` + `
 CI (`.github/workflows/`):
 - `linux-unit.yml` — юніт-сюїта і ASan+UBSan, на кожен push і на кожен PR у `main`.
 - `freebsd-build-lite.yml` — компіляція й лінк усіх програм + юніт-сюїта у VM
-  FreeBSD, лише на push (docs/TODO/CHANGELOG/man — у `paths-ignore`).
+  FreeBSD 14.2 і 15.2 (дві джоби), лише на push (docs/TODO/CHANGELOG/man —
+  у `paths-ignore`).
 - `freebsd-build.yml` — повна, з функціональними тестами; **лише вручну**
   (GitHub-hosted QEMU для неї непридатний), тож функціональні тести зараз
   нічого не гейтять.
@@ -59,7 +60,7 @@ CI (`.github/workflows/`):
   під `dash`), щоб не налагоджувати її червоними запусками в CI.
 - `release.yml` — на тег `v*` або вручну: `notes` (перевірки й текст із
   `CHANGELOG.md`) → `smoke` → `publish` (тег і сторінка релізу) → `build`
-  (бінарники з VM FreeBSD). Ручний запуск із `tag`, якого ще немає, сам
+  (бінарники з VM FreeBSD 14.2, 15.0 і 15.2 — шість файлів у релізі). Ручний запуск із `tag`, якого ще немає, сам
   ставить тег на `target` (типово — голова `main`; лише коміт, що вже в
   `main`) і випускає реліз; `dry_run` — тільки перевірки й текст релізу
   (без smoke).

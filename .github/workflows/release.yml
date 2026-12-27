@@ -239,7 +239,7 @@ jobs:
             echo
             echo "| FreeBSD | Tarball | Checksum |"
             echo "|---|---|---|"
-            for v in 14.2 15.0; do
+            for v in 14.2 15.0 15.2; do
               base="crate-${VERSION}-freebsd-${v}-amd64.tar.xz"
               echo "| ${v} amd64 | \`${base}\` | \`${base}.sha256\` |"
             done
@@ -332,7 +332,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        freebsd-version: ['14.2', '15.0']
+        # 1.1.166: + 15.2 (RELEASE 2026-12-15)
+        freebsd-version: ['14.2', '15.0', '15.2']
     name: Build FreeBSD ${{ matrix.freebsd-version }} binaries
     steps:
       - uses: actions/checkout@v4
@@ -353,7 +354,8 @@ jobs:
         # 2026-06: v0.32.0 -> v1.2.0 — Node 24 readiness (GitHub
         # вимикає Node 20 на раннерах з 16 червня 2026). Деталі —
         # коментар у freebsd-build.yml.
-        uses: cross-platform-actions/action@v1.2.0
+        # 2026-12: v1.2.0 -> v1.9.0 — FreeBSD 15.2 є лише з 1.9.0.
+        uses: cross-platform-actions/action@v1.9.0
         timeout-minutes: 45
         with:
           operating_system: freebsd

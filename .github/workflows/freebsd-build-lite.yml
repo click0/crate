@@ -44,22 +44,31 @@ jobs:
   lite:
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    name: FreeBSD 14.2 lite (compile + unit tests)
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.1.166: до 14.2 додано 15.2 (RELEASE 2026-12-15) — та сама
+        # версія, під яку release.yml збирає бінарники. 14.2 лишається
+        # як найстаріша система, на якій crate ще має збиратися.
+        freebsd-version: ['14.2', '15.2']
+    name: FreeBSD ${{ matrix.freebsd-version }} lite (compile + unit tests)
     steps:
       - uses: actions/checkout@v4
 
-      - name: Boot FreeBSD 14.2 VM
+      - name: Boot FreeBSD ${{ matrix.freebsd-version }} VM
         # 2026-06: v0.32.0 -> v1.2.0 — Node 24 readiness (GitHub
         # вимикає Node 20 на раннерах з 16 червня 2026). Деталі —
         # коментар у freebsd-build.yml.
+        # 2026-12: v1.2.0 -> v1.9.0 — FreeBSD 15.2 є лише з 1.9.0
+        # (1.2.0 знає щонайбільше 14.4 і 15.0).
         # Boot + rsync ~30-60 с; 10 хв — з великим запасом на флейк
         # завантаження образу (GitHub Releases віддавав 500, run
         # 34883815954). Загальний ліміт джоби — 35 хв вище.
-        uses: cross-platform-actions/action@v1.2.0
+        uses: cross-platform-actions/action@v1.9.0
         timeout-minutes: 10
         with:
           operating_system: freebsd
-          version: '14.2'
+          version: ${{ matrix.freebsd-version }}
           shell: sh
 
       - name: Install dependencies
@@ -91,7 +100,7 @@ jobs:
           # happens in the base", D47473), which is what first broke
           # this job (PR #228: "No packages available to install
           # matching 'kyua'"). FreeBSD 14.x ships /usr/bin/kyua — verified
-          # present in this image. pkg is tried only for older images.
+          # present in this image (і в образі 15.2: 1.1.166). pkg is tried only for older images.
           sudo pkg install -y kyua 2>/dev/null \
             || echo "kyua pkg gone (deleted 2026-05, lives in base) — using /usr/bin/kyua"
           echo "--- kyua/ATF preflight ---"
