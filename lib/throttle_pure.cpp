@@ -166,6 +166,26 @@ std::string ipfwBurst(const std::string &burst) {
   return burst;
 }
 
+std::string queueWithinLimits(const std::string &queue, long slotLimit, long byteLimit) {
+  if (queue.empty()) return "";
+  const std::string q = ipfwQueue(queue);   // "<slots>", or "<bytes>B"
+  const bool bytes = !q.empty() && q.back() == 'B';
+  unsigned long long n = 0;
+  for (size_t i = 0; i + (bytes ? 1 : 0) < q.size(); i++) {
+    if (q[i] < '0' || q[i] > '9') return "";   // validateQueue's to say
+    if (n > (~0ull - 9) / 10) { n = ~0ull; break; }
+    n = n * 10 + (unsigned)(q[i] - '0');
+  }
+  const long limit = bytes ? byteLimit : slotLimit;
+  if (limit <= 0 || n <= (unsigned long long)limit) return "";
+  if (bytes)
+    return "queue " + queue + " (" + std::to_string(n) + " bytes) is more than this host's dummynet takes: "
+           "net.inet.ip.dummynet.pipe_byte_limit is " + std::to_string(limit);
+  return "queue " + queue + " (slots) is more than this host's dummynet takes: "
+         "net.inet.ip.dummynet.pipe_slot_limit is " + std::to_string(limit)
+         + " — raise the sysctl, or give the queue in bytes (256KB)";
+}
+
 std::string ipfwQueue(const std::string &queue) {
   for (const auto &u : kSizeUnits)
     if (endsWith(queue, u.suffix)) {

@@ -621,14 +621,14 @@ The bhyve/VM track is in TODO2.
   since 1.1.48, WarmPure::validateJailName) JSON at :180-189 emits jail->name / rctl values
   unescaped (non-crate jails can have arbitrary names). Follow mode
   never notices rotation/truncation.
-* (LOW, left open by 1.1.160) `crate throttle` on a host without ipfw
-  stops with what to load (dummynet.ko pulls ipfw in, whose default rule
-  is deny-all); `crate run` loads ipfw for NAT with default_to_accept
-  itself (Util::ensureIpfwNatIsLoaded) — one helper for both would do.
-  A queue is checked against 1..1000 slots, ipfw(8) against
-  net.inet.ip.dummynet.pipe_slot_limit (100) and pipe_byte_limit: the
-  larger ones are refused by ipfw(8), with its message. `--show` prints
-  ipfw's own lines; there is no -j form.
+* (LOW, left open by 1.1.164) `crate throttle --show` prints ipfw's own
+  lines; there is no -j form. A burst is not checked against the host
+  as the queue is (ipfw(8) takes any size). Util::ensureIpfwModuleIsLoaded
+  takes a default_to_accept the operator has set to 0 for their choice
+  and loads ipfw denying by default, as `crate run` does for NAT — on a
+  host with no ipfw rules of its own that cuts it off; and what it sets
+  in the kernel environment is gone after a reboot, where a loader.conf
+  `ipfw_load` without the tunable comes up denying.
 * (LOW) clean.cpp:97-98 iface-record liveness uses
   path.find(name) substring match. (comment fixed in 1.1.48)
 * (LOW, left open by 1.1.163) JailQuery::getAllJails says when the jails

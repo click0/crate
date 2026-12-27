@@ -6,6 +6,49 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.164] — 2026-12-27
+
+**`crate throttle` checks the queue against what the host takes before
+it changes anything, and loads ipfw itself on a host that has none
+(TODO §3 LOW, what 1.1.160 left open).**
+
+- **A queue past the host's limits cleared the jail's throttle.**
+  crate's own check allows 1..1000 slots and any size in KB / MB;
+  ipfw(8) refuses what is past `net.inet.ip.dummynet.pipe_slot_limit`
+  (100) and `pipe_byte_limit` (1 MB). With `--clear` that refusal came
+  after the clear: `crate throttle J --clear --ingress 1Mbit/s --queue
+  500` ended with an error and a jail with no limit. The queue is now
+  checked against the host's two limits before anything is cleared or
+  changed (`ThrottlePure::queueWithinLimits`), and the message names
+  the limit and its value.
+- **A host without ipfw.** Up to 1.1.163 `crate throttle` stopped and
+  named the commands to run. It loads ipfw and dummynet now the way
+  `crate run` loads ipfw_nat for NAT: `net.inet.ip.fw.default_to_accept=1`
+  goes into the kernel environment first, unless the operator has set
+  it, so the host's own traffic stays as it was, and a warning says so.
+  One helper does both (`Util::ensureIpfwModuleIsLoaded`;
+  `ensureIpfwNatIsLoaded` calls it).
+- **dummynet.ko does not bring ipfw.ko with it** (pf shapes with
+  dummynet too). 1.1.160 took it that it did — its reason not to load
+  dummynet on a host without ipfw — and the first cut of this helper
+  loaded dummynet alone: the pipe was configured and the rule refused
+  ("Protocol not available"). The helper asks for ipfw and for the
+  module, and loads ipfw by name; a host that has dummynet and no ipfw
+  gets ipfw the same way.
+- Smoke: `thrload` (a queue at and past the two limits with `--clear`;
+  ipfw and its modules unloaded under a running jail, then `crate
+  throttle`).
+- Checked in CI on FreeBSD 14.4. Before the fix: `reproduced (thrload):
+  cleared-then-refused-101-slots cleared-then-refused-1025KB
+  stops-without-ipfw`. With it: 100 slots and 1024KB are taken, 101
+  slots and 1025KB are refused with the limit named and the 10 Mbit/s
+  limit stays; with ipfw, ipfw_nat and dummynet unloaded `crate
+  throttle` loads ipfw and dummynet (default rule `allow`) and shapes,
+  and again with dummynet there and ipfw unloaded. Not run: a kernel
+  environment without `default_to_accept` (the smoke's is set by an
+  earlier check, so crate setting it itself, and its warning, were not
+  seen), and a non-root caller.
+
 ## [1.1.163] — 2026-12-26
 
 **The throttle of a jail removed by hand does not shape the next jail;

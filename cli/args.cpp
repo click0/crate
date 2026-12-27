@@ -584,8 +584,10 @@ static void usageThrottle() {
   std::cout << "K, M, G of a rate are thousands, as ipfw(8) counts them." << std::endl;
   std::cout << "" << std::endl;
   std::cout << "Burst (bytes only — no /s):  1MB | 100KB | 1.5MB | 100000   (KB = 1024 bytes)" << std::endl;
-  std::cout << "Queue: slot count  OR  byte size 100KB | 1MB   (ipfw(8) holds them to" << std::endl;
+  std::cout << "Queue: slot count  OR  byte size 100KB | 1MB   (held to the host's" << std::endl;
   std::cout << "  net.inet.ip.dummynet.pipe_slot_limit, 100, and pipe_byte_limit, 1MB)" << std::endl;
+  std::cout << "On a host without ipfw, ipfw and dummynet are loaded accepting by default" << std::endl;
+  std::cout << "(net.inet.ip.fw.default_to_accept=1, unless the operator has set it)." << std::endl;
   std::cout << "" << std::endl;
   std::cout << "Examples:" << std::endl;
   std::cout << "  crate throttle torrent --ingress 10Mbit/s --egress 5Mbit/s --ingress-burst 1MB" << std::endl;

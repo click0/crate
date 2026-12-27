@@ -412,12 +412,22 @@ refused it.
 .It Cm throttle Ar target Fl -ingress Ar rate Fl -egress Ar rate
 Dummynet token-bucket shaping of the jail's traffic
 .Pq Fl -ingress-burst , Fl -egress-burst , Fl -queue , Fl -clear , Fl -show .
-Needs
-.Xr ipfw 8
-on the host;
+It shapes with
+.Xr ipfw 8 ;
 .Xr dummynet 4
 is loaded when it is not there
-.Pq since 1.1.160 .
+.Pq since 1.1.160 ,
+and since 1.1.164 on a host without
+.Xr ipfw 8
+too, the way
+.Cm crate run
+loads it for NAT:
+.Xr ipfw 8 Ap s
+default rule denies everything, so
+.Va net.inet.ip.fw.default_to_accept
+is set to 1 in the kernel environment before it is loaded, unless the
+operator has set it, and a warning says so.
+Before 1.1.164 the command stopped there and named the commands to run.
 A rate is
 .Li 10Mbit/s ,
 .Li 100KB/s
@@ -437,6 +447,15 @@ Without
 a direction that is not named keeps its limit, and a value
 .Xr ipfw 8
 refuses leaves the limit that was there.
+Since 1.1.164 a queue is checked against what the host's
+.Xr dummynet 4
+takes
+.Pq Va net.inet.ip.dummynet.pipe_slot_limit , 100 slots, and Va pipe_byte_limit , 1 MB
+before anything is changed; before that
+.Xr ipfw 8
+refused a larger one after
+.Fl -clear
+had cleared, and the jail was left with no limit.
 .Xr ipfw 8
 is given whole numbers:
 .Li 1.5Mbit/s

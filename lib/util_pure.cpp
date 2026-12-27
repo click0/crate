@@ -191,13 +191,23 @@ std::string pathSubstituteVarsInString(const std::string &str) {
   return s;
 }
 
-std::string ipfwNatLoadAdvice(bool ipfwPresent) {
+std::string ipfwModuleLoadAdvice(const std::string &module, bool ipfwPresent) {
   if (ipfwPresent)
-    return "kernel module ipfw_nat is not loaded; load it on the host as root: kldload ipfw_nat";
-  return "kernel module ipfw_nat is not loaded, and neither is ipfw, whose default rule is "
-         "deny-all: a bare `kldload ipfw_nat` cuts the host off the network. As root, either "
+    return "kernel module " + module + " is not loaded; load it on the host as root: kldload " + module;
+  // ipfw_nat.ko brings ipfw.ko with it; dummynet.ko does not
+  if (module == "ipfw_nat")
+    return "kernel module ipfw_nat is not loaded, and neither is ipfw, whose default rule is "
+           "deny-all: a bare `kldload ipfw_nat` cuts the host off the network. As root, either "
+           "configure ipfw first (rc.conf firewall_enable / firewall_type), or load it accepting "
+           "by default: kenv net.inet.ip.fw.default_to_accept=1 && kldload ipfw_nat";
+  return "ipfw is not loaded (it is used with " + module + " here), and its default rule is "
+         "deny-all: a bare `kldload ipfw` cuts the host off the network. As root, either "
          "configure ipfw first (rc.conf firewall_enable / firewall_type), or load it accepting "
-         "by default: kenv net.inet.ip.fw.default_to_accept=1 && kldload ipfw_nat";
+         "by default: kenv net.inet.ip.fw.default_to_accept=1 && kldload ipfw " + module;
+}
+
+std::string ipfwNatLoadAdvice(bool ipfwPresent) {
+  return ipfwModuleLoadAdvice("ipfw_nat", ipfwPresent);
 }
 
 namespace Fs {

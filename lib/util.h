@@ -177,11 +177,21 @@ void ensureKernelModuleIsLoaded(const char *name);
 // the host's traffic is left as it was, and a warning says so. A host
 // that already has ipfw (module or built in) is not touched.
 void ensureIpfwNatIsLoaded();
+// 1.1.164: the same for a module that is used with ipfw — dummynet, for
+// `crate throttle`, which only told the operator what to load. ipfw is
+// loaded by name first: dummynet.ko does not bring it (ipfw_nat.ko
+// does), and can be there without it. `what` names the use in the
+// warning ("NAT", "crate throttle").
+void ensureIpfwModuleIsLoaded(const char *module, const char *what);
+// 1.1.164: a CTLTYPE_LONG node (net.inet.ip.dummynet.pipe_slot_limit),
+// or `fallback` when it cannot be read
+long getSysctlLong(const char *name, long fallback);
 // 1.1.161: is that module in the kernel (loaded, or compiled in)
 bool kernelModuleIsLoaded(const char *name);
 // What a non-root operator is told to run as root when ipfw_nat is not
 // loaded (pure). ipfwPresent: ipfw itself is there already.
 std::string ipfwNatLoadAdvice(bool ipfwPresent);
+std::string ipfwModuleLoadAdvice(const std::string &module, bool ipfwPresent);   // 1.1.164
 int getFreeBSDMajorVersion();
 std::string gethostname();
 std::vector<std::string> splitString(const std::string &str, const std::string &delimiter);
