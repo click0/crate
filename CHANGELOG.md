@@ -24,6 +24,14 @@ binaries built on 15.2 beside those built on 14.2 and 15.0.**
   tree as it is, with the warnings 14.2 (clang 18.1.6) gives.
 - 14.2 and 15.0 are past their end of life and stay for now; what that
   leaves open is in TODO §11.
+- Checked in CI: on 15.2-RELEASE and on 14.2-RELEASE, booted by the
+  1.9.0 action, the four programs link, `crate --version` and `crate
+  validate` on the examples pass, and the unit tests are 1861 of 1861.
+  The first run was a trial with the lite job `continue-on-error`, so a
+  failure on the new release would not have been a red run. Not run:
+  the release build job itself on 15.2, and on 14.2 and 15.0 with the
+  1.9.0 action — a dry run does not build, so its first run is the
+  next release.
 
 ## [1.1.165] — 2026-12-27
 
