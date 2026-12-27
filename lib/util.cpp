@@ -664,11 +664,15 @@ void ensureKernelModuleIsLoaded(const char *name) {
 }
 
 void ensureIpfwModuleIsLoaded(const char *module, const char *what) {
-  if (::kldfind(module) != -1 || kernelModuleIsLoaded(module)) return;
   // ipfw itself: a module, or compiled into the kernel (its sysctl node)
   size_t len = 0;
   const bool ipfwPresent = ::kldfind("ipfw") != -1 ||
                            ::sysctlbyname("net.inet.ip.fw.enable", nullptr, &len, nullptr, 0) == 0;
+  // 1.1.164: both are asked for. ipfw_nat.ko brings ipfw.ko with it;
+  // dummynet.ko does not (pf shapes with it too, dnctl(8)) — a host can
+  // have dummynet and no ipfw.
+  const bool modulePresent = ::kldfind(module) != -1 || kernelModuleIsLoaded(module);
+  if (ipfwPresent && modulePresent) return;
   if (::geteuid() != 0)
     throw std::runtime_error(ipfwModuleLoadAdvice(module, ipfwPresent));
   if (!ipfwPresent) {
@@ -687,8 +691,10 @@ void ensureIpfwModuleIsLoaded(const char *module, const char *what) {
                    "ipfw (rc.conf firewall_enable / firewall_type) or pf."
                 << rang::style::reset << std::endl;
     }
+    SYSCALL(::kldload("ipfw"), "kldload", "ipfw", [](int err) {return err == EEXIST;});
   }
-  SYSCALL(::kldload(module), "kldload", module, [](int err) {return err == EEXIST;});
+  if (!modulePresent)
+    SYSCALL(::kldload(module), "kldload", module, [](int err) {return err == EEXIST;});
 }
 
 void ensureIpfwNatIsLoaded() {

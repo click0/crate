@@ -336,10 +336,11 @@ bool throttleCommand(const Args &args) {
     // 1.1.160: dummynet is loaded here — ipfw(8) does not do it for a
     // pipe ("setsockopt(IP_DUMMYNET3): Protocol not available").
     // 1.1.164: on a host without ipfw too, the way `crate run` loads
-    // ipfw_nat for NAT: dummynet.ko pulls ipfw in, whose default rule is
-    // deny-all, so net.inet.ip.fw.default_to_accept=1 is set first unless
-    // the operator has set it (Util::ensureIpfwModuleIsLoaded). Up to
-    // 1.1.163 the command stopped and named the two commands to run.
+    // ipfw_nat for NAT: ipfw's default rule is deny-all, so
+    // net.inet.ip.fw.default_to_accept=1 is set first unless the operator
+    // has set it (Util::ensureIpfwModuleIsLoaded). Up to 1.1.163 the
+    // command stopped and named the two commands to run. (dummynet.ko
+    // does not bring ipfw in, as 1.1.160 had it: both are loaded.)
     Util::ensureIpfwModuleIsLoaded("dummynet", "crate throttle");
     // 1.1.164: the queue against what this host's dummynet takes, before
     // anything is cleared or changed (ThrottlePure::queueWithinLimits);

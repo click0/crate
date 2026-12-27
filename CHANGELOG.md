@@ -28,6 +28,13 @@ it changes anything, and loads ipfw itself on a host that has none
   it, so the host's own traffic stays as it was, and a warning says so.
   One helper does both (`Util::ensureIpfwModuleIsLoaded`;
   `ensureIpfwNatIsLoaded` calls it).
+- **dummynet.ko does not bring ipfw.ko with it** (pf shapes with
+  dummynet too). 1.1.160 took it that it did — its reason not to load
+  dummynet on a host without ipfw — and the first cut of this helper
+  loaded dummynet alone: the pipe was configured and the rule refused
+  ("Protocol not available"). The helper asks for ipfw and for the
+  module, and loads ipfw by name; a host that has dummynet and no ipfw
+  gets ipfw the same way.
 - Smoke: `thrload` (a queue at and past the two limits with `--clear`;
   ipfw and its modules unloaded under a running jail, then `crate
   throttle`).

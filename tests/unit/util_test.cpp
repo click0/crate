@@ -307,8 +307,11 @@ ATF_TEST_CASE_BODY(ipfw_module_load_advice)
 	const auto with = Util::ipfwModuleLoadAdvice("dummynet", true);
 	ATF_REQUIRE(with.find("kldload dummynet") != std::string::npos);
 	ATF_REQUIRE(with.find("default_to_accept") == std::string::npos);
+	// dummynet.ko does not bring ipfw.ko: both are named, and it is the
+	// bare `kldload ipfw` that cuts the host off
 	const auto without = Util::ipfwModuleLoadAdvice("dummynet", false);
-	ATF_REQUIRE(without.find("kenv net.inet.ip.fw.default_to_accept=1 && kldload dummynet") != std::string::npos);
+	ATF_REQUIRE(without.find("kenv net.inet.ip.fw.default_to_accept=1 && kldload ipfw dummynet") != std::string::npos);
+	ATF_REQUIRE(without.find("a bare `kldload ipfw`") != std::string::npos);
 	ATF_REQUIRE(without.find("ipfw_nat") == std::string::npos);
 }
 

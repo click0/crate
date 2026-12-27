@@ -1213,6 +1213,15 @@ thrload() {
       echo "ipfw's rules after the load:"
       sudo -n ipfw list | sed 's/^/  /'
       sudo -n ipfw list | grep -q '^65535 allow ip from any to any' || _tbad="$_tbad the-default-rule-is-not-allow"
+      # dummynet there and ipfw not (a host that shapes with pf): dummynet.ko
+      # does not bring ipfw.ko, and the first cut of 1.1.164 loaded neither
+      thr --clear
+      if sudo -n kldunload ipfw 2>&1 && ! kldstat -q -m ipfw && kldstat -q -m dummynet; then
+        thr --ingress 5Mbit/s
+        [ "$_trc" = 0 ] && kldstat -q -m ipfw && held 5.000 || _tbad="$_tbad with-dummynet-and-no-ipfw:exit-$_trc"
+      else
+        echo "note: ipfw would not unload beside dummynet: that part is not run"
+      fi
     fi
   fi
   # as it was, before the jail stops: its teardown deletes rules
