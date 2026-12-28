@@ -44,6 +44,22 @@ throttle at another jail (TODO §7 LOW from 1.1.105, §1 LOW from
   half, ten megabytes into one jail and the two columns, and `crate
   throttle` of a jail whose interface was given the other's name;
   `statsuser` also looks for the ifconfig message.
+- Checked in CI on FreeBSD 14.5. Before: `reproduced (jailiface):
+  no-label-on-the-host-half net-in-is-what-the-jail-sent
+  throttle-of-one-jail-shapes-anothers-interface:epair0a` — with the
+  tenant's jail's interface renamed to `epair0b`, `crate throttle` of
+  that jail bound its pipe to `out xmit epair0a`, the interface of
+  root's jail; after 10 MB into root's jail stats said NET_IN 238.3K,
+  NET_OUT 10.5M; and `reproduced (statsuser):
+  runs-the-jails-own-ifconfig`. With it: the descriptions are
+  `crate-run-13291-u0 crate:jail:60:smokenet_pid13291` and
+  `crate-run-13513-u1001 crate:jail:61:smokenet_pid13513` (root's run
+  and crated), the same throttle binds `out xmit epair1a`, stats says
+  NET_IN 10.5M, NET_OUT 234.7K, and the pair of a killed run is still
+  freed (the `killedrun` check). Not run on FreeBSD: a jail started by
+  an earlier crate (the fallback; the local stand-in ran it), a jail
+  with two epairs, netstat without libxo, stats of a jail whose
+  interface was renamed.
 
 ## [1.1.171] — 2026-12-28
 
