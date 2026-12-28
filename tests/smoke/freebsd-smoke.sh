@@ -1311,7 +1311,10 @@ thrmove() {
 # `crate doctor` counted leftovers of jails that are gone and nothing
 # else, and `crate clean -n` listed what it would delete: neither named
 # the copies, which the next change of a bind puts back. `crate doctor
-# -j` had no number telling one shape of its output from the next.
+# -j` had no number telling one shape of its output from the next — and
+# (found by the first run of this check) its probes wrote on its output:
+# kldstat's tables came before the report, so `-j` was not JSON alone;
+# and a jail that is dying got the warnings of a running one.
 thrdoctor() {
   _u=$D/user/ob _tt= _tbad= _tl=$D/user/thrdoctor.log _log=/var/log/crate/smokenet/console.log _br=64999 _sc=64998
   say "crate doctor and crate clean -n on binds a killed crate left aside"
@@ -1324,19 +1327,33 @@ thrdoctor() {
   at() { sudo -n ipfw list 2> /dev/null | sed -n "s/^0*$1 //p"; }
   binds() { at "$1" | grep -c '^pipe ' || true; }
   # doc [-j]: crate doctor; 0, 1 (warnings) and 2 (failures) are its answers
+  # (the colours are taken out of what it printed)
   doc() {
     _drc=0
-    sudo -n crate doctor "$@" > "$_tl" 2> "$_tl.err" || _drc=$?
+    sudo -n crate doctor "$@" > "$_tl.raw" 2> "$_tl.err" || _drc=$?
+    tr -d '\033' < "$_tl.raw" | sed 's/\[[0-9;]*m//g' > "$_tl"
     [ "$_drc" -le 2 ] || { cat "$_tl" "$_tl.err"; fail "crate doctor $*: exit $_drc"; }
   }
   sudo -n crate throttle "$J" --ingress 10Mbit/s --egress 5Mbit/s > "$_tl" 2>&1 || { cat "$_tl"; fail "crate throttle $J"; }
   [ "$(binds "$_br")" = 2 ] || fail "jail $J has no two binds at $_br"
 
   doc
-  echo "crate doctor, nothing left aside: exit $_drc, $(wc -l < "$_tl") lines"
-  grep -i -e ipfw -e throttle "$_tl" | sed 's/^/  | /'
-  grep -q -i ipfw "$_tl" || { cat "$_tl" "$_tl.err"; fail "crate doctor says nothing of ipfw"; }
+  echo "crate doctor, nothing left aside: exit $_drc, $(grep -c . "$_tl") lines"
+  sed 's/^/  | /' "$_tl"
+  grep -q -i ipfw "$_tl" || { cat "$_tl.err"; fail "crate doctor says nothing of ipfw"; }
+  grep -q '^Summary: ' "$_tl" || _tbad="$_tbad doctor-has-no-summary"
   ! grep -q "$_sc" "$_tl" || _tbad="$_tbad doctor-names-$_sc-with-nothing-there"
+  # the report alone: a category, a check, the summary
+  _n=$(grep -c -v -e '^$' -e '^[a-z0-9 -]*:$' -e '^  \[[A-Z]*\] ' -e '^Summary: ' "$_tl") || true
+  [ "$_n" = 0 ] || _tt="$_tt doctor-prints-what-its-probes-print:$_n-lines"
+  # a dying jail is named once, as dying
+  _n=0 _dy=0
+  for _name in $(sed -n 's/^  \[WARN\] \([^ ]*\) .*marked dying.*/\1/p' "$_tl"); do
+    _dy=$((_dy + 1))
+    [ "$(grep -c "^  \[[A-Z]*\] $_name " "$_tl")" = 1 ] || _n=$((_n + 1))
+  done
+  echo "dying jails in the report: $_dy, checked as if they ran: $_n"
+  [ "$_n" = 0 ] || _tt="$_tt doctor-checks-dying-jails:$_n"
 
   # as a crate killed between the two halves leaves it
   at "$_br" > "$_u/thrdoctor.rules"
@@ -1357,7 +1374,7 @@ thrdoctor() {
   '{"checks":['*'"summary":{'*) _tt="$_tt doctor-json-has-no-schema-number" ;;
   *) _tbad="$_tbad doctor-json-not-as-expected" ;;
   esac
-  [ "$(grep -c . "$_tl")" = 1 ] || _tbad="$_tbad doctor-json-is-not-one-line"
+  [ "$(grep -c . "$_tl")" = 1 ] || _tt="$_tt doctor-j-prints-more-than-json:$(grep -c . "$_tl")-lines"
 
   _crc=0
   sudo -n crate clean -n > "$_tl" 2>&1 || _crc=$?
