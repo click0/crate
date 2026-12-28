@@ -169,6 +169,25 @@ ATF_TEST_CASE_BODY(text_category_canonical_order) {
 }
 
 // ----------------------------------------------------------------------
+// 1.1.170: `zpool status -x` as a check — nothing on stdout is a host
+// without pools (OpenZFS says so on stderr), not a pool in trouble
+ATF_TEST_CASE_WITHOUT_HEAD(zpool_status_as_a_check);
+ATF_TEST_CASE_BODY(zpool_status_as_a_check) {
+  using DoctorPure::zpoolCheck;
+  auto c = zpoolCheck("all pools are healthy\n");
+  ATF_REQUIRE(c.severity == Severity::Pass);
+  ATF_REQUIRE_EQ(c.category, std::string("zfs"));
+  ATF_REQUIRE_EQ(c.name, std::string("zpool"));
+  for (const char *none : {"", "\n", "  \n\n", "no pools available\n"}) {
+    c = zpoolCheck(none);
+    ATF_REQUIRE(c.severity == Severity::Warn);
+    ATF_REQUIRE(c.detail.find("no ZFS pools imported") != std::string::npos);
+  }
+  c = zpoolCheck("\n  pool: tank\n state: DEGRADED\nstatus: One or more devices could not be opened.\n");
+  ATF_REQUIRE(c.severity == Severity::Fail);
+  ATF_REQUIRE_EQ(c.detail, std::string("  pool: tank"));
+}
+
 // renderJson — structure + escaping
 // ----------------------------------------------------------------------
 
@@ -195,7 +214,12 @@ ATF_TEST_CASE_BODY(json_empty_report) {
   Report r;
   auto j = renderJson(r);
   ATF_REQUIRE_EQ(j,
-    std::string("{\"checks\":[],\"summary\":{\"pass\":0,\"warn\":0,\"fail\":0}}"));
+    std::string("{\"schema\":1,\"checks\":[],\"summary\":{\"pass\":0,\"warn\":0,\"fail\":0}}"));
+  // 1.1.170: the number comes first, so a reader has it before the rest
+  ATF_REQUIRE_EQ(DoctorPure::kJsonSchema, 1u);
+  Report one;
+  one.checks.push_back(passCheck("kernel", "vmm", "loaded"));
+  ATF_REQUIRE_EQ(renderJson(one).rfind("{\"schema\":1,\"checks\":[{\"category\":\"kernel\",", 0), (size_t)0);
 }
 
 ATF_TEST_CASE_WITHOUT_HEAD(json_escapes_quotes_and_newlines);
@@ -218,6 +242,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, text_groups_by_category);
   ATF_ADD_TEST_CASE(tcs, text_severity_labels_present);
   ATF_ADD_TEST_CASE(tcs, text_includes_summary);
+  ATF_ADD_TEST_CASE(tcs, zpool_status_as_a_check);
   ATF_ADD_TEST_CASE(tcs, text_no_color_omits_ansi);
   ATF_ADD_TEST_CASE(tcs, text_detail_appears_when_present);
   ATF_ADD_TEST_CASE(tcs, text_category_canonical_order);

@@ -74,7 +74,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # vnetback, counts, cpus, wire, caps, dataplane,
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
-# thrpolicy, thrstale, thrload, thrmove)
+# thrpolicy, thrstale, thrload, thrmove, thrdoctor)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -1303,6 +1303,120 @@ thrmove() {
     vulnerable thrmove "one jail's throttle going:$_tt"
   else
     fixed thrmove
+  fi
+}
+
+# thrdoctor: 1.1.170 — binds a killed crate left aside (1.1.169: marked
+# copies at 64998, the binds' own number without them), and who says so.
+# `crate doctor` counted leftovers of jails that are gone and nothing
+# else, and `crate clean -n` listed what it would delete: neither named
+# the copies, which the next change of a bind puts back. `crate doctor
+# -j` had no number telling one shape of its output from the next — and
+# (found by the first run of this check) its probes wrote on its output:
+# kldstat's tables came before the report, so `-j` was not JSON alone;
+# and a jail that is dying got the warnings of a running one; and a host
+# without a ZFS pool was one with a pool in trouble (FAIL).
+thrdoctor() {
+  _u=$D/user/ob _tt= _tbad= _tl=$D/user/thrdoctor.log _log=/var/log/crate/smokenet/console.log _br=64999 _sc=64998
+  say "crate doctor and crate clean -n on binds a killed crate left aside"
+  kldstat -q -m dummynet || fail "the thrdoctor check needs dummynet (throttle loads it)"
+  sudo -n rm -f "$_log"
+  nohup sudo -n crate run --var OUT=none -f "$_u/smokenet.crate" > "$_u/thrdoctor.run.log" 2>&1 &
+  _tpid=$!
+  waitfor 60 findjail /var/run/crate/0/jail-smokenet- && waitfor 60 sudo -n grep -q smoke-ok "$_log" ||
+    { cat "$_u/thrdoctor.run.log"; fail "crate run of smokenet as root"; }
+  at() { sudo -n ipfw list 2> /dev/null | sed -n "s/^0*$1 //p"; }
+  binds() { at "$1" | grep -c '^pipe ' || true; }
+  # doc [-j]: crate doctor; 0, 1 (warnings) and 2 (failures) are its answers
+  # (the colours are taken out of what it printed)
+  doc() {
+    _drc=0
+    sudo -n crate doctor "$@" > "$_tl.raw" 2> "$_tl.err" || _drc=$?
+    tr -d '\033' < "$_tl.raw" | sed 's/\[[0-9;]*m//g' > "$_tl"
+    [ "$_drc" -le 2 ] || { cat "$_tl" "$_tl.err"; fail "crate doctor $*: exit $_drc"; }
+  }
+  sudo -n crate throttle "$J" --ingress 10Mbit/s --egress 5Mbit/s > "$_tl" 2>&1 || { cat "$_tl"; fail "crate throttle $J"; }
+  [ "$(binds "$_br")" = 2 ] || fail "jail $J has no two binds at $_br"
+
+  doc
+  echo "crate doctor, nothing left aside: exit $_drc, $(grep -c . "$_tl") lines"
+  sed 's/^/  | /' "$_tl"
+  grep -q -i ipfw "$_tl" || { cat "$_tl.err"; fail "crate doctor says nothing of ipfw"; }
+  grep -q '^Summary: ' "$_tl" || _tbad="$_tbad doctor-has-no-summary"
+  ! grep -q "$_sc" "$_tl" || _tbad="$_tbad doctor-names-$_sc-with-nothing-there"
+  # the report alone: a category, a check, the summary
+  _n=$(grep -c -v -e '^$' -e '^[a-z0-9 -]*:$' -e '^  \[[A-Z]*\] ' -e '^Summary: ' "$_tl") || true
+  [ "$_n" = 0 ] || _tt="$_tt doctor-prints-what-its-probes-print:$_n-lines"
+  # a host without a pool is short of one, not one with a pool in trouble
+  _n=$(zpool list -H 2> /dev/null | grep -c .) || true
+  echo "pools on this host: $_n; $(grep ' zpool ' "$_tl" | sed 's/  */ /g')"
+  if [ "$_n" = 0 ]; then
+    grep -q '^  \[WARN\] zpool .*no ZFS pools' "$_tl" || _tt="$_tt doctor-fails-a-host-without-pools"
+  fi
+  # a dying jail is named once, as dying
+  _n=0 _dy=0
+  for _name in $(sed -n 's/^  \[WARN\] \([^ ]*\) .*marked dying.*/\1/p' "$_tl"); do
+    _dy=$((_dy + 1))
+    [ "$(grep -c "^  \[[A-Z]*\] $_name " "$_tl")" = 1 ] || _n=$((_n + 1))
+  done
+  echo "dying jails in the report: $_dy, checked as if they ran: $_n"
+  [ "$_n" = 0 ] || _tt="$_tt doctor-checks-dying-jails:$_n"
+
+  # as a crate killed between the two halves leaves it
+  at "$_br" > "$_u/thrdoctor.rules"
+  while IFS= read -r _l; do
+    # shellcheck disable=SC2086
+    sudo -n ipfw -q add "$_sc" $_l // crate-throttle:moving
+  done < "$_u/thrdoctor.rules"
+  sudo -n ipfw -q delete "$_br"
+  doc
+  echo "crate doctor, two copies at $_sc and nothing at $_br: exit $_drc"
+  grep -i -e ipfw -e throttle "$_tl" | sed 's/^/  | /'
+  grep -q "$_sc" "$_tl" || _tt="$_tt doctor-says-nothing-of-the-copies"
+  doc -j
+  _js=$(grep '^{' "$_tl" | head -n 1) || _js=
+  echo "crate doctor -j: exit $_drc, $(printf '%s' "$_js" | cut -c1-60)..."
+  case "$_js" in
+  '{"schema":1,"checks":['*'"summary":{'*) ;;
+  '{"checks":['*'"summary":{'*) _tt="$_tt doctor-json-has-no-schema-number" ;;
+  *) _tbad="$_tbad doctor-json-not-as-expected" ;;
+  esac
+  [ "$(grep -c . "$_tl")" = 1 ] || _tt="$_tt doctor-j-prints-more-than-json:$(grep -c . "$_tl")-lines"
+
+  _crc=0
+  sudo -n crate clean -n > "$_tl" 2>&1 || _crc=$?
+  echo "crate clean -n: exit $_crc"
+  sed 's/^/  | /' "$_tl"
+  [ "$_crc" = 0 ] || _tbad="$_tbad clean-n:$_crc"
+  grep -q "would put back 2 .*$_br" "$_tl" || _tt="$_tt clean-n-says-nothing-of-the-copies"
+  [ "$(binds "$_sc")" = 2 ] && [ -z "$(at "$_br")" ] || _tbad="$_tbad clean-n-changed-the-rules"
+
+  if reproing thrdoctor; then
+    while IFS= read -r _l; do
+      # shellcheck disable=SC2086
+      sudo -n ipfw -q add "$_br" $_l
+    done < "$_u/thrdoctor.rules"
+    sudo -n ipfw -q delete "$_sc"
+  else
+    _crc=0
+    sudo -n crate clean > "$_tl" 2>&1 || _crc=$?
+    echo "crate clean: exit $_crc"
+    sed 's/^/  | /' "$_tl"
+    [ "$_crc" = 0 ] || _tbad="$_tbad clean:$_crc"
+    [ "$(binds "$_br")" = 2 ] && [ -z "$(at "$_sc")" ] || _tbad="$_tbad clean-did-not-put-the-copies-back"
+    doc
+    ! grep -q "$_sc" "$_tl" || _tbad="$_tbad doctor-names-$_sc-after-clean"
+  fi
+  sudo -n ipfw list | grep -e ' pipe ' | sed 's/^/  /'
+
+  sudo -n crate stop "$J" > /dev/null
+  waitfor 60 nojail "$J" || fail "jail $J still there 60 s after crate stop"
+  waitfor 60 gone "$_tpid" || fail "crate run ($_tpid) still running 60 s after its jail went"
+  [ -z "$_tbad" ] || fail "crate doctor and the copies:$_tbad${_tt:+; bugs:$_tt}"
+  if [ -n "$_tt" ]; then
+    vulnerable thrdoctor "crate doctor and the copies:$_tt"
+  else
+    fixed thrdoctor
   fi
 }
 
@@ -3077,6 +3191,7 @@ user)
   thrpolicy # 1.1.162: after pipesleft
   thrstale  # 1.1.163: after thrpolicy; kills a crate run and cleans up after it
   thrmove   # 1.1.169: two jails at once; before thrload, which unloads ipfw
+  thrdoctor # 1.1.170: after thrmove; crate doctor and crate clean -n
   thrload   # 1.1.164: after thrstale; unloads ipfw under a jail and loads it again
   killedrun # 1.1.150: after outbound (its crate); restarts crated
   leftjail  # 1.1.151-1.1.153
@@ -3096,7 +3211,7 @@ clean)
   ;;
 
 report)
-  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/retune.run.log "$D"/user/ob/throttle.run.log "$D"/user/ob/pipesleft.run.log "$D"/user/ob/pipesleft.run2.log "$D"/user/ob/thrpolicy.run.log "$D"/user/ob/thrstale.run.log "$D"/user/ob/thrload.run.log "$D"/user/ob/thrmove.run.root.log "$D"/user/ob/thrmove.run.user.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
+  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/retune.run.log "$D"/user/ob/throttle.run.log "$D"/user/ob/pipesleft.run.log "$D"/user/ob/pipesleft.run2.log "$D"/user/ob/thrpolicy.run.log "$D"/user/ob/thrstale.run.log "$D"/user/ob/thrload.run.log "$D"/user/ob/thrmove.run.root.log "$D"/user/ob/thrmove.run.user.log "$D"/user/ob/thrdoctor.run.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
            /var/log/crate/$NAME/console.log /var/run/crate/*/logs/$NAME/console.log; do
     [ -f "$f" ] || continue
     echo "----- $f"; tail -n 60 "$f"

@@ -41,6 +41,9 @@
 #ifndef CRATE_PATH_SYSCTL
 #define CRATE_PATH_SYSCTL     "/sbin/sysctl"
 #endif
+#ifndef CRATE_PATH_KLDSTAT   // 1.1.170: crate doctor had the path written out
+#define CRATE_PATH_KLDSTAT    "/sbin/kldstat"
+#endif
 #ifndef CRATE_PATH_DHCLIENT
 #define CRATE_PATH_DHCLIENT   "/sbin/dhclient"
 #endif

@@ -198,10 +198,17 @@ bool hasMark(const std::string &ruleText);
 std::string withoutMark(const std::string &ruleText);
 struct Settle {
   bool needed = false;                 // there are marked copies at `scratch`
+  unsigned copies = 0;                 // 1.1.170: how many
   std::vector<std::string> putBack;    // to add at bindRule: copies that are not there
   std::vector<std::string> keep;       // what else is at scratch: put back there after `ipfw delete scratch`
 };
 Settle settleOf(const std::string &ipfwList, unsigned bindRule, unsigned scratch);
+// 1.1.170: what `crate doctor` says of copies that were left, "" when there
+// are none. Nothing said them: `crate doctor` counted what jails that are
+// gone left, `crate clean -n` what it would delete.
+std::string leftAsideNote(const Settle &s, unsigned bindRule, unsigned scratch);
+// and the line of `crate clean -n`
+std::string wouldSettleNote(const Settle &s, unsigned bindRule, unsigned scratch);
 
 // --- 1.1.165: what `--show` tells ---
 

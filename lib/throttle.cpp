@@ -343,6 +343,7 @@ std::string Throttle::pipesText() {
 }
 
 unsigned Throttle::bindRuleNumber() { return bindRule(); }
+unsigned Throttle::scratchRuleNumber() { return scratchRule(bindRule()); }   // 1.1.170
 
 unsigned Throttle::forgetJail(int jid) {
   try {
@@ -374,6 +375,11 @@ unsigned Throttle::sweepGone(const std::set<int> &running, bool dryRun) {
   const unsigned rule = bindRule();
   BindLock lock;   // 1.1.162: from before the rules are listed
   if (!dryRun) settleMove(rule);
+  // 1.1.170: a dry run said nothing of copies a killed crate left aside
+  if (dryRun)
+    if (const auto note = ThrottlePure::wouldSettleNote(
+          ThrottlePure::settleOf(rulesText(), rule, scratchRule(rule)), rule, scratchRule(rule)); !note.empty())
+      std::cout << "  [dry-run] " << note << std::endl;
   const auto left = ThrottlePure::leftoversBut(rulesText(), pipesText(), running, rule);
   const char *verb = dryRun ? "  [dry-run] would delete" : "  deleting";
   for (auto r : left.rules)

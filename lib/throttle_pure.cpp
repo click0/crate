@@ -585,6 +585,7 @@ Settle settleOf(const std::string &ipfwList, unsigned bindRule, unsigned scratch
   for (const auto &l : linesAt(ipfwList, scratch)) {
     if (!hasMark(l)) { s.keep.push_back(l); continue; }
     s.needed = true;
+    s.copies++;
     const auto text = withoutMark(l);
     if (std::find(there.begin(), there.end(), text) == there.end() &&
         std::find(s.putBack.begin(), s.putBack.end(), text) == s.putBack.end())
@@ -592,6 +593,29 @@ Settle settleOf(const std::string &ipfwList, unsigned bindRule, unsigned scratch
   }
   if (!s.needed) s.keep.clear();
   return s;
+}
+
+std::string leftAsideNote(const Settle &s, unsigned bindRule, unsigned scratch) {
+  if (!s.needed) return "";
+  std::ostringstream o;
+  o << "ipfw rule " << scratch << " has " << s.copies << " cop" << (s.copies == 1 ? "y" : "ies")
+    << " of throttle binds (" << kMovingMark << ") that a change which did not finish left";
+  if (s.putBack.empty())
+    o << "; all are at " << bindRule << " too";
+  else
+    o << "; " << s.putBack.size() << " of them " << (s.putBack.size() == 1 ? "is" : "are")
+      << " not at " << bindRule;
+  o << ". The limits hold. `crate clean` or the next change of a limit puts them back";
+  return o.str();
+}
+
+std::string wouldSettleNote(const Settle &s, unsigned bindRule, unsigned scratch) {
+  if (!s.needed) return "";
+  std::ostringstream o;
+  o << "would put back " << s.putBack.size() << " throttle bind" << (s.putBack.size() == 1 ? "" : "s")
+    << " at ipfw rule " << bindRule << " and delete " << s.copies << " cop" << (s.copies == 1 ? "y" : "ies")
+    << " at " << scratch << " (" << kMovingMark << ": a change that did not finish)";
+  return o.str();
 }
 
 // --- 1.1.165: what `--show` tells ---

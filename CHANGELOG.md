@@ -6,6 +6,65 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.170] — 2026-12-28
+
+**`crate doctor` and `crate clean -n` name the throttle binds a killed
+crate left aside; `crate doctor -j` prints JSON alone and has a schema
+number; a dying jail is no longer checked as a running one, and a host
+without a ZFS pool is a warning, not a failure (TODO §6, and what
+1.1.169 left open).**
+
+- 1.1.169 moves the binds that stay over copies at ipfw rule 64998,
+  marked `crate-throttle:moving`. A crate killed in between leaves the
+  copies there; they limit as the binds do and the next change of a
+  bind puts them back, but nothing said they were there: `crate doctor`
+  counted what jails that are gone left, `crate clean -n` listed what
+  it would delete.
+- `crate doctor` now warns (`network` / `throttle`) how many copies are
+  at 64998 and how many of them are missing at 64999; `crate clean -n`
+  prints `would put back N throttle binds at ipfw rule 64999 and delete
+  M copies at 64998`.
+- `crate doctor -j` starts with `"schema":1`. It goes up when a key is
+  renamed or removed or the meaning of a value changes; added keys
+  leave it. Before, nothing told one shape of the output from the next.
+- Found by the first run of `crate doctor` in CI: its probes
+  (`kldstat -n <module>` for each module, `ipfw nat N show`) wrote on
+  doctor's own output, so the tables of kldstat(8) came before the
+  report and `crate doctor -j` could not be parsed as it was printed.
+  They are quiet now (`Util::execCommandQuietStatus`).
+- A jail that is dying (the list has them) got, besides `marked dying`,
+  the warnings of a running jail: `no rctl rules — jail can OOM the
+  host` and `no shared ipfw NAT instance` / `no pf anchor`. Those two
+  checks leave dying jails out now.
+- A host with no ZFS pool was reported as `[FAIL] zpool — see \`zpool
+  status\` for details`: OpenZFS prints "no pools available" on stderr,
+  and the empty stdout was read as a pool in trouble. It is the warning
+  `no ZFS pools imported` now (`DoctorPure::zpoolCheck`).
+- doctor.cpp takes zpool, ipfw, pfctl and kldstat (the new
+  `CRATE_PATH_KLDSTAT`) from `lib/pathnames.h` where it had the paths
+  written out.
+- TODO §6: the item on the pf anchor probe is removed — 1.1.154 made it
+  list `pfctl -a crate -s Anchors` and match the jail's name, which is
+  what the item asked for.
+- `ThrottlePure::leftAsideNote`, `wouldSettleNote`, `Settle::copies`,
+  `DoctorPure::kJsonSchema`, with unit tests; crate.5 says what
+  `doctor` exits with and what `-j` prints.
+- Smoke: the new `thrdoctor` check — the first run of `crate doctor`
+  in CI.
+- Checked in CI on FreeBSD 14.5. Before: `reproduced (thrdoctor):
+  doctor-prints-what-its-probes-print:6-lines
+  doctor-checks-dying-jails:2 doctor-says-nothing-of-the-copies
+  doctor-json-has-no-schema-number doctor-j-prints-more-than-json:
+  7-lines clean-n-says-nothing-of-the-copies`, and `[FAIL] zpool` on
+  that host without a pool. With it: the report alone (50 lines, 30
+  PASS, 8 WARN, 0 FAIL), `-j` one line that starts with `"schema":1`,
+  two dying jails named once each, `[WARN] zpool no ZFS pools
+  imported`; with two marked copies at 64998 the `throttle` warning and
+  the `would put back 2 throttle binds` line of `crate clean -n`, which
+  changes nothing; `crate clean` puts them back and the warning is
+  gone. Not run on FreeBSD: a pool that is degraded, the pf branch of
+  the auto-fw check, copies that are at 64999 as well.
+
 ## [1.1.169] — 2026-12-28
 
 **When one jail's throttle goes, the other jails stay limited all the

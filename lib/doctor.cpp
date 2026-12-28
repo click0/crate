@@ -33,6 +33,7 @@
 #include "zfs_ops.h"
 #include "err.h"
 
+#include <algorithm>   // 1.1.170
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -92,10 +93,12 @@ void checkKernelModules(Report &r) {
   for (const auto &m : kModules) {
     int st = -1;
     try {
-      // execCommandGetStatus throws if exec fails entirely; non-zero
-      // exit just returns the raw wait status, which we test below.
-      st = Util::execCommandGetStatus(
-        {"/sbin/kldstat", "-n", m.name},
+      // It throws if exec fails entirely; non-zero exit just returns
+      // the raw wait status, which we test below. 1.1.170: quiet —
+      // kldstat's table of each loaded module went to doctor's own
+      // output, before the report, and `-j` was not JSON alone.
+      st = Util::execCommandQuietStatus(
+        {CRATE_PATH_KLDSTAT, "-n", m.name},
         "kldstat -n");
     } catch (...) {
       // kldstat itself missing? FAIL the whole module test.
@@ -198,7 +201,7 @@ const CommandSpec kCommands[] = {
   {CRATE_PATH_RCTL,     false, "RCTL limits + crate retune / throttle stats"},
   {CRATE_PATH_IPFW,     false, "crate throttle / per-jail firewall"},
   {CRATE_PATH_PFCTL,    false, "alternative firewall via pf"},
-  {"/sbin/kldstat",     false, "kernel module checks (this command itself)"},
+  {CRATE_PATH_KLDSTAT,  false, "kernel module checks (this command itself)"},
 };
 
 void checkCommands(Report &r) {
@@ -305,34 +308,21 @@ void checkDirectories(Report &r) {
 // Anything else (degraded, faulted, removed, ...) gets surfaced.
 
 void checkZfsPools(Report &r) {
-  if (::access("/sbin/zpool", X_OK) != 0) {
+  if (::access(CRATE_PATH_ZPOOL, X_OK) != 0) {
     r.checks.push_back(warnCheck("zfs", "zpool",
-      "/sbin/zpool not executable — skipping pool health check"));
+      CRATE_PATH_ZPOOL " not executable — skipping pool health check"));
     return;
   }
   std::string out;
   try {
-    out = Util::execCommandGetOutput({"/sbin/zpool", "status", "-x"},
+    out = Util::execCommandGetOutput({CRATE_PATH_ZPOOL, "status", "-x"},
                                       "zpool status -x");
   } catch (const std::exception &e) {
     r.checks.push_back(warnCheck("zfs", "zpool",
       std::string("zpool status -x failed: ") + e.what()));
     return;
   }
-  if (out.find("all pools are healthy") != std::string::npos) {
-    r.checks.push_back(passCheck("zfs", "zpool", "all pools healthy"));
-  } else if (out.find("no pools available") != std::string::npos) {
-    r.checks.push_back(warnCheck("zfs", "zpool",
-      "no ZFS pools imported — most crate features need ZFS"));
-  } else {
-    // Surface the first non-empty output line as the detail so the
-    // operator sees the problem at a glance.
-    std::string firstLine;
-    std::istringstream is(out);
-    std::getline(is, firstLine);
-    if (firstLine.empty()) firstLine = "see `zpool status` for details";
-    r.checks.push_back(failCheck("zfs", "zpool", firstLine));
-  }
+  r.checks.push_back(DoctorPure::zpoolCheck(out));   // 1.1.170
 }
 
 // --- check: crated.conf parses (best effort) ---
@@ -448,19 +438,28 @@ void checkAuditLog(Report &r) {
 // destroyed jail.
 
 void checkIpfwReservedRanges(Report &r) {
-  if (::access("/sbin/ipfw", X_OK) != 0) {
+  if (::access(CRATE_PATH_IPFW, X_OK) != 0) {
     r.checks.push_back(passCheck("network", "ipfw",
-      "/sbin/ipfw not present — skipping reserved-range check"));
+      CRATE_PATH_IPFW " not present — skipping reserved-range check"));
     return;
   }
   std::string out;
   try {
-    out = Util::execCommandGetOutput({"/sbin/ipfw", "-q", "list"},
+    out = Util::execCommandGetOutput({CRATE_PATH_IPFW, "-q", "list"},
                                       "ipfw -q list");
   } catch (const std::exception &e) {
     r.checks.push_back(warnCheck("network", "ipfw",
       std::string("ipfw list failed: ") + e.what()));
     return;
+  }
+  // 1.1.170: copies of throttle binds that a crate killed while they moved
+  // left at the number before the binds' (1.1.169). They limit as the
+  // binds do, and the next change of a bind puts them back; nothing said
+  // they were there.
+  {
+    const unsigned bindRule = Throttle::bindRuleNumber(), scratch = Throttle::scratchRuleNumber();
+    const auto note = ThrottlePure::leftAsideNote(ThrottlePure::settleOf(out, bindRule, scratch), bindRule, scratch);
+    if (!note.empty()) r.checks.push_back(warnCheck("network", "throttle", note));
   }
   // 1.1.148: what `crate clean` would delete. The loop here counted any
   // rule in 40000..49999 (a stack's network_policy is there now) and
@@ -516,6 +515,7 @@ void checkRctlPresence(Report &r) {
     jails = JailQuery::getAllJails(/*crateOnly=*/true);
   } catch (...) { return; }
   for (const auto &j : jails) {
+    if (j.dying) continue;   // 1.1.170: checkJails names it; its rules went with it
     std::string out;
     try {
       out = Util::execCommandGetOutput(
@@ -567,8 +567,8 @@ void checkAutoFwRules(Report &r) {
   // existing kernel-module check has already FAIL'd.
   bool pfLoaded = false;
   try {
-    pfLoaded = (Util::execCommandGetStatus(
-      {"/sbin/kldstat", "-n", "pf"}, "kldstat pf") == 0);
+    pfLoaded = (Util::execCommandQuietStatus(   // 1.1.170: quiet
+      {CRATE_PATH_KLDSTAT, "-n", "pf"}, "kldstat pf") == 0);
   } catch (...) { pfLoaded = false; }
 
   std::vector<JailQuery::JailInfo> jails;
@@ -578,6 +578,10 @@ void checkAutoFwRules(Report &r) {
     // checkJails already FAIL'd; nothing useful to add.
     return;
   }
+  // 1.1.170: a dying jail (the list has them, JAIL_DYING) got the warning
+  // of a running jail without its NAT or anchor; checkJails names it
+  jails.erase(std::remove_if(jails.begin(), jails.end(),
+                             [](const JailQuery::JailInfo &j) { return j.dying; }), jails.end());
   if (jails.empty()) {
     r.checks.push_back(passCheck("auto-fw", "(no jails)",
       "no crate-managed jails running — nothing to check"));
@@ -592,7 +596,7 @@ void checkAutoFwRules(Report &r) {
       std::string out;
       try {
         out = Util::execCommandGetOutput(
-          {"/sbin/pfctl", "-a", "crate", "-s", "Anchors"},
+          {CRATE_PATH_PFCTL, "-a", "crate", "-s", "Anchors"},
           "pfctl list anchors");
       } catch (const std::exception &ex) {
         r.checks.push_back(warnCheck("auto-fw", j.name,
@@ -621,8 +625,8 @@ void checkAutoFwRules(Report &r) {
       unsigned natId = RunNet::sharedNatNumber();
       int st = -1;
       try {
-        st = Util::execCommandGetStatus(
-          {"/sbin/ipfw", "nat", std::to_string(natId), "show"},
+        st = Util::execCommandQuietStatus(   // 1.1.170: quiet
+          {CRATE_PATH_IPFW, "nat", std::to_string(natId), "show"},
           "ipfw nat show");
       } catch (...) { st = -1; }
       if (st == 0) {
