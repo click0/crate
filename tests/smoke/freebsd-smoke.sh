@@ -74,7 +74,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # vnetback, counts, cpus, wire, caps, dataplane,
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
-# thrpolicy, thrstale, thrload)
+# thrpolicy, thrstale, thrload, thrmove)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -1161,6 +1161,148 @@ thrstale() {
     vulnerable thrstale "the throttle of a jail removed by hand:$_tt"
   else
     fixed thrstale
+  fi
+}
+
+# thrmove: 1.1.169 — one jail's throttle going, and another jail's. The
+# binds share a rule number, and `ipfw delete N` takes every rule numbered
+# N: up to 1.1.168 one jail's binds went by deleting the number and putting
+# the others back, and for that moment the other jails had no bind — what
+# they sent then went past their pipes. A rule after the binds that counts
+# what passes on the other jail's interface sees it: a stream runs into
+# root's jail while the limit of the runner's is set and cleared.
+# Since 1.1.169 the others are first copied to the number before (64998,
+# marked `// crate-throttle:moving`), the number is deleted and filled
+# again, and the copies go: a bind is there all the time. Copies that a
+# killed crate left are put back by the next one that changes a bind, and
+# with something of the operator's at 64998 it goes as before.
+thrmove() {
+  _u=$D/user/ob _tt= _tbad= _tl=$D/user/thrmove.log _br=64999 _sc=64998 _ob=65000
+  say "one jail's throttle going, and another jail's"
+  kldstat -q -m dummynet || fail "the thrmove check needs dummynet (throttle loads it)"
+  [ -s "$_u/smokenet.crate" ] || fail "the thrmove check needs smokenet.crate (outbound makes it)"
+  # mj <root|user> <list>: one run; J, P, its address _j4, the host half _if, _pid
+  mj() {
+    if [ "$1" = root ]; then
+      _as="sudo -n" _dir=/var/run/crate/0 _log=/var/log/crate/smokenet/console.log
+    else
+      _as= _dir=/var/run/crate/$(id -u) _log=/var/run/crate/$(id -u)/logs/smokenet/console.log
+    fi
+    sudo -n rm -f "$_log"
+    # shellcheck disable=SC2086
+    nohup $_as crate run --var "OUT=$2" -f "$_u/smokenet.crate" > "$_u/thrmove.run.$1.log" 2>&1 &
+    _pid=$!
+    waitfor 60 findjail "$_dir/jail-smokenet-" && waitfor 60 sudo -n grep -q smoke-ok "$_log" ||
+      { cat "$_u/thrmove.run.$1.log"; fail "crate run with outbound: $2 as $1"; }
+    _j4=$(sudo -n ifconfig -j "$J" | awk '$1 == "inet" && $2 ~ /^10\./ { print $2; exit }')
+    _if=$(route -n get "$_j4" | awk '/interface:/ { print $2 }')
+    [ -n "$_j4" ] && [ -n "$_if" ] || fail "no address of jail $J ($_j4 on $_if)"
+  }
+  thr() {
+    sudo -n crate throttle "$@" > "$_tl" 2>&1 || { cat "$_tl"; fail "crate throttle $*"; }
+  }
+  # at <number>: the rules at it, without the number
+  at() { sudo -n ipfw list 2> /dev/null | sed -n "s/^0*$1 //p"; }
+  # abinds <number>: how many binds of root's jail are at it
+  abinds() { at "$1" | grep -c "^pipe [0-9]* ip from any to any [a-z ]* $_aif\$" || true; }
+  # past: the packets on the interface of root's jail that got past the binds
+  past() { sudo -n ipfw -a list | awk -v n="$_ob" -v i="$_aif" '$1 + 0 == n && $4 == "count" && $NF == i { print $2; exit }'; }
+  state() { sudo -n ipfw -a list | awk -v a="$_sc" -v b="$_ob" '$1 + 0 >= a && $1 + 0 <= b { print "  " $0 }'; }
+
+  mj root host
+  _aj=$J _a4=$_j4 _aif=$_if _apid=$_pid
+  sudo -n cp /rescue/nc "$P/nc"
+  mj user none
+  _bj=$J _bif=$_if _bpid=$_pid
+  [ "$_aif" != "$_bif" ] || fail "the two jails are on one interface ($_aif)"
+  echo "root's jail $_aj ($_a4 on $_aif), $(id -un)'s $_bj (on $_bif)"
+  thr "$_aj" --ingress 50Mbit/s --egress 50Mbit/s
+  [ "$(abinds "$_br")" = 2 ] || { state; fail "root's jail has no two binds at $_br"; }
+
+  # the rule that counts what passes the binds, before anything else at its number
+  _saved=$(at "$_ob")
+  [ -z "$_saved" ] || sudo -n ipfw -q delete "$_ob"
+  sudo -n ipfw -q add "$_ob" count ip from any to any via "$_aif"
+  printf '%s\n' "$_saved" | while IFS= read -r _l; do
+    # shellcheck disable=SC2086
+    [ -z "$_l" ] || sudo -n ipfw -q add "$_ob" $_l
+  done
+
+  # a stream into root's jail, for longer than the changes take
+  sudo -n timeout 90 jexec "$_aj" /nc -4 -d -l 8090 > /dev/null 2>&1 & _lp=$!
+  sleep 1
+  ( dd if=/dev/zero bs=64k count=8000 2> /dev/null | nc -n -N -w 20 "$_a4" 8090 > /dev/null 2>&1 || true ) & _sp=$!
+  sleep 2
+  _p0=$(past)
+  _n=0
+  while [ "$_n" -lt 15 ]; do
+    thr "$_bj" --ingress 5Mbit/s --egress 5Mbit/s
+    thr "$_bj" --clear
+    _n=$((_n + 1))
+  done
+  sleep 1
+  _p1=$(past)
+  # the stream ran all the while, and through the binds
+  kill -0 "$_sp" 2> /dev/null || _tbad="$_tbad the-stream-ended-before-the-changes"
+  _thru=$(sudo -n ipfw -a list | awk -v n="$_br" -v i="$_aif" '$1 + 0 == n && $4 == "pipe" && $NF == i { s += $2 } END { print s + 0 }')
+  state
+  echo "$_n times set and cleared for jail $_bj; of root's jail: $_thru packets through its binds since the last change, past them: ${_p0:-?} before, ${_p1:-?} after"
+  [ "${_p0:-x}" = 0 ] || _tbad="$_tbad past-the-binds-at-rest:${_p0:-none}"
+  [ "$_thru" -gt 0 ] || _tbad="$_tbad nothing-through-the-binds"
+  [ "$(abinds "$_br")" = 2 ] || _tbad="$_tbad the-other-jail-lost-its-binds"
+  [ -z "$(at "$_sc")" ] || _tbad="$_tbad rules-left-at-$_sc"
+  case "${_p1:-x}" in
+  0) ;;
+  *[!0-9]*) _tbad="$_tbad no-count:${_p1:-none}" ;;
+  *) _tt="$_tt others-past-their-pipes:$_p1-packets" ;;
+  esac
+  sudo -n pkill -f 'nc -n -N -w 20' 2> /dev/null || true
+  kill "$_sp" "$_lp" 2> /dev/null || true
+  wait "$_sp" 2> /dev/null || true
+
+  if ! reproing thrmove; then
+    # what a crate that was killed between the two halves leaves: the
+    # others at the number before, marked, and nothing at the binds' own
+    at "$_br" > "$_u/thrmove.rules"
+    while IFS= read -r _l; do
+      # shellcheck disable=SC2086
+      sudo -n ipfw -q add "$_sc" $_l // crate-throttle:moving
+    done < "$_u/thrmove.rules"
+    sudo -n ipfw -q delete "$_br"
+    echo "as a killed crate leaves it:"; state
+    thr "$_bj" --ingress 5Mbit/s
+    echo "after the next change:"; state
+    [ "$(abinds "$_br")" = 2 ] || _tbad="$_tbad copies-not-put-back"
+    [ -z "$(at "$_sc")" ] || _tbad="$_tbad copies-left-at-$_sc"
+    at "$_br" | grep -q "crate-throttle" && _tbad="$_tbad the-mark-came-back-with-them"
+    thr "$_bj" --clear
+    # something of the operator's at the number before: as before 1.1.169
+    sudo -n ipfw -q add "$_sc" count ip from any to any via lo0
+    thr "$_bj" --ingress 5Mbit/s
+    thr "$_bj" --clear
+    echo "with a rule of the operator's at $_sc:"; state
+    [ "$(abinds "$_br")" = 2 ] || _tbad="$_tbad binds-lost-beside-an-operators-rule"
+    [ "$(at "$_sc")" = "count ip from any to any via lo0" ] || _tbad="$_tbad the-operators-rule-at-$_sc-changed"
+    at "$_br" | grep -q " $_bif\$" && _tbad="$_tbad not-cleared-beside-an-operators-rule"
+    sudo -n ipfw -q delete "$_sc"
+  fi
+
+  sudo -n ipfw -q delete "$_ob"
+  printf '%s\n' "$_saved" | while IFS= read -r _l; do
+    # shellcheck disable=SC2086
+    [ -z "$_l" ] || sudo -n ipfw -q add "$_ob" $_l
+  done
+  crate stop "$_bj" > /dev/null
+  sudo -n crate stop "$_aj" > /dev/null
+  waitfor 60 nojail "$_aj" && waitfor 60 nojail "$_bj" || fail "the jails are still there 60 s after crate stop"
+  waitfor 60 gone "$_apid" && waitfor 60 gone "$_bpid" || fail "crate run still running 60 s after its jail went"
+  [ -z "$(at "$_br")" ] || { state; _tbad="$_tbad binds-left-after-the-jails"; }
+
+  [ -z "$_tbad" ] || fail "one jail's throttle going:$_tbad${_tt:+; bugs:$_tt}"
+  if [ -n "$_tt" ]; then
+    vulnerable thrmove "one jail's throttle going:$_tt"
+  else
+    fixed thrmove
   fi
 }
 
@@ -2934,6 +3076,7 @@ user)
   pipesleft # 1.1.161: after throttle (dummynet)
   thrpolicy # 1.1.162: after pipesleft
   thrstale  # 1.1.163: after thrpolicy; kills a crate run and cleans up after it
+  thrmove   # 1.1.169: two jails at once; before thrload, which unloads ipfw
   thrload   # 1.1.164: after thrstale; unloads ipfw under a jail and loads it again
   killedrun # 1.1.150: after outbound (its crate); restarts crated
   leftjail  # 1.1.151-1.1.153
@@ -2953,7 +3096,7 @@ clean)
   ;;
 
 report)
-  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/retune.run.log "$D"/user/ob/throttle.run.log "$D"/user/ob/pipesleft.run.log "$D"/user/ob/pipesleft.run2.log "$D"/user/ob/thrpolicy.run.log "$D"/user/ob/thrstale.run.log "$D"/user/ob/thrload.run.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
+  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/retune.run.log "$D"/user/ob/throttle.run.log "$D"/user/ob/pipesleft.run.log "$D"/user/ob/pipesleft.run2.log "$D"/user/ob/thrpolicy.run.log "$D"/user/ob/thrstale.run.log "$D"/user/ob/thrload.run.log "$D"/user/ob/thrmove.run.root.log "$D"/user/ob/thrmove.run.user.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
            /var/log/crate/$NAME/console.log /var/run/crate/*/logs/$NAME/console.log; do
     [ -f "$f" ] || continue
     echo "----- $f"; tail -n 60 "$f"
