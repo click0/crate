@@ -44,7 +44,7 @@ crated, where it ran rctl(8) itself and was refused (TODO §1 LOW, what
   each by uid 0 (crated) for `jail:<name>`. Not run: a host with racct
   on (the kernel's own refusal and answer), another user's jail (crated
   refuses it by the owner check `query_jail_rctl` has had since
-  1.1.126; the unit tests of privops_authz_pure cover it), a jail whose
+  1.1.13; the unit tests of privops_authz_pure cover it), a jail whose
   name is 14 characters or longer.
 
 ## [1.1.170] — 2026-12-28
