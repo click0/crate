@@ -34,6 +34,16 @@ while (TODO §3 LOW, what 1.1.162 left open).**
 - Smoke: the new `thrmove` check runs a stream into root's jail while
   the limit of the runner's jail is set and cleared 15 times, and a
   `count` rule after the binds counts what passed them.
+- Checked in CI on FreeBSD 14.5. Before: `reproduced (thrmove):
+  others-past-their-pipes:1399-packets` — 1399 packets of root's jail
+  went past its binds while the other jail's limit changed 15 times.
+  With it: 0 packets past, about 2700 through the binds after the last
+  change; marked copies left at 64998 with nothing at 64999 are put
+  back by the next `crate throttle` and 64998 is empty; with a `count`
+  rule of the operator's at 64998 the clear still works, the other
+  jail keeps its two binds and that rule is untouched. Not run on
+  FreeBSD: a crate really killed between the steps (the state was made
+  by hand), a copy ipfw(8) refuses, a slot size of 3.
 
 ## [1.1.168] — 2026-12-28
 
