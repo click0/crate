@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <sstream>
+#include <vector>
 
 namespace LifecyclePure {
 
@@ -59,6 +60,50 @@ bool parseNetstatIfaceBytesJson(const std::string &json, const std::string &ifac
 namespace LifecyclePure {
 
 #define LP_STR(x) static_cast<std::ostringstream&&>(std::ostringstream() << x).str()
+
+// 1.1.172
+bool parseNetstatIfaceBytesTable(const std::string &table, uint64_t &ibytes, uint64_t &obytes) {
+  auto words = [](const std::string &line) {
+    std::vector<std::string> w;
+    std::istringstream is(line);
+    for (std::string s; is >> s;) w.push_back(s);
+    return w;
+  };
+  auto number = [](const std::string &s, uint64_t &out) {
+    if (s.empty() || s.size() > 20) return false;
+    uint64_t v = 0;
+    for (char c : s) {
+      if (c < '0' || c > '9') return false;
+      const uint64_t d = (uint64_t)(c - '0');
+      if (v > (UINT64_MAX - d) / 10) return false;
+      v = v * 10 + d;
+    }
+    out = v;
+    return true;
+  };
+  std::istringstream is(table);
+  size_t in = 0, out = 0, columns = 0;
+  for (std::string line; std::getline(is, line);) {
+    const auto w = words(line);
+    if (w.empty()) continue;
+    if (columns == 0) {
+      for (size_t i = 0; i < w.size(); i++) {
+        if (w[i] == "Ibytes") in = i + 1;
+        if (w[i] == "Obytes") out = i + 1;
+      }
+      if (in == 0 || out == 0) { in = out = 0; continue; }   // not the header yet
+      columns = w.size();
+      continue;
+    }
+    // a line that has every column (one without an address has fewer)
+    uint64_t i = 0, o = 0;
+    if (w.size() != columns || !number(w[in - 1], i) || !number(w[out - 1], o)) return false;
+    ibytes = i;
+    obytes = o;
+    return true;
+  }
+  return false;
+}
 
 // --- 1.1.171: what rctl(8) printed ---
 

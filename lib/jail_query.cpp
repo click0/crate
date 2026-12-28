@@ -12,6 +12,7 @@
 #include "run_pure.h"           // 1.1.70: containerNameOf (findContainer)
 #include "locs.h"
 #include "pathnames.h"
+#include "epair_run_pure.h"   // 1.1.172: the label of a jail's interface on the host
 #include "passwd_pure.h"        // 1.1.77: jailExecEnv
 #include "retune_pure.h"        // 1.1.141: jailSubjectOf
 #include "util.h"
@@ -287,6 +288,12 @@ std::optional<JailInfo> getJailByJid(int jid) {
     if (j.jid == jid)
       return j;
   return std::nullopt;
+}
+
+// 1.1.172
+std::vector<std::string> hostIfacesOf(const JailInfo &jail) {
+  const auto listing = Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, "-a"}, "list the host's interfaces");
+  return EpairRunPure::ifacesOfJail(listing, jail.jid, jail.name);
 }
 
 std::string rctlSubjectOfJid(int jid) {

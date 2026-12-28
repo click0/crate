@@ -1391,8 +1391,9 @@ thrmove() {
 # `crate stats` showed the other's counters (a crate without ifconfig had
 # none, under "crate: /sbin/ifconfig: No such file or directory" — the
 # statsuser check sees that). Now the half that stays on the host is
-# labelled when the other goes into the jail (ifconfig description
-# "crate:jail:<jid>:<name>"), and both read the labels. stats also had
+# labelled when the other goes into the jail (a second word of its
+# ifconfig description, "crate:jail:<jid>:<name>", after the mark of the
+# run that made the pair), and both read the labels. stats also had
 # the two directions the wrong way round: NET_IN was what the jail sent.
 jailiface() {
   _u=$D/user/ob _tt= _tbad= _tl=$D/user/jailiface.log _br=64999
@@ -1435,7 +1436,9 @@ jailiface() {
   # the label of each host half: root's crate run made one, crated the other
   _la=$(label "$_aif") _lb=$(label "$_bif")
   echo "description of $_aif: ${_la:-none}; of $_bif: ${_lb:-none}"
-  [ "$_la" = "crate:jail:$_aj:$_an" ] && [ "$_lb" = "crate:jail:$_bj:$_bn" ] || _tt="$_tt no-label-on-the-host-half"
+  # (after the mark of the run that made the pair, 1.1.150)
+  case "$_la" in "crate-run-"*"-u0 crate:jail:$_aj:$_an") ;; *) _tt="$_tt no-label-on-roots-host-half" ;; esac
+  case "$_lb" in "crate-run-"*"-u$(id -u) crate:jail:$_bj:$_bn") ;; *) _tt="$_tt no-label-on-the-tenants-host-half" ;; esac
 
   # ten megabytes into root's jail: that is what it received
   sudo -n timeout 30 jexec "$_aj" /nc -4 -d -l 8090 > /dev/null 2>&1 & _lp=$!

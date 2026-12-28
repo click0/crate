@@ -22,6 +22,13 @@ std::string humanBytes(uint64_t bytes);
 bool parseNetstatIfaceBytesJson(const std::string &json, const std::string &iface,
                                 uint64_t &ibytes, uint64_t &obytes);
 
+// 1.1.172: the same two counters out of the table `netstat -I <iface> -b
+// -n` prints where libxo is not there: the columns the header calls
+// Ibytes and Obytes, in the first line after it. The reader in stats
+// counted the columns itself and had no Idrop among them: with it there
+// (every FreeBSD of this decade) Ibytes was read from Idrop's place.
+bool parseNetstatIfaceBytesTable(const std::string &table, uint64_t &ibytes, uint64_t &obytes);
+
 // --- 1.1.171: what rctl(8) printed, for `crate stats` ---
 //
 // stats read these inline, from rctl(8) it ran itself. A rootless caller

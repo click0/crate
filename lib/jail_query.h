@@ -41,6 +41,14 @@ std::optional<JailInfo> getJailByName(const std::string &name);
 // Lookup a specific jail by JID (returns nullopt if not found).
 std::optional<JailInfo> getJailByJid(int jid);
 
+// 1.1.172: the interfaces on the host that are the jail's — the halves of
+// its epairs that stayed here, by the label they got when the other half
+// went into the jail (EpairRunPure::jailLabel). Nothing of the jail's is
+// run or read for it. Empty for a jail with no epair (no network, the
+// host's stack, netgraph, a passed-through interface), or one a crate
+// before 1.1.172 started. Throws when ifconfig(8) cannot be run.
+std::vector<std::string> hostIfacesOf(const JailInfo &jail);
+
 // 1.1.141: the rctl(8) subject of the running jail `jid` — jail:<its
 // name>, the key of its rules and usage in the kernel
 // (RetunePure::jailSubjectOf); jail:<jid> when it is gone.

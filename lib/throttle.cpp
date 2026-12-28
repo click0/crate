@@ -243,11 +243,20 @@ void applyDirection(int jid, const BindTarget &target,
 }
 
 // 1.1.105: a vnet jail's epairs — "epair<N>b" in the jail, "epair<N>a" on
-// the host. The names come from inside the jail, so each is checked here:
-// the host half must be on the host and the jail half must not (it is in
-// a vnet). Root in the jail can still rename its interface to another
-// jail's; this is an operator's tool, not a boundary (TODO §7).
-std::vector<std::string> jailHostEpairs(int jid) {
+// the host. 1.1.172: by the labels the host halves got when the other
+// halves went into the jail (JailQuery::hostIfacesOf). They were asked of
+// the jail, by its own `ifconfig -l`, and root in the jail could rename
+// its interface to another jail's: this jail's throttle then shaped that
+// one. A jail that a crate before 1.1.172 started has no labels: it is
+// still asked, and that is said.
+std::vector<std::string> jailHostEpairs(const JailQuery::JailInfo &jail) {
+  const int jid = jail.jid;
+  try {
+    auto labelled = JailQuery::hostIfacesOf(jail);
+    if (!labelled.empty()) return labelled;
+  } catch (const std::exception &e) {
+    ERR("cannot list the host's interfaces: " << e.what())
+  }
   std::string out;
   try {
     out = JailExec::execInJailGetOutput(jid, {CRATE_PATH_IFCONFIG, "-l"}, "root",
@@ -262,6 +271,10 @@ std::vector<std::string> jailHostEpairs(int jid) {
     if (Util::interfaceExists(a) && !Util::interfaceExists(b))
       ifaces.push_back(a);
   }
+  if (!ifaces.empty())
+    std::cerr << rang::fg::yellow << "throttle: no interface on the host is labelled as jail " << jid
+              << "'s (a crate before 1.1.172 started it): taking the jail's word for its interface"
+              << rang::style::reset << std::endl;
   return ifaces;
 }
 
@@ -432,7 +445,7 @@ bool throttleCommand(const Args &args) {
     if (ThrottlePure::validateIp(jail->ip4).empty()) {
       target.ip = jail->ip4;
     } else {
-      target.hostIfaces = jailHostEpairs(jail->jid);
+      target.hostIfaces = jailHostEpairs(*jail);
       if (target.hostIfaces.empty())
         ERR("jail '" << jail->name << "' has no IPv4 address and no epair interface to shape "
             "(a jail without networking, or one in netgraph / passthrough mode)")

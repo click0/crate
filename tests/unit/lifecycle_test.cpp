@@ -145,6 +145,42 @@ ATF_TEST_CASE_BODY(rctl_output_read_for_stats)
 	ATF_REQUIRE_EQ(rctlPercent("18446744073709551615", "1"), 1000000);   // capped, no overflow
 }
 
+// 1.1.172: the table of `netstat -I <iface> -b -n`, by the header's columns
+ATF_TEST_CASE_WITHOUT_HEAD(netstat_table_iface_bytes);
+ATF_TEST_CASE_BODY(netstat_table_iface_bytes)
+{
+	using LifecyclePure::parseNetstatIfaceBytesTable;
+	uint64_t in = 7, out = 7;
+	// FreeBSD: Idrop is between Ierrs and Ibytes
+	ATF_REQUIRE(parseNetstatIfaceBytesTable(
+	    "Name    Mtu Network       Address              Ipkts Ierrs Idrop     Ibytes    Opkts Oerrs     Obytes  Coll\n"
+	    "epair0a 1500 <Link#5>     02:c3:7e:11:22:0a      120     0     3      45210     7400     0   10590617     0\n"
+	    "epair0a    - 10.0.0.0/30  10.0.0.1                 0     -     -          0        0     -          0     -\n",
+	    in, out));
+	ATF_REQUIRE_EQ(in, (uint64_t)45210);
+	ATF_REQUIRE_EQ(out, (uint64_t)10590617);
+	// a table without Idrop: by the header all the same
+	ATF_REQUIRE(parseNetstatIfaceBytesTable(
+	    "Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll\n"
+	    "em0 1500 <Link#1> 00:11:22:33:44:55 10 0 1000 20 0 2000 0\n", in, out));
+	ATF_REQUIRE_EQ(in, (uint64_t)1000);
+	ATF_REQUIRE_EQ(out, (uint64_t)2000);
+	in = out = 7;
+	// no header, no line, a line short of a column, a counter that is no number
+	ATF_REQUIRE(!parseNetstatIfaceBytesTable("", in, out));
+	ATF_REQUIRE(!parseNetstatIfaceBytesTable("netstat: interface epair9a not found\n", in, out));
+	ATF_REQUIRE(!parseNetstatIfaceBytesTable(
+	    "Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes Coll\n", in, out));
+	ATF_REQUIRE(!parseNetstatIfaceBytesTable(
+	    "Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes Coll\n"
+	    "epair0a 1500 <Link#5> 120 0 3 45210 7400 0 10590617 0\n", in, out));
+	ATF_REQUIRE(!parseNetstatIfaceBytesTable(
+	    "Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes Coll\n"
+	    "epair0a 1500 <Link#5> 02:c3:7e:11:22:0a 120 0 3 - 7400 0 10590617 0\n", in, out));
+	ATF_REQUIRE_EQ(in, (uint64_t)7);
+	ATF_REQUIRE_EQ(out, (uint64_t)7);
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
 	ATF_ADD_TEST_CASE(tcs, humanBytes_zero);
@@ -155,4 +191,5 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, humanBytes_boundary);
 	ATF_ADD_TEST_CASE(tcs, netstat_json_iface_bytes);
 	ATF_ADD_TEST_CASE(tcs, rctl_output_read_for_stats);
+	ATF_ADD_TEST_CASE(tcs, netstat_table_iface_bytes);
 }

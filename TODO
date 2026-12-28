@@ -100,13 +100,6 @@ The bhyve/VM track is in TODO2.
   exact answer needs a field on the verb. Checked in CI with a stand-in
   for rctl(8) only: racct is a boot-time tunable and is off in the VM.
   RunJail::getRctlUsagePercent is left without a caller.
-* (LOW, found by 1.1.171) `crate stats` learns the jail's interface by
-  running the jail's own /sbin/ifconfig -l in it (lifecycle.cpp
-  statsCrate): a crate without ifconfig prints "crate: /sbin/ifconfig:
-  No such file or directory" and has no NET columns, and the name is
-  what the jail's root makes that program print — stats then shows the
-  host counters of whatever epair<N>a that names. The host knows the
-  interface (the run's record, `ifconfig -j`).
 * (LOW, left open by 1.1.139) rctl_umbrella caps each jail of a tenant,
   not its total: that is rootless.quotas.jails times the cap. A total
   keyed on something a tenant cannot leave would put its jails under a
@@ -747,13 +740,19 @@ The bhyve/VM track is in TODO2.
   (or `rm -rf /var/db/crate/cow/<name>` for unionfs). A `crate cow list
   / reset <name>` command, and `crate clean` dropping images of names no
   .crate is run as any more, would save the reading of crate.5.
-* (LOW, left open by 1.1.105) `crate throttle` shapes a vnet jail on the
-  host half of its epair, found from the jail's own `ifconfig -l`
-  ("epair<N>b" there, "epair<N>a" on the host, both checked on the
-  host): root inside the jail can rename its interface to another
-  jail's and point the operator's throttle there. A host-side record of
-  each jail's epairs (crated's iface registry has owners, not jids)
-  would close it. And the pipe ids are jid*2 above 10000
+* (LOW, left open by 1.1.172) a jail's interface on the host is the
+  epair half labelled for it ("crate:jail:<jid>:<name>" after the
+  run's mark in its ifconfig description, set when the other half goes
+  into the jail). A jail that a crate before 1.1.172 started has no label:
+  `crate throttle` still asks that jail's own `ifconfig -l` (and says
+  so), `crate stats` shows no NET columns — until the jail is started
+  again. The fallback can go a few releases on. A label that could not
+  be set is a warning of `crate run` / crated, not a failure. Nothing
+  takes the label off a host half whose jail went and left the pair
+  (the jid in it is not given again before it wraps). `crate stats`
+  has no NET columns for a jail on the host's stack, in netgraph mode
+  or with a passed-through interface.
+* (LOW, left open by 1.1.105) the pipe ids of `crate throttle` are jid*2 above 10000
   (ThrottlePure::validateJidForIds): a jail past jid 4999 — jids grow
   until a reboot — cannot be throttled; `crate clean` derives the jid
   back from the pipe number, so a new scheme needs both ends. (The
