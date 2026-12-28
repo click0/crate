@@ -612,6 +612,77 @@ ATF_TEST_CASE_BODY(queue_against_the_hosts_limits) {
   ATF_REQUIRE(!queueWithinLimits("99999999999999999999999", S, B).empty());
 }
 
+// 1.1.169: binds that stay are copied to the number before while the
+// binds' own number is deleted, marked; and what a crate killed in between
+// left is put back
+ATF_TEST_CASE_WITHOUT_HEAD(moving_binds_aside_and_settling);
+ATF_TEST_CASE_BODY(moving_binds_aside_and_settling) {
+  using namespace ThrottlePure;
+  // the number before the binds': free in a slot of four or more
+  ATF_REQUIRE_EQ(scratchRuleFor(64999, 10), 64998u);
+  ATF_REQUIRE_EQ(scratchRuleFor(64999, 4), 64998u);
+  ATF_REQUIRE_EQ(scratchRuleFor(64999, 3), 0u);     // the slot's +2 is there
+  ATF_REQUIRE_EQ(scratchRuleFor(1, 10), 0u);
+  ATF_REQUIRE_EQ(scratchRuleFor(0, 10), 0u);
+
+  const std::string a = "pipe 10098 ip from any to any out xmit epair0a";
+  ATF_REQUIRE_EQ(withMark(a), a + " // crate-throttle:moving");
+  ATF_REQUIRE(hasMark(withMark(a)));
+  ATF_REQUIRE(!hasMark(a));
+  ATF_REQUIRE_EQ(withoutMark(withMark(a)), a);
+  ATF_REQUIRE_EQ(withoutMark(a), a);
+  // a rule with a comment of its own keeps it
+  const std::string c = "count ip from any to any // the operator's";
+  ATF_REQUIRE_EQ(withMark(c), c + " crate-throttle:moving");
+  ATF_REQUIRE(hasMark(withMark(c)));
+  ATF_REQUIRE_EQ(withoutMark(withMark(c)), c);
+  // the words alone are no mark: they have to be the comment's last
+  ATF_REQUIRE(!hasMark("count ip from any to any crate-throttle:moving"));
+  ATF_REQUIRE(!hasMark("count ip from any to any // crate-throttle:moving and more"));
+
+  const std::string rules =
+    "00100 allow ip from any to any via lo0\n"
+    "64998 pipe 10098 ip from any to any out xmit epair0a // crate-throttle:moving\n"
+    "64998   pipe 10099 ip from any to any in recv epair0a  // crate-throttle:moving\n"
+    "64998 count ip from any to any // the operator's crate-throttle:moving\n"
+    "64998 count ip from any to any via lo0\n"
+    "64999 pipe 10098 ip from any to any out xmit epair0a\n"
+    "65000 allow ip from any to any\n"
+    "65535 deny ip from any to any\n";
+  auto at = linesAt(rules, 64998);
+  ATF_REQUIRE_EQ(at.size(), (size_t)4);
+  ATF_REQUIRE_EQ(at[1], std::string("pipe 10099 ip from any to any in recv epair0a // crate-throttle:moving"));
+  ATF_REQUIRE_EQ(linesAt(rules, 64999).size(), (size_t)1);
+  ATF_REQUIRE(linesAt(rules, 64997).empty());
+  ATF_REQUIRE_EQ(linesAt(rules, 100).size(), (size_t)1);      // "00100"
+  ATF_REQUIRE(linesAt("", 64998).empty());
+
+  // killed after the number was deleted and one rule was back: the other
+  // two are put back, in their order; what else is at the number stays
+  auto s = settleOf(rules, 64999, 64998);
+  ATF_REQUIRE(s.needed);
+  ATF_REQUIRE_EQ(s.putBack.size(), (size_t)2);
+  ATF_REQUIRE_EQ(s.putBack[0], std::string("pipe 10099 ip from any to any in recv epair0a"));
+  ATF_REQUIRE_EQ(s.putBack[1], c);
+  ATF_REQUIRE_EQ(s.keep.size(), (size_t)1);
+  ATF_REQUIRE_EQ(s.keep[0], std::string("count ip from any to any via lo0"));
+  // killed before the number was deleted: everything is there, only the copies go
+  s = settleOf("64998 " + withMark(a) + "\n64999 " + a + "\n64999 pipe 10100 ip from any to any out xmit epair1a\n",
+               64999, 64998);
+  ATF_REQUIRE(s.needed);
+  ATF_REQUIRE(s.putBack.empty());
+  ATF_REQUIRE(s.keep.empty());
+  // killed with nothing back yet, and two copies of one rule: put back once
+  s = settleOf("64998 " + withMark(a) + "\n64998 " + withMark(a) + "\n", 64999, 64998);
+  ATF_REQUIRE_EQ(s.putBack.size(), (size_t)1);
+  // no copies: nothing to do, whatever else is at that number
+  s = settleOf("64998 count ip from any to any via lo0\n64999 " + a + "\n", 64999, 64998);
+  ATF_REQUIRE(!s.needed);
+  ATF_REQUIRE(s.putBack.empty());
+  ATF_REQUIRE(s.keep.empty());
+  ATF_REQUIRE(!settleOf(rules, 64999, 0).needed);   // a layout with no such number
+}
+
 // 1.1.165: what --show tells — a pipe out of `ipfw pipe N show`, its
 // binds with counters out of `ipfw -a list`, and the JSON of both
 ATF_TEST_CASE_WITHOUT_HEAD(show_reads_a_pipe_and_its_binds);
@@ -752,6 +823,7 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, leftovers_of_jails_that_are_gone);
   ATF_ADD_TEST_CASE(tcs, leftovers_of_an_interface_and_pipes_under_queues);
   ATF_ADD_TEST_CASE(tcs, queue_against_the_hosts_limits);
+  ATF_ADD_TEST_CASE(tcs, moving_binds_aside_and_settling);
   ATF_ADD_TEST_CASE(tcs, show_reads_a_pipe_and_its_binds);
   ATF_ADD_TEST_CASE(tcs, bind_rule_is_the_last_of_the_out_range);
   ATF_ADD_TEST_CASE(tcs, values_as_ipfw_reads_them);

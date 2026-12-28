@@ -329,9 +329,16 @@ The bhyve/VM track is in TODO2.
   accepts what reaches it: on a host whose default rule is deny, what
   neither crate's nor the operator's rules decide for a throttled jail
   is let through. The binds share one rule number, so one jail's go by
-  deleting the number and putting the others back (under a lock, but
-  ipfw is without them for that moment, and a rule of the operator's at
-  64999 loses its counters).
+  deleting the number and putting the others back: since 1.1.169 over
+  copies at 64998, so they are in force all the while, but they are
+  new rules — the other jails' binds and a rule of the operator's at
+  64999 lose their counters (`--show -j` of another jail starts from 0
+  again). ipfw(8) deletes by number and set only; binds that could go
+  one by one would need a number or a set each, or an interface table
+  with `pipe tablearg` (no counters a jail then). With something of
+  the operator's at 64998, or a slot size of 3, there are no copies and
+  the moment without binds is back. `crate doctor` does not say that
+  copies were left at 64998 (the next change of a bind puts them back).
 * (LOW, found by 1.1.128) with `ifconfig_DEFAULT="DHCP"` in rc.conf (cloud
   images) devd starts dhclient on every new epair half; a lease that
   dhclient kept for that name from an earlier interface replaced
