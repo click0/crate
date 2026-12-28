@@ -74,7 +74,8 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # vnetback, counts, cpus, wire, caps, dataplane,
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
-# thrpolicy, thrstale, thrload, thrmove, thrdoctor, statsuser)
+# thrpolicy, thrstale, thrload, thrmove, thrdoctor, statsuser,
+# jailiface)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -430,6 +431,8 @@ EOF
   case "$_row" in *512M*) ;; *) _st="$_st no-limits" ;; esac
   case "$_row" in "$_sn "*) ;; *) _st="$_st name-runs-into-the-next-column" ;; esac
   ! grep -q -i 'not available' "$_so.user.err" || _st="$_st says-rctl-is-not-available"
+  # 1.1.172: and nothing of the jail's own is run to find its interface
+  ! grep -q 'ifconfig: No such file' "$_so.user.err" || _st="$_st runs-the-jails-own-ifconfig"
   grep -q 'memoryuse  *50%' "$_so.press.out" && grep -q 'maxproc  *7%' "$_so.press.out" || _st="$_st no-pressure"
   grep -q '"memoryuse":268435456' "$_so.json.out" || _st="$_st json-has-no-usage"
   [ "$(grep -c . "$_so.json.out")" = 1 ] || _sbad="$_sbad json-is-not-one-line"
@@ -1377,6 +1380,116 @@ thrmove() {
     vulnerable thrmove "one jail's throttle going:$_tt"
   else
     fixed thrmove
+  fi
+}
+
+# jailiface: 1.1.172 — which interface on the host is a jail's. crate
+# throttle and crate stats asked the jail: they ran its /sbin/ifconfig -l
+# and took "epair<N>b" there for "epair<N>a" here. The jail's root names
+# its interface as it likes: with the name of another jail's, the
+# operator's `crate throttle` of this jail shaped the other one, and
+# `crate stats` showed the other's counters (a crate without ifconfig had
+# none, under "crate: /sbin/ifconfig: No such file or directory" — the
+# statsuser check sees that). Now the half that stays on the host is
+# labelled when the other goes into the jail (ifconfig description
+# "crate:jail:<jid>:<name>"), and both read the labels. stats also had
+# the two directions the wrong way round: NET_IN was what the jail sent.
+jailiface() {
+  _u=$D/user/ob _tt= _tbad= _tl=$D/user/jailiface.log _br=64999
+  say "a jail's interface on the host, as crate throttle and crate stats find it"
+  kldstat -q -m dummynet || fail "the jailiface check needs dummynet (throttle loads it)"
+  [ -s "$_u/smokenet.crate" ] || fail "the jailiface check needs smokenet.crate (outbound makes it)"
+  # mj <root|user> <list>: one run; J, P, its address _j4, the host half _if, _pid
+  mj() {
+    if [ "$1" = root ]; then
+      _as="sudo -n" _dir=/var/run/crate/0 _log=/var/log/crate/smokenet/console.log
+    else
+      _as= _dir=/var/run/crate/$(id -u) _log=/var/run/crate/$(id -u)/logs/smokenet/console.log
+    fi
+    sudo -n rm -f "$_log"
+    # shellcheck disable=SC2086
+    nohup $_as crate run --var "OUT=$2" -f "$_u/smokenet.crate" > "$_u/jailiface.run.$1.log" 2>&1 &
+    _pid=$!
+    waitfor 60 findjail "$_dir/jail-smokenet-" && waitfor 60 sudo -n grep -q smoke-ok "$_log" ||
+      { cat "$_u/jailiface.run.$1.log"; fail "crate run with outbound: $2 as $1"; }
+    _j4=$(sudo -n ifconfig -j "$J" | awk '$1 == "inet" && $2 ~ /^10\./ { print $2; exit }')
+    _if=$(route -n get "$_j4" | awk '/interface:/ { print $2 }')
+    [ -n "$_j4" ] && [ -n "$_if" ] || fail "no address of jail $J ($_j4 on $_if)"
+  }
+  at() { sudo -n ipfw list 2> /dev/null | sed -n "s/^0*$1 //p"; }
+  label() { ifconfig "$1" | sed -n 's/^[[:space:]]*description: //p'; }
+  # bytes <12.3M>: a column of crate stats, in bytes; nothing for "-"
+  bytes() {
+    echo "$1" | awk '/^[0-9.]+[BKMG]$/ { u = substr($0, length($0)); n = substr($0, 1, length($0) - 1) + 0
+      m = (u == "K") ? 1024 : (u == "M") ? 1048576 : (u == "G") ? 1073741824 : 1; printf "%d\n", n * m }'
+  }
+
+  mj root host
+  _aj=$J _a4=$_j4 _aif=$_if _apid=$_pid _an=$(jls -j "$J" name)
+  sudo -n cp /rescue/nc "$P/nc"
+  mj user none
+  _bj=$J _bif=$_if _bpid=$_pid _bn=$(jls -j "$J" name)
+  [ "$_aif" != "$_bif" ] || fail "the two jails are on one interface ($_aif)"
+  echo "root's jail $_aj $_an ($_a4 on $_aif), $(id -un)'s $_bj $_bn (on $_bif)"
+
+  # the label of each host half: root's crate run made one, crated the other
+  _la=$(label "$_aif") _lb=$(label "$_bif")
+  echo "description of $_aif: ${_la:-none}; of $_bif: ${_lb:-none}"
+  [ "$_la" = "crate:jail:$_aj:$_an" ] && [ "$_lb" = "crate:jail:$_bj:$_bn" ] || _tt="$_tt no-label-on-the-host-half"
+
+  # ten megabytes into root's jail: that is what it received
+  sudo -n timeout 30 jexec "$_aj" /nc -4 -d -l 8090 > /dev/null 2>&1 & _lp=$!
+  sleep 1
+  dd if=/dev/zero bs=64k count=160 2> /dev/null | nc -n -N -w 10 "$_a4" 8090 > /dev/null 2>&1 || true
+  wait "$_lp" 2> /dev/null || true
+  sudo -n /usr/local/bin/crate stats "$_aj" > "$_tl" 2> "$_tl.err" || { cat "$_tl" "$_tl.err"; fail "crate stats $_aj"; }
+  sed 's/^/  | /' "$_tl"
+  _in=$(bytes "$(awk -v n="$_an" '$1 == n { print $7 }' "$_tl")")
+  _out=$(bytes "$(awk -v n="$_an" '$1 == n { print $8 }' "$_tl")")
+  echo "after 10 MB into jail $_aj: NET_IN ${_in:-none}, NET_OUT ${_out:-none} bytes"
+  if [ -z "$_in" ] || [ -z "$_out" ]; then
+    _tbad="$_tbad stats-has-no-net-columns"
+  elif [ "$_in" -ge 8388608 ] && [ "$_out" -lt 4194304 ]; then
+    :
+  elif [ "$_out" -ge 8388608 ] && [ "$_in" -lt 4194304 ]; then
+    _tt="$_tt net-in-is-what-the-jail-sent"
+  else
+    _tbad="$_tbad stats-net-columns-not-as-expected:$_in/$_out"
+  fi
+  # the owner's stats of its own jail: the same columns
+  crate stats "$_bj" > "$_tl" 2> "$_tl.err" || true
+  sed 's/^/  | /' "$_tl" "$_tl.err"
+  if ! reproing jailiface; then
+    [ -n "$(bytes "$(awk -v n="$_bn" '$1 == n { print $7 }' "$_tl")")" ] || _tbad="$_tbad owners-stats-has-no-net-columns"
+  fi
+
+  # the tenant's jail gives its interface the name of root's jail's
+  _ajif=${_aif%a}b _bjif=${_bif%a}b
+  sudo -n ifconfig -j "$_bj" "$_bjif" name "$_ajif" > /dev/null || fail "renaming $_bjif to $_ajif in jail $_bj"
+  echo "in jail $_bj: $(sudo -n ifconfig -j "$_bj" -l)"
+  _rc=0
+  sudo -n crate throttle "$_bj" --ingress 5Mbit/s > "$_tl" 2>&1 || _rc=$?
+  echo "crate throttle $_bj --ingress 5Mbit/s: exit $_rc"
+  sed 's/^/  | /' "$_tl"
+  at "$_br" | sed "s/^/  $_br /"
+  if at "$_br" | grep -q " $_aif\$"; then
+    _tt="$_tt throttle-of-one-jail-shapes-anothers-interface:$_aif"
+  elif [ "$_rc" != 0 ] || ! at "$_br" | grep -q " $_bif\$"; then
+    _tbad="$_tbad throttle-bound-nothing-of-the-jail:$_rc"
+  fi
+  sudo -n crate throttle "$_bj" --clear > "$_tl" 2>&1 || { cat "$_tl"; _tbad="$_tbad clear:$?"; }
+  [ -z "$(at "$_br")" ] || _tbad="$_tbad binds-left-after-the-clear"
+  sudo -n ifconfig -j "$_bj" "$_ajif" name "$_bjif" > /dev/null || fail "renaming $_ajif back in jail $_bj"
+
+  sudo -n crate stop "$_aj" > /dev/null
+  crate stop "$_bj" > /dev/null
+  waitfor 60 nojail "$_aj" && waitfor 60 nojail "$_bj" || fail "the two jails are still there 60 s after crate stop"
+  waitfor 60 gone "$_apid" && waitfor 60 gone "$_bpid" || fail "a crate run still runs 60 s after its jail went"
+  [ -z "$_tbad" ] || fail "a jail's interface on the host:$_tbad${_tt:+; bugs:$_tt}"
+  if [ -n "$_tt" ]; then
+    vulnerable jailiface "a jail's interface on the host:$_tt"
+  else
+    fixed jailiface
   fi
 }
 
@@ -3267,6 +3380,7 @@ user)
   thrstale  # 1.1.163: after thrpolicy; kills a crate run and cleans up after it
   thrmove   # 1.1.169: two jails at once; before thrload, which unloads ipfw
   thrdoctor # 1.1.170: after thrmove; crate doctor and crate clean -n
+  jailiface # 1.1.172: two jails at once; before thrload, which unloads ipfw
   thrload   # 1.1.164: after thrstale; unloads ipfw under a jail and loads it again
   killedrun # 1.1.150: after outbound (its crate); restarts crated
   leftjail  # 1.1.151-1.1.153
@@ -3286,7 +3400,7 @@ clean)
   ;;
 
 report)
-  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/retune.run.log "$D"/user/ob/throttle.run.log "$D"/user/ob/pipesleft.run.log "$D"/user/ob/pipesleft.run2.log "$D"/user/ob/thrpolicy.run.log "$D"/user/ob/thrstale.run.log "$D"/user/ob/thrload.run.log "$D"/user/ob/thrmove.run.root.log "$D"/user/ob/thrmove.run.user.log "$D"/user/ob/thrdoctor.run.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
+  for f in "$D"/create.log "$D"/root.run.log "$D"/taken.log "$D"/again.log "$D"/again2.log "$D"/retune.run.log "$D"/user/ob/throttle.run.log "$D"/user/ob/pipesleft.run.log "$D"/user/ob/pipesleft.run2.log "$D"/user/ob/thrpolicy.run.log "$D"/user/ob/thrstale.run.log "$D"/user/ob/thrload.run.log "$D"/user/ob/thrmove.run.root.log "$D"/user/ob/thrmove.run.user.log "$D"/user/ob/thrdoctor.run.log "$D"/user/ob/jailiface.run.root.log "$D"/user/ob/jailiface.run.user.log "$D"/user/again.log "$D"/user/run.log "$D"/crated.log \
            /var/log/crate/$NAME/console.log /var/run/crate/*/logs/$NAME/console.log; do
     [ -f "$f" ] || continue
     echo "----- $f"; tail -n 60 "$f"
