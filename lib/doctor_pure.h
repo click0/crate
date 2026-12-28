@@ -62,8 +62,11 @@ Check failCheck(const std::string &category, const std::string &name,
 //   "Summary: 12 PASS, 2 WARN, 1 FAIL"
 std::string renderText(const Report &r, bool noColor);
 
-// JSON shape:
+// JSON shape (1.1.170: "schema" first — nothing told one shape of this
+// output from the next; it goes up when a key is renamed or removed, or
+// what a value means changes, and stays when keys are added):
 //   {
+//     "schema": 1,
 //     "checks": [
 //       {"category": "...", "name": "...", "severity": "PASS|WARN|FAIL",
 //        "detail": "..."},
@@ -72,6 +75,12 @@ std::string renderText(const Report &r, bool noColor);
 //     "summary": {"pass": 12, "warn": 2, "fail": 1}
 //   }
 std::string renderJson(const Report &r);
+constexpr unsigned kJsonSchema = 1;
+
+// 1.1.170: what `zpool status -x` printed, as a check. With no pool
+// OpenZFS says "no pools available" on stderr and nothing on stdout,
+// which was read as a pool in trouble: FAIL, "see `zpool status`".
+Check zpoolCheck(const std::string &statusX);
 
 // Exit-code mapping:
 //   0  — no warns, no fails

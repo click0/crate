@@ -1314,7 +1314,8 @@ thrmove() {
 # -j` had no number telling one shape of its output from the next — and
 # (found by the first run of this check) its probes wrote on its output:
 # kldstat's tables came before the report, so `-j` was not JSON alone;
-# and a jail that is dying got the warnings of a running one.
+# and a jail that is dying got the warnings of a running one; and a host
+# without a ZFS pool was one with a pool in trouble (FAIL).
 thrdoctor() {
   _u=$D/user/ob _tt= _tbad= _tl=$D/user/thrdoctor.log _log=/var/log/crate/smokenet/console.log _br=64999 _sc=64998
   say "crate doctor and crate clean -n on binds a killed crate left aside"
@@ -1346,6 +1347,12 @@ thrdoctor() {
   # the report alone: a category, a check, the summary
   _n=$(grep -c -v -e '^$' -e '^[a-z0-9 -]*:$' -e '^  \[[A-Z]*\] ' -e '^Summary: ' "$_tl") || true
   [ "$_n" = 0 ] || _tt="$_tt doctor-prints-what-its-probes-print:$_n-lines"
+  # a host without a pool is short of one, not one with a pool in trouble
+  _n=$(zpool list -H 2> /dev/null | grep -c .) || true
+  echo "pools on this host: $_n; $(grep ' zpool ' "$_tl" | sed 's/  */ /g')"
+  if [ "$_n" = 0 ]; then
+    grep -q '^  \[WARN\] zpool .*no ZFS pools' "$_tl" || _tt="$_tt doctor-fails-a-host-without-pools"
+  fi
   # a dying jail is named once, as dying
   _n=0 _dy=0
   for _name in $(sed -n 's/^  \[WARN\] \([^ ]*\) .*marked dying.*/\1/p' "$_tl"); do

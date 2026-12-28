@@ -557,6 +557,13 @@ that was killed in between; the next command that changes a limit, a
 jail stopping or
 .Cm crate clean
 puts them back.
+Since 1.1.170
+.Cm crate doctor
+warns of them
+.Pq Dq network / throttle
+and
+.Cm crate clean Fl n
+says what it would put back.
 With a rule of the operator's own at 64998 the copies are not made, and
 it goes as before 1.1.169.
 The limits go with the jail
@@ -592,6 +599,32 @@ sees with
 .It Cm doctor Op Fl j
 Host health check: kernel modules, commands, ZFS, firewall, racct,
 jails.
+It exits 0 when every check passed and 1 with a warning or a failure.
+With
+.Fl j
+it prints one object of JSON:
+.Dq schema
+.Pq since 1.1.170; 1 ,
+.Dq checks
+.Pq each with category, name, severity and detail
+and
+.Dq summary
+.Pq how many passed, warn and fail .
+The number of
+.Dq schema
+goes up when a key is renamed or removed or the meaning of a value
+changes; added keys leave it.
+Before 1.1.170 the output of the commands
+.Cm doctor
+asks
+.Pq the tables of Xr kldstat 8
+came before the report, also with
+.Fl j ,
+and a jail that is dying had the warnings of a running jail without
+.Xr rctl 8
+rules or NAT besides the one that names it dying; a host without a
+.Xr zpool 8
+was reported as one with a pool in trouble.
 .It Cm vm-wrap Ar vm Fl -jail Ar name
 Render a devfs ruleset and
 .Pa jail.conf

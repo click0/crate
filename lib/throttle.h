@@ -35,6 +35,9 @@ unsigned forgetIface(const std::string &iface);
 unsigned sweepGone(const std::set<int> &running, bool dryRun);
 // The rule number the binds have (1.1.162), 0 when the layout has none.
 unsigned bindRuleNumber();
+// 1.1.170: the number binds are copied to while they move (1.1.169), 0
+// when the layout has none — for `crate doctor`
+unsigned scratchRuleNumber();
 
 // `ipfw pipe show` and (1.1.163) `ipfw queue show`, or "" when dummynet
 // is not loaded

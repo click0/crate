@@ -681,6 +681,31 @@ ATF_TEST_CASE_BODY(moving_binds_aside_and_settling) {
   ATF_REQUIRE(s.putBack.empty());
   ATF_REQUIRE(s.keep.empty());
   ATF_REQUIRE(!settleOf(rules, 64999, 0).needed);   // a layout with no such number
+
+  // 1.1.170: what `crate doctor` and `crate clean -n` say of them
+  s = settleOf(rules, 64999, 64998);
+  ATF_REQUIRE_EQ(s.copies, 3u);
+  ATF_REQUIRE_EQ(leftAsideNote(s, 64999, 64998), std::string(
+    "ipfw rule 64998 has 3 copies of throttle binds (crate-throttle:moving) that a change which did not "
+    "finish left; 2 of them are not at 64999. The limits hold. `crate clean` or the next change of a limit "
+    "puts them back"));
+  ATF_REQUIRE_EQ(wouldSettleNote(s, 64999, 64998), std::string(
+    "would put back 2 throttle binds at ipfw rule 64999 and delete 3 copies at 64998 "
+    "(crate-throttle:moving: a change that did not finish)"));
+  s = settleOf("64998 " + withMark(a) + "\n64999 " + a + "\n", 64999, 64998);
+  ATF_REQUIRE_EQ(s.copies, 1u);
+  ATF_REQUIRE(leftAsideNote(s, 64999, 64998).find("has 1 copy of throttle binds") != std::string::npos);
+  ATF_REQUIRE(leftAsideNote(s, 64999, 64998).find("; all are at 64999 too.") != std::string::npos);
+  ATF_REQUIRE_EQ(wouldSettleNote(s, 64999, 64998).rfind("would put back 0 throttle binds at ipfw rule 64999 "
+                                                        "and delete 1 copy at 64998", 0), (size_t)0);
+  s = settleOf("64998 " + withMark(a) + "\n", 64999, 64998);
+  ATF_REQUIRE(leftAsideNote(s, 64999, 64998).find("; 1 of them is not at 64999.") != std::string::npos);
+  ATF_REQUIRE_EQ(wouldSettleNote(s, 64999, 64998).rfind("would put back 1 throttle bind at", 0), (size_t)0);
+  // none: nothing is said
+  s = settleOf("64998 count ip from any to any via lo0\n64999 " + a + "\n", 64999, 64998);
+  ATF_REQUIRE_EQ(s.copies, 0u);
+  ATF_REQUIRE(leftAsideNote(s, 64999, 64998).empty());
+  ATF_REQUIRE(wouldSettleNote(s, 64999, 64998).empty());
 }
 
 // 1.1.165: what --show tells — a pipe out of `ipfw pipe N show`, its

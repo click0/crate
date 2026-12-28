@@ -337,8 +337,7 @@ The bhyve/VM track is in TODO2.
   one by one would need a number or a set each, or an interface table
   with `pipe tablearg` (no counters a jail then). With something of
   the operator's at 64998, or a slot size of 3, there are no copies and
-  the moment without binds is back. `crate doctor` does not say that
-  copies were left at 64998 (the next change of a bind puts them back).
+  the moment without binds is back.
 * (LOW, found by 1.1.128) with `ifconfig_DEFAULT="DHCP"` in rc.conf (cloud
   images) devd starts dhclient on every new epair half; a lease that
   dhclient kept for that name from an earlier interface replaced
@@ -503,12 +502,15 @@ The bhyve/VM track is in TODO2.
 
 === 6. crate doctor ===
 
-* (LOW) doctor's auto-fw anchor probe (checkAutoFwRules) does not know
-  the running jail's `_pid<N>` xname and probes `crate/<name>_pid?`
-  literally — make it list `pfctl -a crate -s Anchors` and match the
-  prefix.
-* (LOW) `crate doctor --json` has no schema version field; consumers
-  cannot tell 1.1.x output shapes apart.
+* (LOW, left open by 1.1.170) `crate doctor` runs in CI once, in the
+  smoke's `thrdoctor` check, for the ipfw lines, the shape of `-j` and
+  that nothing but the report is printed; the other checks' answers are
+  not looked at (its first run there found two bugs), and its pf branch
+  (checkAutoFwRules with pf loaded, fixed by reading in 1.1.154) has
+  not run on FreeBSD. Its leftovers check takes a dying jail's jid for
+  a running one, as `crate clean` does (clean.cpp:739): what such a
+  jail left is counted once the jail is gone. The `rctl` check files
+  its lines under "network".
 
 === 7. Lifecycle, storage, GUI, monitoring, DNS, VPN ===
 
@@ -876,13 +878,13 @@ The bhyve/VM track is in TODO2.
 * (LOW, bug hunt 1.1.70) command paths outside lib/pathnames.h (the
   CLAUDE.md rule): with a CRATE_PATH_* already — zfs (backup_pure.cpp:
   120,127,128,134,139; warm_pure.cpp:83,89,94; warm.cpp:61;
-  zfs_dataset.cpp:32; inspect.cpp:130), zpool (doctor.cpp:303,310), ipfw
-  (clean.cpp:233,244,283; doctor.cpp:446,453,652; throttle_pure.cpp:166,
-  187-205), pfctl (doctor.cpp:614), route (net_detect.cpp:26), chroot
+  zfs_dataset.cpp:32; inspect.cpp:130), ipfw
+  (clean.cpp:233,244,283; throttle_pure.cpp:166,
+  187-205), route (net_detect.cpp:26), chroot
   (create.cpp:86,216,640; run.cpp:976,2357), rctl (retune_pure.cpp:168-
   178), tar (cli/main.cpp:205),
   service (inter_dns.cpp:67), crate (hub/main.cpp:141); without one yet —
-  kldstat, sha256, mount, ps, mkdir (create.cpp:515), openssl,
+  sha256, mount, ps, mkdir (create.cpp:515), openssl,
   ssh, curl, tail, unbound-control, ipsec, wg-quick, vncviewer. A
   -DCRATE_PATH_* override silently misses these. Add the macros, replace
   the literals, and a grep check in `make check-*`.

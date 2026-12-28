@@ -142,7 +142,7 @@ std::string renderText(const Report &rIn, bool noColor) {
 
 std::string renderJson(const Report &r) {
   std::ostringstream o;
-  o << "{\"checks\":[";
+  o << "{\"schema\":" << kJsonSchema << ",\"checks\":[";
   for (std::size_t i = 0; i < r.checks.size(); i++) {
     if (i > 0) o << ",";
     const auto &ch = r.checks[i];
@@ -157,6 +157,21 @@ std::string renderJson(const Report &r) {
     << "\"warn\":" << c.warn << ","
     << "\"fail\":" << c.fail << "}}";
   return o.str();
+}
+
+Check zpoolCheck(const std::string &statusX) {
+  if (statusX.find("all pools are healthy") != std::string::npos)
+    return passCheck("zfs", "zpool", "all pools healthy");
+  // the first line that has something on it says what is wrong
+  std::string first;
+  {
+    std::istringstream is(statusX);
+    for (std::string line; first.empty() && std::getline(is, line);)
+      if (line.find_first_not_of(" \t\r") != std::string::npos) first = line;
+  }
+  if (first.empty() || statusX.find("no pools available") != std::string::npos)
+    return warnCheck("zfs", "zpool", "no ZFS pools imported — most crate features need ZFS");
+  return failCheck("zfs", "zpool", first);
 }
 
 int exitCodeFor(const Report &r) {
