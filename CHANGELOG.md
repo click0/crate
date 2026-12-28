@@ -6,6 +6,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.167] — 2026-12-28
+
+**The release builds on FreeBSD 14.2 and 15.2: 15.0, past its end of
+life since 2026-09-30, is out of the builds.**
+
+- `release.yml`: the build matrix is 14.2 and 15.2 — four files in a
+  release, `crate-X.Y.Z-freebsd-15.2-amd64.tar.xz` in the place of the
+  15.0 one. The Downloads table of the release notes follows.
+- `freebsd-build.yml` (manual): the same two. `freebsd-build-lite.yml`
+  already ran on 14.2 and 15.2.
+- No change to crate itself.
+- For who runs 15.0 or 15.1: there is no binary built there any more;
+  one built on 15.2 need not run on an earlier 15.x. Build from the
+  source or the port (TODO §11).
+
 ## [1.1.166] — 2026-12-27
 
 **FreeBSD 15.2 in CI and in the release builds: the release now has

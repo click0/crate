@@ -239,7 +239,7 @@ jobs:
             echo
             echo "| FreeBSD | Tarball | Checksum |"
             echo "|---|---|---|"
-            for v in 14.2 15.0 15.2; do
+            for v in 14.2 15.2; do
               base="crate-${VERSION}-freebsd-${v}-amd64.tar.xz"
               echo "| ${v} amd64 | \`${base}\` | \`${base}.sha256\` |"
             done
@@ -332,8 +332,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 1.1.166: + 15.2 (RELEASE 2026-12-15)
-        freebsd-version: ['14.2', '15.0', '15.2']
+        # 1.1.166: + 15.2 (RELEASE 2026-12-15); 1.1.167: 15.0 (EoL
+        # 2026-09-30) прибрано — гілку 15 представляє 15.2.
+        freebsd-version: ['14.2', '15.2']
     name: Build FreeBSD ${{ matrix.freebsd-version }} binaries
     steps:
       - uses: actions/checkout@v4

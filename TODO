@@ -832,22 +832,26 @@ The bhyve/VM track is in TODO2.
   apart (untraced, macs); a new check needs vulnerable / fixed of its
   own. A FreeBSD host or VM to try checks on, or the self-hosted runner
   of the next item, would keep the trying out of the pull request.
-* (MED, left open by 1.1.166) CI and the release still build on
-  releases past their end of life: 14.2 (2025-09-30) and 15.0
-  (2026-09-30) in freebsd-build-lite.yml, freebsd-build.yml and
-  release.yml, and the smoke job runs on 14.4, supported until
-  2026-12-31. Supported now: 14.5, 15.1, 15.2. They build while
-  pkg(8) still installs the dependencies there; the packages are built
-  for the supported releases, so that can stop without a change here,
-  and then a release is published with files missing. Neither 14.2 nor
-  15.0 has a base.txz on download.freebsd.org any more, and 14.4's goes
-  the same way (the smoke job's `crate create` would then take it from
-  the archive). Moving to 14.5 / 15.1 changes what the release files
-  run on: a binary built on 14.2 runs on later 14.x, one built on 14.5
-  need not run on 14.2. freebsd-smoke.yml is still at
-  cross-platform-actions v1.2.0, which knows nothing after 14.4 (14.5
-  needs 1.6.0). The release build on 15.2 runs for the first time at
-  the next release: a dry run does not build.
+* (MED, left open by 1.1.166) CI and the release still build on a
+  release past its end of life: 14.2 (2025-09-30) in
+  freebsd-build-lite.yml, freebsd-build.yml and release.yml, and the
+  smoke job runs on 14.4, supported until 2026-12-31. Supported now:
+  14.5, 15.1, 15.2 (15.0 left the matrices in 1.1.167). 14.2 builds
+  while pkg(8) still installs the dependencies there; the packages are
+  built for the supported releases, so that can stop without a change
+  here, and then a release is published with files missing. 14.2 has
+  no base.txz on download.freebsd.org any more, and 14.4's goes the
+  same way (the smoke job's `crate create` would then take it from the
+  archive). Moving to 14.5 changes what the release files run on: a
+  binary built on 14.2 runs on later 14.x, one built on 14.5 need not
+  run on 14.2. freebsd-smoke.yml is still at cross-platform-actions
+  v1.2.0, which knows nothing after 14.4 (14.5 needs 1.6.0).
+* (LOW, left open by 1.1.167) the release has no binary built on 15.0
+  or 15.1 any more: the 15.2 build is the only one for the 15 branch,
+  and a binary built on 15.2 need not run on 15.1 (supported until
+  2027-03-31). CI starts no jail on FreeBSD 15: the smoke job is on
+  14.4, and the lite job on 15.2 compiles, links, runs `crate
+  validate` and the unit tests.
 * (LOW) freebsd-build.yml (full) is manual-only and has not run since
   2026-06. Since 1.1.120 the functional suite runs in the smoke job on
   every pull request; tests/ci-verify.sh is what only the full job
