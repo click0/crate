@@ -6,6 +6,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.168] — 2026-12-28
+
+**The smoke job runs on FreeBSD 14.5: 14.4, where it ran, is supported
+until 2026-12-31.**
+
+- `freebsd-smoke.yml`: FreeBSD 14.5 in the place of 14.4, booted by
+  cross-platform-actions 1.9.0 (14.5 is there since 1.6.0; the build
+  workflows went to 1.9.0 in 1.1.166). `crate create` in the job
+  fetches the base.txz of the host's release, and a release past its
+  end of life leaves download.freebsd.org.
+- No change to crate itself, nor to the smoke checks.
+- Checked in CI, first as a trial with the job `continue-on-error`:
+  every phase passes on 14.5-RELEASE — the functional tests, `crate
+  create` (base.txz of 14.5-RELEASE from download.freebsd.org), the
+  runs as root and through crated's privops socket, `crate clean`.
+- Seen once and not explained: in the first run the `replicate` check
+  took 7 minutes, not 5 seconds, and passed; in the next run it took 6
+  seconds (TODO §11).
+
 ## [1.1.167] — 2026-12-28
 
 **The release builds on FreeBSD 14.2 and 15.2: 15.0, past its end of

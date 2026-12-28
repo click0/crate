@@ -534,7 +534,7 @@ The bhyve/VM track is in TODO2.
   the running jail and removed after.
 * (LOW, left open by 1.1.115) the smoke job (freebsd-smoke.yml, on
   pull requests and releases) starts one jail with no network, on
-  FreeBSD 14.4 (UFS), as root and through privops. Network modes
+  FreeBSD 14.5 (UFS), as root and through privops. Network modes
   (nat / bridge / netgraph), ZFS datasets (cow:, base_container:, warm
   templates), GUI and Wayland, and `crate create` of a
   package-installing spec are still run by hand
@@ -834,23 +834,29 @@ The bhyve/VM track is in TODO2.
   of the next item, would keep the trying out of the pull request.
 * (MED, left open by 1.1.166) CI and the release still build on a
   release past its end of life: 14.2 (2025-09-30) in
-  freebsd-build-lite.yml, freebsd-build.yml and release.yml, and the
-  smoke job runs on 14.4, supported until 2026-12-31. Supported now:
-  14.5, 15.1, 15.2 (15.0 left the matrices in 1.1.167). 14.2 builds
-  while pkg(8) still installs the dependencies there; the packages are
-  built for the supported releases, so that can stop without a change
-  here, and then a release is published with files missing. 14.2 has
-  no base.txz on download.freebsd.org any more, and 14.4's goes the
-  same way (the smoke job's `crate create` would then take it from the
-  archive). Moving to 14.5 changes what the release files run on: a
-  binary built on 14.2 runs on later 14.x, one built on 14.5 need not
-  run on 14.2. freebsd-smoke.yml is still at cross-platform-actions
-  v1.2.0, which knows nothing after 14.4 (14.5 needs 1.6.0).
+  freebsd-build-lite.yml, freebsd-build.yml and release.yml. Supported
+  now: 14.5, 15.1, 15.2 (15.0 left the matrices in 1.1.167, the smoke
+  job went to 14.5 in 1.1.168). 14.2 builds while pkg(8) still
+  installs the dependencies there; the packages are built for the
+  supported releases, so that can stop without a change here, and then
+  a release is published with files missing. Moving to 14.5 changes
+  what the release files run on: a binary built on 14.2 runs on later
+  14.x, one built on 14.5 need not run on 14.2. The smoke job tests a
+  binary it builds itself (on 14.5 now), never the 14.2 one a release
+  ships.
+* (LOW, seen in 1.1.168) the first smoke run on FreeBSD 14.5 spent 7
+  minutes in the `replicate` check that takes 5 seconds: each `crate
+  replicate` took 30 to 180 s (the one to a host that does not answer,
+  31 s), and the check passed. The next run, with every ssh of the
+  check timed, did it in 6 s. Not found: what waited (ssh through its
+  ProxyCommand, ZFS on the file-backed pool, or the runner). If it
+  comes back, the log's own timestamps around `replicate:` lines show
+  it; the job's limit is 45 minutes and that run took 16.
 * (LOW, left open by 1.1.167) the release has no binary built on 15.0
   or 15.1 any more: the 15.2 build is the only one for the 15 branch,
   and a binary built on 15.2 need not run on 15.1 (supported until
   2027-03-31). CI starts no jail on FreeBSD 15: the smoke job is on
-  14.4, and the lite job on 15.2 compiles, links, runs `crate
+  14.5, and the lite job on 15.2 compiles, links, runs `crate
   validate` and the unit tests.
 * (LOW) freebsd-build.yml (full) is manual-only and has not run since
   2026-06. Since 1.1.120 the functional suite runs in the smoke job on

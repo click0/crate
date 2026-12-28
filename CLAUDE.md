@@ -48,7 +48,7 @@ CI (`.github/workflows/`):
   (GitHub-hosted QEMU для неї непридатний), тож функціональні тести зараз
   нічого не гейтять.
 - `freebsd-smoke.yml` — `crate create` + `crate run` / `stop` у VM FreeBSD
-  14.4, від root і від користувача через privops-сокет crated
+  14.5, від root і від користувача через privops-сокет crated
   (`tests/smoke/freebsd-smoke.sh`); **лише на PR у `main` і перед релізом**
   (`release.yml` викликає його й без нього нічого не публікує), не на push.
   Кожен червоний запуск — лист власнику. Тож перевірку виправлення на
