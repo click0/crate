@@ -8,6 +8,7 @@
 #include "lifecycle_pure.h"
 #include "pathnames.h"
 #include "privops_client.h"
+#include "privops_wire_pure.h"   // 1.1.171: query_jail_rctl's output
 #include "run_jail.h"
 #include "restart.h"        // 1.1.159
 #include "run_pure.h"       // 1.1.70: containerNameOf
@@ -35,6 +36,7 @@
 #include <deque>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -57,9 +59,48 @@ static unsigned long long safeStoull(const std::string &s) {
 }
 
 // --- crate stats TARGET ---
-
 // humanBytes moved to lib/lifecycle_pure.cpp
 using LifecyclePure::humanBytes;
+
+// 1.1.171: what rctl(8) says of the jail — its usage, or (limits) its
+// rules. Root asks rctl(8); anyone else asks crated, which answers for the
+// caller's own jails (query_jail_rctl, as crate top / inspect do): the
+// kernel lets only root read them (PRIV_RCTL_GET_RACCT,
+// PRIV_RCTL_GET_RULES), and stats ran rctl(8) whoever it was — a rootless
+// caller got a row of zeros under "RCTL not available
+// (kern.racct.enable=1?)". False with the reason in `why`.
+static bool rctlTextOf(const JailQuery::JailInfo &jail, bool limits, std::string &out, std::string &why) {
+  const bool root = ::geteuid() == 0;
+  const std::string sock = root ? std::string() : PrivOpsClient::detectSocketPath();
+  try {
+    if (!sock.empty()) {
+      auto resp = PrivOpsClient::sendRequest(sock,
+          PrivOpsClient::buildQueryJailRctl((unsigned)jail.jid, limits));
+      if (!resp.transportError.empty()) {
+        why = "crated: " + resp.transportError;
+        return false;
+      }
+      if (resp.status >= 400) {
+        why = "crated refused (status " + std::to_string(resp.status) + "): " + resp.body;
+        return false;
+      }
+      if (PrivOpsWirePure::extractStringField(resp.body, "output", out) != PrivOpsWirePure::kPresent)
+        out.clear();
+      return true;
+    }
+    // by the jail's name, the key of its rules and usage (1.1.141)
+    const std::string subject = RetunePure::jailSubjectOf(jail.name, jail.jid);
+    out = limits
+      ? Util::execCommandGetOutput({CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ subject},
+                                   "query RCTL limits")
+      : Util::execCommandGetOutput({CRATE_PATH_RCTL, "-u", subject}, "query RCTL usage");
+    return true;
+  } catch (const std::exception &) {
+    why = root ? "rctl(8) failed (kern.racct.enable=1?)"
+               : "only root reads a jail's rctl usage, and crated's privops socket is not there";
+    return false;
+  }
+}
 
 bool statsCrate(const Args &args) {
   // Resolve target: kernel name, jid or container name (1.1.70)
@@ -70,58 +111,19 @@ bool statsCrate(const Args &args) {
     return false;
   }
 
-  auto jidStr = std::to_string(jail->jid);
-  // 1.1.141: the jail's rules and usage are keyed on its name (jail:<jid>
-  // read nothing of a jail made through privops)
-  const std::string subject = RetunePure::jailSubjectOf(jail->name, jail->jid);
-
-  // Query RCTL usage
-  std::string rctlOutput;
-  try {
-    rctlOutput = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, "-u", subject}, "query RCTL usage");
-  } catch (...) {
-    std::cerr << rang::fg::yellow << "warning: RCTL not available (kern.racct.enable=1?)"
-              << rang::style::reset << std::endl;
-  }
-
-  // Parse RCTL output into key-value pairs
-  std::map<std::string, std::string> usage;
+  // RCTL usage and limits (1.1.171: rctlTextOf, LifecyclePure's readers)
+  std::map<std::string, std::string> usage, limits;
   {
-    std::istringstream is(rctlOutput);
-    std::string line;
-    while (std::getline(is, line)) {
-      auto eq = line.find('=');
-      if (eq != std::string::npos)
-        usage[line.substr(0, eq)] = line.substr(eq + 1);
+    std::string text, why;
+    if (rctlTextOf(*jail, /*limits=*/false, text, why)) {
+      usage = LifecyclePure::rctlUsageOf(text);
+      if (rctlTextOf(*jail, /*limits=*/true, text, why))
+        limits = LifecyclePure::rctlLimitsOf(text);
+    } else {
+      std::cerr << rang::fg::yellow << "warning: cannot read the jail's rctl usage: " << why
+                << rang::style::reset << std::endl;
     }
   }
-
-  // Query RCTL limits
-  std::map<std::string, std::string> limits;
-  try {
-    auto limOutput = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ subject}, "query RCTL limits");
-    std::istringstream is(limOutput);
-    std::string line;
-    while (std::getline(is, line)) {
-      // Format: jail:<name>:resource:action=value (no ':' in the name:
-      // jailSubjectOf takes none)
-      auto lastColon = line.rfind(':');
-      if (lastColon == std::string::npos) continue;
-      auto eqPos = line.find('=', lastColon);
-      if (eqPos == std::string::npos) continue;
-      // Extract resource name: between 2nd and 3rd colon
-      auto c1 = line.find(':');
-      auto c2 = line.find(':', c1 + 1);
-      auto c3 = line.find(':', c2 + 1);
-      if (c2 != std::string::npos && c3 != std::string::npos) {
-        auto resource = line.substr(c2 + 1, c3 - c2 - 1);
-        auto value = line.substr(eqPos + 1);
-        limits[resource] = value;
-      }
-    }
-  } catch (...) {}
 
   // Query network I/O via netstat on the jail's epair interface
   std::string netIn = "-", netOut = "-";
@@ -213,8 +215,11 @@ bool statsCrate(const Args &args) {
   auto procs = usage.count("maxproc") ? usage["maxproc"] : "0";
   auto procLimit = limits.count("maxproc") ? limits["maxproc"] : "-";
 
+  // 1.1.171: a column as wide as the name — a jail is <spec>_pid<N>, past
+  // the 14 there were, and the name ran into the CPU column
+  const int nameW = (int)std::max<size_t>(14, jail->name.size() + 2);
   std::cout << std::left;
-  std::cout << std::setw(14) << "NAME"
+  std::cout << std::setw(nameW) << "NAME"
             << std::setw(8) << "CPU%"
             << std::setw(12) << "MEM"
             << std::setw(10) << "MEM LIM"
@@ -224,8 +229,8 @@ bool statsCrate(const Args &args) {
             << std::setw(10) << "NET_OUT"
             << std::setw(16) << "IP"
             << std::endl;
-  std::cout << std::string(98, '-') << std::endl;
-  std::cout << std::setw(14) << jail->name
+  std::cout << std::string(84 + nameW, '-') << std::endl;
+  std::cout << std::setw(nameW) << jail->name
             << std::setw(8) << (cpuPct + "%")
             << std::setw(12) << humanBytes(memUsed)
             << std::setw(10) << memLimit
@@ -247,10 +252,10 @@ bool statsCrate(const Args &args) {
 
   // 0.8.33: --rctl-pressure renders a per-resource usage% column
   // for every RCTL deny rule on this jail. Uses the in-memory
-  // usage + limits maps already fetched above (see line ~70 / ~92)
-  // so no additional rctl(8) fork+exec — RunJail::getRctlUsagePercent
-  // takes the prefetched maps as optional pointer args (0.8.33
-  // signature extension). Operators run this when they want to
+  // usage + limits maps already fetched above, so no additional
+  // rctl(8) fork+exec (1.1.171: LifecyclePure::rctlPercent, which
+  // reads a limit as `rctl -h` prints it too; it was
+  // RunJail::getRctlUsagePercent). Operators run this when they want to
   // see "how close is the jail to its caps" before running
   // `crate retune`.
   //
@@ -264,8 +269,10 @@ bool statsCrate(const Args &args) {
     // produce identical output (operator can diff snapshots).
     for (const auto &kv : limits) {
       const auto &resource = kv.first;
-      int pct = RunJail::getRctlUsagePercent(jail->jid, resource,
-                                             &usage, &limits);
+      // 1.1.171: a limit as `rctl -h` prints it ("512M", crated's answer)
+      // counts too; it was digits or nothing
+      const auto used = usage.find(resource);
+      int pct = used == usage.end() ? -1 : LifecyclePure::rctlPercent(used->second, kv.second);
       if (pct < 0) continue;   // no usage data for this resource
       // Highlight pressure: yellow at >=70%, red at >=90%.
       const char *colour = "";

@@ -227,9 +227,26 @@ Multi-container stacks:
 .Cm up , down , status , exec .
 See
 .Sx STACK FILES .
-.It Cm stats Op Fl j Ar target
+.It Cm stats Op Fl j Op Fl -rctl-pressure Ar target
 Resource usage of one container
-.Pq CPU%, memory, PIDs, I/O, network .
+.Pq CPU%, memory, PIDs, I/O, network ;
+with
+.Fl -rctl-pressure
+the usage of each resource that has an
+.Xr rctl 8
+rule, as a percentage of it.
+The kernel lets only root read a jail's usage and rules: since 1.1.171 a
+rootless caller's
+.Cm stats
+asks
+.Xr crated 8 ,
+which answers for the caller's own jails
+.Pq before, a row of zeros under Dq RCTL not available .
+The limits then come as
+.Ql rctl -h
+prints them
+.Pq Dq 512M ,
+rounded.
 .It Cm logs Ar target Op Fl f Op Fl n Ar lines
 Show
 .Pq Fl f : follow , Fl n : the last lines
