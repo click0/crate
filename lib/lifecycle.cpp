@@ -102,6 +102,25 @@ static bool rctlTextOf(const JailQuery::JailInfo &jail, bool limits, std::string
   }
 }
 
+// The byte counters of an interface of the host, as netstat(1) has them
+// (1.1.172: out of statsCrate). False when it tells none.
+static bool hostIfaceBytes(const std::string &hostIface, uint64_t &ibytes, uint64_t &obytes) {
+  auto nsOutput = Util::execCommandGetOutput(
+    {CRATE_PATH_NETSTAT, "-I", hostIface, "-b", "-n", "--libxo", "json"},
+    "query netstat interface stats");
+  // 1.1.44: the libxo JSON used to be requested and then never
+  // parsed — only the tabular fallback below set the counters, so
+  // on FreeBSD (where --libxo works) net I/O was always "-".
+  if (LifecyclePure::parseNetstatIfaceBytesJson(nsOutput, hostIface, ibytes, obytes))
+    return true;
+  if (!nsOutput.empty() && nsOutput[0] == '{') return false;
+  // Fallback: parse tabular netstat output if JSON not available
+  nsOutput = Util::execCommandGetOutput(
+    {CRATE_PATH_NETSTAT, "-I", hostIface, "-b", "-n"},
+    "query netstat interface stats");
+  return LifecyclePure::parseNetstatIfaceBytesTable(nsOutput, ibytes, obytes);
+}
+
 bool statsCrate(const Args &args) {
   // Resolve target: kernel name, jid or container name (1.1.70)
   auto jail = JailQuery::findContainer(args.statsTarget);
@@ -125,69 +144,28 @@ bool statsCrate(const Args &args) {
     }
   }
 
-  // Query network I/O via netstat on the jail's epair interface
+  // Network I/O: the counters of the jail's interfaces, read on the host
+  // halves of its epairs. 1.1.172: which ones those are, the host says
+  // (JailQuery::hostIfacesOf, the labels of 1.1.172). The jail was asked,
+  // by its own /sbin/ifconfig -l: a crate without ifconfig printed "crate:
+  // /sbin/ifconfig: No such file or directory" and had no columns, and
+  // with the name its root gave the interface stats showed the counters
+  // of another jail's. And the two were the wrong way round: NET_IN was
+  // what the host half received, which is what the jail sent.
   std::string netIn = "-", netOut = "-";
   try {
-    // Find the epair interface inside the jail (e.g., "epair0b")
-    auto ifOutput = JailExec::execInJailGetOutput(
-      jail->jid, {CRATE_PATH_IFCONFIG, "-l"}, "root", "list jail interfaces");
-    // Parse interface list to find the epair interface
-    std::string epairIface;
-    {
-      std::istringstream ifs(ifOutput);
-      std::string iface;
-      while (ifs >> iface) {
-        if (iface.substr(0, 5) == "epair") {
-          epairIface = iface;
-          break;
-        }
-      }
+    uint64_t in = 0, out = 0;
+    bool any = false;
+    for (const auto &hostIface : JailQuery::hostIfacesOf(*jail)) {
+      uint64_t hostIn = 0, hostOut = 0;
+      if (!hostIfaceBytes(hostIface, hostIn, hostOut)) continue;
+      in += hostOut;    // what the host half sent, the jail received
+      out += hostIn;
+      any = true;
     }
-    if (!epairIface.empty()) {
-      // Derive host-side interface: epairNb -> epairNa
-      std::string hostIface = epairIface;
-      if (hostIface.back() == 'b')
-        hostIface.back() = 'a';
-      // Run netstat -I <iface> -b on the host to get byte counts
-      auto nsOutput = Util::execCommandGetOutput(
-        {CRATE_PATH_NETSTAT, "-I", hostIface, "-b", "-n", "--libxo", "json"},
-        "query netstat interface stats");
-      // 1.1.44: the libxo JSON used to be requested and then never
-      // parsed — only the tabular fallback below set the counters, so
-      // on FreeBSD (where --libxo works) net I/O was always "-".
-      uint64_t jIn = 0, jOut = 0;
-      if (LifecyclePure::parseNetstatIfaceBytesJson(nsOutput, hostIface, jIn, jOut)) {
-        netIn = humanBytes(jIn);
-        netOut = humanBytes(jOut);
-      }
-      // Fallback: parse tabular netstat output if JSON not available
-      if (nsOutput.empty() || nsOutput[0] != '{') {
-        // Try without --libxo
-        nsOutput = Util::execCommandGetOutput(
-          {CRATE_PATH_NETSTAT, "-I", hostIface, "-b", "-n"},
-          "query netstat interface stats");
-        // Parse tabular output: header line then data line
-        // Format: Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll
-        std::istringstream nss(nsOutput);
-        std::string nsLine;
-        bool headerSeen = false;
-        while (std::getline(nss, nsLine)) {
-          if (nsLine.find("Ibytes") != std::string::npos) {
-            headerSeen = true;
-            continue;
-          }
-          if (headerSeen && !nsLine.empty()) {
-            std::istringstream ls(nsLine);
-            std::string name, mtu, network, address;
-            uint64_t ipkts, ierrs, ibytes, opkts, oerrs, obytes;
-            if (ls >> name >> mtu >> network >> address >> ipkts >> ierrs >> ibytes >> opkts >> oerrs >> obytes) {
-              netIn = humanBytes(ibytes);
-              netOut = humanBytes(obytes);
-            }
-            break;
-          }
-        }
-      }
+    if (any) {
+      netIn = humanBytes(in);
+      netOut = humanBytes(out);
     }
   } catch (...) {
     // Network I/O not available, keep "-"

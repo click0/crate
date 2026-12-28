@@ -247,6 +247,12 @@ The limits then come as
 prints them
 .Pq Dq 512M ,
 rounded.
+NET_IN and NET_OUT are what the jail received and sent on its epairs,
+counted on the halves the host has
+.Pq before 1.1.172 the two were the other way round ,
+and
+.Dq -
+for a jail without one.
 .It Cm logs Ar target Op Fl f Op Fl n Ar lines
 Show
 .Pq Fl f : follow , Fl n : the last lines
@@ -608,8 +614,28 @@ creates an epair of that name, so the jail that gets it is not shaped by
 them.
 A vnet jail \(em every networked crate jail \(em is shaped on the host
 half of its epair
-.Pq since 1.1.105 ;
-a bridge-mode jail's epair is a bridge member, whose packets
+.Pq since 1.1.105 .
+Which interface that is the host says since 1.1.172: when one half of an
+.Xr epair 4
+goes into a jail, the half that stays gets
+.Ql crate:jail:<jid>:<name>
+as the second word of its description
+.Pq Xr ifconfig 8 ;
+the first is the mark of the run that made the pair
+.Pq since 1.1.150 ,
+and
+.Cm throttle
+and
+.Cm stats
+take the interfaces that carry the jail's.
+Before, the jail was asked, by its own
+.Xr ifconfig 8 :
+its root could give its interface the name of another jail's, and the
+throttle of this jail shaped that one.
+A jail that an earlier
+.Nm
+started has no label and is still asked, with a warning.
+A bridge-mode jail's epair is a bridge member, whose packets
 .Xr ipfw 8
 sees with
 .Va net.link.bridge.ipfw=1 .

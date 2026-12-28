@@ -6,6 +6,61 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.172] — 2026-12-28
+
+**`crate throttle` and `crate stats` find a jail's interface on the
+host, not by asking the jail: a jail's root could point the operator's
+throttle at another jail (TODO §7 LOW from 1.1.105, §1 LOW from
+1.1.171).**
+
+- Both learned the interface by running the jail's own
+  `/sbin/ifconfig -l`: "epair<N>b" there meant "epair<N>a" here. A
+  jail's root names its interface as it likes. With the name of another
+  jail's, `crate throttle` of this jail put its pipes on the other
+  jail's interface, and `crate stats` showed the other jail's counters.
+  A crate without ifconfig printed `crate: /sbin/ifconfig: No such file
+  or directory` and had no NET columns.
+- Now the half of an epair that stays on the host is labelled when the
+  other half goes into a jail: `crate:jail:<jid>:<name>`, the second
+  word of its interface description, after the mark of the run that
+  made the pair (`crate-run-<pid>-u<uid>`, 1.1.150 — the pair of a
+  killed run is freed by it as before). Root's `crate run` or crated
+  sets it (`IfconfigOps::moveToVnet`, the one place an interface is
+  moved). The jail cannot reach it. `crate throttle` and `crate stats`
+  take the interfaces that carry the jail's label
+  (`JailQuery::hostIfacesOf`); nothing of the jail's is run for it.
+- A jail that an earlier crate started has no label. `crate throttle`
+  still asks such a jail, and says so; `crate stats` shows `-`.
+- `crate stats` had NET_IN and NET_OUT the wrong way round: NET_IN was
+  what the host half received, which is what the jail sent. They are
+  the jail's now, summed over its epairs.
+- The table of `netstat -I <iface> -b -n` (read where libxo is not
+  there) is read by its header: the reader counted the columns itself
+  and had no Idrop among them, so Ibytes came from Idrop's place.
+- `EpairRunPure::jailLabel`, `withJail`, `parseDescription`,
+  `descriptionOf`, `ifacesOfJail`,
+  `LifecyclePure::parseNetstatIfaceBytesTable`, with unit tests.
+- Smoke: the new `jailiface` check — two jails, the label of each host
+  half, ten megabytes into one jail and the two columns, and `crate
+  throttle` of a jail whose interface was given the other's name;
+  `statsuser` also looks for the ifconfig message.
+- Checked in CI on FreeBSD 14.5. Before: `reproduced (jailiface):
+  no-label-on-the-host-half net-in-is-what-the-jail-sent
+  throttle-of-one-jail-shapes-anothers-interface:epair0a` — with the
+  tenant's jail's interface renamed to `epair0b`, `crate throttle` of
+  that jail bound its pipe to `out xmit epair0a`, the interface of
+  root's jail; after 10 MB into root's jail stats said NET_IN 238.3K,
+  NET_OUT 10.5M; and `reproduced (statsuser):
+  runs-the-jails-own-ifconfig`. With it: the descriptions are
+  `crate-run-13291-u0 crate:jail:60:smokenet_pid13291` and
+  `crate-run-13513-u1001 crate:jail:61:smokenet_pid13513` (root's run
+  and crated), the same throttle binds `out xmit epair1a`, stats says
+  NET_IN 10.5M, NET_OUT 234.7K, and the pair of a killed run is still
+  freed (the `killedrun` check). Not run on FreeBSD: a jail started by
+  an earlier crate (the fallback; the local stand-in ran it), a jail
+  with two epairs, netstat without libxo, stats of a jail whose
+  interface was renamed.
+
 ## [1.1.171] — 2026-12-28
 
 **`crate stats` of a rootless jail shows its usage and limits: it asks

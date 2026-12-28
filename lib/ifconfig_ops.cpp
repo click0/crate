@@ -4,6 +4,9 @@
 
 #include "ifconfig_ops.h"
 #include "bridge_pure.h"   // 1.1.82
+#include "jail_query.h"    // 1.1.172: the jail's name, for the label of its interface
+#include "epair_run_pure.h"             // 1.1.172: withJail, descriptionOf
+#include "iface_owner_registry_pure.h"  // 1.1.172: peerHalf
 #include "pathnames.h"
 #include "util.h"
 #include "err.h"
@@ -23,6 +26,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <iostream>   // 1.1.172
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -193,6 +197,29 @@ void setInet6Addr(const std::string &iface, const std::string &addr, int prefixL
 // VNET
 // ---------------------------------------------------------------------------
 
+// 1.1.172: the half of an epair that stays on the host says whose jail
+// the other half went into — an interface description, which the jail
+// cannot reach. crate throttle and crate stats find the jail's interface
+// by it (JailQuery::hostIfacesOf); they asked the jail's own ifconfig,
+// whose answer is the jail's to give. Without the label they do not find
+// the interface, so a failure here is said and the move stands.
+// The run's mark of 1.1.150 ("crate-run-<pid>-u<uid>", which frees the
+// pair of a killed run) stays the first word of the description.
+static void labelHostHalf(const std::string &iface, int jid) {
+  const std::string peer = IfaceOwnerRegistryPure::peerHalf(iface);
+  if (peer.empty() || !Util::interfaceExists(peer)) return;
+  try {
+    const auto jail = JailQuery::getJailByJid(jid);
+    if (!jail) return;
+    const auto now = EpairRunPure::descriptionOf(
+      Util::execCommandGetOutput({CRATE_PATH_IFCONFIG, peer}, STR("read the description of " << peer)));
+    setDescription(peer, EpairRunPure::withJail(now, jid, jail->name));
+  } catch (const std::exception &e) {
+    std::cerr << "warning: " << peer << " is not labelled as the interface of jail " << jid << ": " << e.what()
+              << " — crate throttle and crate stats will not find it" << std::endl;
+  }
+}
+
 void moveToVnet(const std::string &iface, int jid) {
   // libifconfig doesn't have a direct VNET API; use ioctl SIOCSIFVNET
   int s = getIoctlSocket();
@@ -200,13 +227,16 @@ void moveToVnet(const std::string &iface, int jid) {
     struct ifreq ifr = {};
     ::strlcpy(ifr.ifr_name, iface.c_str(), sizeof(ifr.ifr_name));
     ifr.ifr_jid = jid;
-    if (::ioctl(s, SIOCSIFVNET, &ifr) == 0)
+    if (::ioctl(s, SIOCSIFVNET, &ifr) == 0) {
+      labelHostHalf(iface, jid);   // 1.1.172
       return;
+    }
     // Fall through to command
   }
   Util::execCommand(
     {CRATE_PATH_IFCONFIG, iface, "vnet", std::to_string(jid)},
     STR("move " << iface << " to vnet jail " << jid));
+  labelHostHalf(iface, jid);   // 1.1.172
 }
 
 void moveFromVnet(const std::string &iface, const std::string &jailName) {
