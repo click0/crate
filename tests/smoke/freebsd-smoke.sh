@@ -2657,6 +2657,23 @@ Host *
   StrictHostKeyChecking no
   UserKnownHostsFile $_rs/known
 EOF
+  # TRIAL-1.1.168 (goes before the merge): where an ssh through a ProxyCommand spends its time
+  ( set +e
+    echo "diag: $(date +%T) start"; ssh -V 2>&1; hostname; cat /etc/resolv.conf; grep '^hosts' /etc/nsswitch.conf
+    echo "SHELL=$SHELL HOME=$HOME USER=$USER"; ls -la /root/.ssh 2> /dev/null
+    for h in nowhere far; do
+      echo "diag: $(date +%T) ssh $h"
+      ssh -vvv -o BatchMode=yes -o ServerAliveInterval=30 -F "$_rs/ssh_config" "root@$h" true 2>&1 |
+        while IFS= read -r l; do echo "$(date +%T) $l"; done
+    done
+    echo "diag: $(date +%T) getent self"; getent hosts "$(hostname)"
+    echo "diag: $(date +%T) getent far"; getent hosts far
+    echo "diag: $(date +%T) zfs"; zfs list -H -o name "$_rp"
+    echo "diag: $(date +%T) jls"; jls -N > /dev/null
+    echo "diag: $(date +%T) crate list"; crate list > /dev/null 2>&1
+    echo "diag: $(date +%T) sshd -t"; /usr/sbin/sshd -t -f "$_rs/sshd_config"
+    echo "diag: $(date +%T) done"
+  ) || true
   # torepl <host>: _rrc, the exit status; the snapshots of both sides
   torepl() {
     sleep 1   # the snapshot's name has the second
