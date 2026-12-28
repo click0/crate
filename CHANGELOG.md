@@ -51,6 +51,19 @@ without a ZFS pool is a warning, not a failure (TODO §6, and what
   `doctor` exits with and what `-j` prints.
 - Smoke: the new `thrdoctor` check — the first run of `crate doctor`
   in CI.
+- Checked in CI on FreeBSD 14.5. Before: `reproduced (thrdoctor):
+  doctor-prints-what-its-probes-print:6-lines
+  doctor-checks-dying-jails:2 doctor-says-nothing-of-the-copies
+  doctor-json-has-no-schema-number doctor-j-prints-more-than-json:
+  7-lines clean-n-says-nothing-of-the-copies`, and `[FAIL] zpool` on
+  that host without a pool. With it: the report alone (50 lines, 30
+  PASS, 8 WARN, 0 FAIL), `-j` one line that starts with `"schema":1`,
+  two dying jails named once each, `[WARN] zpool no ZFS pools
+  imported`; with two marked copies at 64998 the `throttle` warning and
+  the `would put back 2 throttle binds` line of `crate clean -n`, which
+  changes nothing; `crate clean` puts them back and the warning is
+  gone. Not run on FreeBSD: a pool that is degraded, the pf branch of
+  the auto-fw check, copies that are at 64999 as well.
 
 ## [1.1.169] — 2026-12-28
 
