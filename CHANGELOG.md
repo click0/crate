@@ -6,6 +6,35 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.171] — 2026-12-28
+
+**`crate stats` of a rootless jail shows its usage and limits: it asks
+crated, where it ran rctl(8) itself and was refused (TODO §1 LOW, what
+1.1.141 left open).**
+
+- The kernel lets only root read a jail's rctl usage and rules
+  (PRIV_RCTL_GET_RACCT, PRIV_RCTL_GET_RULES). `crate stats` ran rctl(8)
+  whoever the caller was: the owner of a rootless jail got a row of
+  zeros, no limits, nothing from `--rctl-pressure`, a `-j` without the
+  counters, and the warning `RCTL not available (kern.racct.enable=1?)`
+  on a host where it is on.
+- A caller that is not root now asks crated (`query_jail_rctl`, usage
+  and `limits=true`), which answers for the caller's own jails — as
+  `crate top` and `crate inspect` do. Root asks rctl(8) as before. When
+  neither works the warning says why (`crated refused …`, or that only
+  root reads it and the privops socket is not there).
+- crated's rules come as `rctl -h` prints them (`512M`):
+  `--rctl-pressure` took a limit in digits only and skipped the rest.
+  `LifecyclePure::rctlAmount` reads both, `rctlPercent` works on them;
+  `rctlUsageOf` and `rctlLimitsOf` replace the readers written into
+  stats (a `/per` after the amount is cut, a `deny` rule is the limit
+  when a resource has several rules).
+- The NAME column is as wide as the name: a jail is `<spec>_pid<N>`,
+  and one of 14 characters or more ran into the CPU column.
+- crate.5 has `--rctl-pressure`, which it did not name.
+- Smoke: the new `statsuser` check, with a stand-in for rctl(8) that
+  answers root and refuses anyone else (racct is off in the VM).
+
 ## [1.1.170] — 2026-12-28
 
 **`crate doctor` and `crate clean -n` name the throttle binds a killed

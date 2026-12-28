@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 
 namespace LifecyclePure {
@@ -20,5 +21,25 @@ std::string humanBytes(uint64_t bytes);
 // well-known document.
 bool parseNetstatIfaceBytesJson(const std::string &json, const std::string &iface,
                                 uint64_t &ibytes, uint64_t &obytes);
+
+// --- 1.1.171: what rctl(8) printed, for `crate stats` ---
+//
+// stats read these inline, from rctl(8) it ran itself. A rootless caller
+// gets them from crated (query_jail_rctl), whose rules come as `rctl -h`
+// prints them ("512M"): the same readers take both.
+
+// `rctl -u <subject>`: "resource=amount" lines
+std::map<std::string, std::string> rctlUsageOf(const std::string &text);
+// `rctl <subject>` or `rctl -h <subject>`:
+// "subject:id:resource:action=amount[/per]" lines, resource -> amount as
+// printed. A deny rule is the limit when a resource has several rules.
+std::map<std::string, std::string> rctlLimitsOf(const std::string &text);
+// An amount as rctl(8) prints it: digits, or with -h a number that may
+// have one fraction and a K M G T P E after it (powers of 1024). False
+// for anything else, or what does not fit.
+bool rctlAmount(const std::string &s, uint64_t &out);
+// usage as a percentage of the limit; -1 when either is not an amount or
+// the limit is 0
+int rctlPercent(const std::string &usage, const std::string &limit);
 
 }

@@ -88,6 +88,63 @@ ATF_TEST_CASE_BODY(netstat_json_iface_bytes) {
 	ATF_REQUIRE_EQ(in, 18446744073709551615ull);
 }
 
+// 1.1.171: what rctl(8) printed, as `crate stats` reads it — root's own
+// `rctl -u` / `rctl <subject>`, and crated's answer for a rootless caller,
+// whose rules come as `rctl -h` prints them
+ATF_TEST_CASE_WITHOUT_HEAD(rctl_output_read_for_stats);
+ATF_TEST_CASE_BODY(rctl_output_read_for_stats)
+{
+	using namespace LifecyclePure;
+	auto u = rctlUsageOf("cputime=3\nmemoryuse=268435456\nmaxproc=7\npcpu=12\r\n\nnot a line\n=5\n");
+	ATF_REQUIRE_EQ(u.size(), (size_t)4);
+	ATF_REQUIRE_EQ(u["memoryuse"], std::string("268435456"));
+	ATF_REQUIRE_EQ(u["pcpu"], std::string("12"));
+	ATF_REQUIRE(rctlUsageOf("").empty());
+
+	auto l = rctlLimitsOf("jail:web_pid12:memoryuse:deny=536870912\n"
+	                      "jail:web_pid12:maxproc:deny=100\n"
+	                      "jail:web_pid12:pcpu:deny=50/jail\n"
+	                      "junk\njail:web_pid12:openfiles\n");
+	ATF_REQUIRE_EQ(l.size(), (size_t)3);
+	ATF_REQUIRE_EQ(l["memoryuse"], std::string("536870912"));
+	ATF_REQUIRE_EQ(l["pcpu"], std::string("50"));          // without "/jail"
+	// as `rctl -h` prints them
+	l = rctlLimitsOf("jail:web_pid12:memoryuse:deny=512M\njail:web_pid12:maxproc:deny=100\n");
+	ATF_REQUIRE_EQ(l["memoryuse"], std::string("512M"));
+	// several rules on one resource: the deny rule is the limit, wherever it is
+	l = rctlLimitsOf("jail:a:memoryuse:log=1G\njail:a:memoryuse:deny=2G\njail:a:memoryuse:devctl=3G\n");
+	ATF_REQUIRE_EQ(l["memoryuse"], std::string("2G"));
+	l = rctlLimitsOf("jail:a:memoryuse:log=1G\njail:a:memoryuse:devctl=3G\n");
+	ATF_REQUIRE_EQ(l["memoryuse"], std::string("3G"));     // none denies: the last
+
+	uint64_t n = 0;
+	ATF_REQUIRE(rctlAmount("0", n) && n == 0);
+	ATF_REQUIRE(rctlAmount("536870912", n) && n == 536870912ULL);
+	ATF_REQUIRE(rctlAmount("512M", n) && n == 536870912ULL);
+	ATF_REQUIRE(rctlAmount("977K", n) && n == 977ULL * 1024);
+	ATF_REQUIRE(rctlAmount("1.5G", n) && n == 1610612736ULL);
+	ATF_REQUIRE(rctlAmount("2g", n) && n == 2ULL << 30);
+	ATF_REQUIRE(rctlAmount("1T", n) && n == 1ULL << 40);
+	ATF_REQUIRE(rctlAmount("15E", n) && n == 15ULL << 60);
+	ATF_REQUIRE(rctlAmount("18446744073709551615", n) && n == UINT64_MAX);
+	for (const char *bad : {"", "M", "-1", "1.5", "1.G", ".5G", "1 G", "12MB", "1e3", "0x10",
+	                        "16E", "18446744073709551616", "99999999999999999999G", "512M\n"}) {
+		n = 7;
+		ATF_REQUIRE(!rctlAmount(bad, n));
+		ATF_REQUIRE_EQ(n, (uint64_t)7);        // left as it was
+	}
+
+	ATF_REQUIRE_EQ(rctlPercent("268435456", "536870912"), 50);
+	ATF_REQUIRE_EQ(rctlPercent("268435456", "512M"), 50);
+	ATF_REQUIRE_EQ(rctlPercent("7", "100"), 7);
+	ATF_REQUIRE_EQ(rctlPercent("0", "100"), 0);
+	ATF_REQUIRE_EQ(rctlPercent("150", "100"), 150);        // over: said as it is
+	ATF_REQUIRE_EQ(rctlPercent("7", "0"), -1);
+	ATF_REQUIRE_EQ(rctlPercent("", "100"), -1);
+	ATF_REQUIRE_EQ(rctlPercent("7", "lots"), -1);
+	ATF_REQUIRE_EQ(rctlPercent("18446744073709551615", "1"), 1000000);   // capped, no overflow
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
 	ATF_ADD_TEST_CASE(tcs, humanBytes_zero);
@@ -97,4 +154,5 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, humanBytes_gigabytes);
 	ATF_ADD_TEST_CASE(tcs, humanBytes_boundary);
 	ATF_ADD_TEST_CASE(tcs, netstat_json_iface_bytes);
+	ATF_ADD_TEST_CASE(tcs, rctl_output_read_for_stats);
 }
