@@ -34,6 +34,18 @@ crated, where it ran rctl(8) itself and was refused (TODO §1 LOW, what
 - crate.5 has `--rctl-pressure`, which it did not name.
 - Smoke: the new `statsuser` check, with a stand-in for rctl(8) that
   answers root and refuses anyone else (racct is off in the VM).
+- Checked in CI on FreeBSD 14.5 with that stand-in. Before:
+  `reproduced (statsuser): no-usage no-limits
+  says-rctl-is-not-available no-pressure json-has-no-usage
+  asked-rctl-itself:6-times` — the owner's row was `0% 0B - 0 -` while
+  root's was `12% 256.0M 536870912 7 100`. With it the owner's row is
+  `12% 256.0M 512M 7 100`, `--rctl-pressure` says memoryuse 50% and
+  maxproc 7%, `-j` has the counters, and rctl(8) was asked six times,
+  each by uid 0 (crated) for `jail:<name>`. Not run: a host with racct
+  on (the kernel's own refusal and answer), another user's jail (crated
+  refuses it by the owner check `query_jail_rctl` has had since
+  1.1.126; the unit tests of privops_authz_pure cover it), a jail whose
+  name is 14 characters or longer.
 
 ## [1.1.170] — 2026-12-28
 
