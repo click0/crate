@@ -74,7 +74,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # vnetback, counts, cpus, wire, caps, dataplane,
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
-# thrpolicy, thrstale, thrload, thrmove, thrdoctor)
+# thrpolicy, thrstale, thrload, thrmove, thrdoctor, statsuser)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -370,6 +370,80 @@ tmpfs() {
     vulnerable tmpfs "mount_tmpfs let $(id -un) past rootless.quotas:$_took"
   else
     fixed tmpfs
+  fi
+}
+
+# statsuser <jid>: 1.1.171 — `crate stats` of one's own jail, as its
+# owner. The kernel lets only root read a jail's usage and rules
+# (PRIV_RCTL_GET_RACCT, PRIV_RCTL_GET_RULES): stats asked rctl(8) itself,
+# so a rootless caller got a row of zeros under "RCTL not available
+# (kern.racct.enable=1?)" on a host where it is on. crated answers for the
+# caller's own jails (query_jail_rctl), as it does for crate top / inspect.
+# racct is off in this VM: a stand-in for /usr/bin/rctl answers root with
+# what rctl(8) prints and refuses anyone else, as the kernel does. It
+# shows which way stats asks, not the kernel's own answer.
+statsuser() {
+  _sn=$(jls -j "$1" name) _sl=$D/user/stats.argv _so=$D/user/stats _st= _sbad=
+  say "crate stats of jail $1 ($_sn) as $(id -un), its owner"
+  rm -f "$_sl"; : > "$_sl"; chmod 666 "$_sl"
+  sudo -n mv /usr/bin/rctl /usr/bin/rctl.smoke
+  sudo -n tee /usr/bin/rctl > /dev/null <<EOF
+#!/bin/sh
+echo "\$(id -u) \$*" >> $_sl
+[ "\$(id -u)" = 0 ] || { echo "rctl: failed to get resource usage: Operation not permitted" >&2; exit 1; }
+case "\$1" in
+-u) printf 'cputime=3\ndatasize=0\nmemoryuse=268435456\nmaxproc=7\npcpu=12\nreadbps=0\nwritebps=0\n' ;;
+-h) printf '%s:memoryuse:deny=512M\n%s:maxproc:deny=100\n' "\$2" "\$2" ;;
+jail:*) printf '%s:memoryuse:deny=536870912\n%s:maxproc:deny=100\n' "\$1" "\$1" ;;
+esac
+EOF
+  sudo -n chmod 0555 /usr/bin/rctl
+  _rc=0 _prc=0 _jrc=0 _rrc=0
+  crate stats "$1" > "$_so.user.out" 2> "$_so.user.err" || _rc=$?
+  crate stats "$1" --rctl-pressure > "$_so.press.out" 2>&1 || _prc=$?
+  crate stats "$1" -j > "$_so.json.out" 2> "$_so.json.err" || _jrc=$?
+  cp "$_sl" "$_sl.user"
+  sudo -n /usr/local/bin/crate stats "$1" --rctl-pressure > "$_so.root.out" 2>&1 || _rrc=$?
+  sudo -n mv /usr/bin/rctl.smoke /usr/bin/rctl
+
+  echo "crate stats $1: exit $_rc"
+  sed 's/^/  | /' "$_so.user.out" "$_so.user.err"
+  echo "crate stats $1 --rctl-pressure: exit $_prc"
+  sed -n '/pressure/,$p' "$_so.press.out" | sed 's/^/  | /'
+  echo "crate stats $1 -j: exit $_jrc"
+  sed 's/^/  | /' "$_so.json.out" "$_so.json.err"
+  echo "who asked rctl(8) what, by uid:"
+  sed 's/^/  rctl /' "$_sl.user"
+  echo "sudo crate stats $1 --rctl-pressure: exit $_rrc"
+  sed 's/^/  | /' "$_so.root.out"
+
+  # root's own reading is the measure: it has to be right before and after
+  _row=$(grep "^$_sn" "$_so.root.out") || _row=
+  case "$_row" in *256.0M*536870912*) ;; *) _sbad="$_sbad roots-stats-has-no-usage-or-limit" ;; esac
+  grep -q 'memoryuse  *50%' "$_so.root.out" || _sbad="$_sbad roots-stats-has-no-pressure"
+  [ "$_rc" = 0 ] && [ "$_prc" = 0 ] && [ "$_jrc" = 0 ] || _sbad="$_sbad stats-failed:$_rc/$_prc/$_jrc"
+
+  # the owner's
+  _row=$(grep "^$_sn" "$_so.user.out") || _row=
+  [ -n "$_row" ] || _sbad="$_sbad no-row-for-the-jail"
+  case "$_row" in *12%*256.0M*) ;; *) _st="$_st no-usage" ;; esac
+  case "$_row" in *512M*) ;; *) _st="$_st no-limits" ;; esac
+  case "$_row" in "$_sn "*) ;; *) _st="$_st name-runs-into-the-next-column" ;; esac
+  ! grep -q -i 'not available' "$_so.user.err" || _st="$_st says-rctl-is-not-available"
+  grep -q 'memoryuse  *50%' "$_so.press.out" && grep -q 'maxproc  *7%' "$_so.press.out" || _st="$_st no-pressure"
+  grep -q '"memoryuse":268435456' "$_so.json.out" || _st="$_st json-has-no-usage"
+  [ "$(grep -c . "$_so.json.out")" = 1 ] || _sbad="$_sbad json-is-not-one-line"
+  # which way it asked: crated (uid 0) by the jail's name, and not rctl(8) itself
+  _n=$(grep -c -v '^0 ' "$_sl.user") || true
+  [ "$_n" = 0 ] || _st="$_st asked-rctl-itself:$_n-times"
+  _bad=$(grep '^0 ' "$_sl.user" | grep -c -v " jail:$_sn\$") || true
+  [ "$_bad" = 0 ] || _sbad="$_sbad crated-asked-for-another-subject"
+
+  [ -z "$_sbad" ] || fail "crate stats as the jail's owner:$_sbad${_st:+; bugs:$_st}"
+  if [ -n "$_st" ]; then
+    vulnerable statsuser "crate stats as the jail's owner:$_st"
+  else
+    fixed statsuser
   fi
 }
 
@@ -3024,6 +3098,7 @@ run_and_stop() {
   [ "$(id -u)" = 0 ] || untraced "$J" "$P"
   [ "$(id -u)" = 0 ] || quotas "$J"
   [ "$(id -u)" = 0 ] || rctlname "$J"   # 1.1.141
+  [ "$(id -u)" = 0 ] || statsuser "$J"   # 1.1.171
   [ "$(id -u)" = 0 ] || vnetback "$J"
   [ "$(id -u)" != 0 ] || rootname "$J" "$_pid"   # 1.1.154
 
