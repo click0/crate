@@ -531,6 +531,69 @@ std::vector<std::string> buildPipeDeleteArgv(unsigned pipeId) {
   return {"/sbin/ipfw", "pipe", std::to_string(pipeId), "delete"};
 }
 
+// --- 1.1.169: binds that go, beside binds that stay ---
+
+const char *const kMovingMark = "crate-throttle:moving";
+
+unsigned scratchRuleFor(unsigned bindRule, unsigned slotSize) {
+  // a slot's rules are at +1 and +2 of its ten; the binds at its last
+  if (bindRule < 2 || slotSize < 4) return 0;
+  return bindRule - 1;
+}
+
+std::vector<std::string> linesAt(const std::string &ipfwList, unsigned number) {
+  std::vector<std::string> lines;
+  std::istringstream is(ipfwList);
+  std::string line;
+  while (std::getline(is, line)) {
+    size_t end = 0;
+    if (leadingNumber(line, &end) != (long)number) continue;
+    // the words, one space between them: as `ipfw add` takes them again
+    std::istringstream ws(line.substr(end));
+    std::string text;
+    for (std::string w; ws >> w;) text += (text.empty() ? "" : " ") + w;
+    if (!text.empty()) lines.push_back(text);
+  }
+  return lines;
+}
+
+namespace {
+bool hasComment(const std::string &text) {
+  return text.rfind("// ", 0) == 0 || text.find(" // ") != std::string::npos;
+}
+}
+
+std::string withMark(const std::string &ruleText) {
+  return ruleText + (hasComment(ruleText) ? " " : " // ") + kMovingMark;
+}
+
+bool hasMark(const std::string &ruleText) {
+  return hasComment(ruleText) && endsWith(ruleText, std::string(" ") + kMovingMark);
+}
+
+std::string withoutMark(const std::string &ruleText) {
+  if (!hasMark(ruleText)) return ruleText;
+  std::string t = ruleText.substr(0, ruleText.size() - std::string(kMovingMark).size() - 1);
+  if (endsWith(t, " //")) t.resize(t.size() - 3);
+  return t;
+}
+
+Settle settleOf(const std::string &ipfwList, unsigned bindRule, unsigned scratch) {
+  Settle s;
+  if (scratch == 0) return s;
+  const auto there = linesAt(ipfwList, bindRule);
+  for (const auto &l : linesAt(ipfwList, scratch)) {
+    if (!hasMark(l)) { s.keep.push_back(l); continue; }
+    s.needed = true;
+    const auto text = withoutMark(l);
+    if (std::find(there.begin(), there.end(), text) == there.end() &&
+        std::find(s.putBack.begin(), s.putBack.end(), text) == s.putBack.end())
+      s.putBack.push_back(text);
+  }
+  if (!s.needed) s.keep.clear();
+  return s;
+}
+
 // --- 1.1.165: what `--show` tells ---
 
 namespace {

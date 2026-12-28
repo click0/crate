@@ -175,6 +175,34 @@ Leftovers leftoversOfIface(const std::string &ipfwList, const std::string &pipeS
 // past "add N".
 std::string bindText(const std::vector<std::string> &bindArgv);
 
+// --- 1.1.169: binds that go, beside binds that stay ---
+//
+// `ipfw delete N` takes every rule numbered N, and the binds share one
+// number: one jail's went by deleting the number and putting the others
+// back, and for that moment the other jails had no bind (what they sent
+// went past their pipes), and an `ipfw add` that failed left them without
+// one. Now the others are first copied to the number before (`scratch`,
+// which no slot uses), each marked with a comment; then the number is
+// deleted and filled again, and the copies go. A bind is there all the
+// while. Copies that are found later are of a crate that was killed in
+// between: `settleOf` says what puts them back.
+extern const char *const kMovingMark;              // "crate-throttle:moving"
+// bindRule - 1, or 0 when the layout's last slot uses it (a slot uses its
+// first three numbers; the binds have its last)
+unsigned scratchRuleFor(unsigned bindRule, unsigned slotSize);
+// the rules at one number, each without the number, in their order
+std::vector<std::string> linesAt(const std::string &ipfwList, unsigned number);
+// a rule's text with the mark as its comment (or after the comment it has), and back
+std::string withMark(const std::string &ruleText);
+bool hasMark(const std::string &ruleText);
+std::string withoutMark(const std::string &ruleText);
+struct Settle {
+  bool needed = false;                 // there are marked copies at `scratch`
+  std::vector<std::string> putBack;    // to add at bindRule: copies that are not there
+  std::vector<std::string> keep;       // what else is at scratch: put back there after `ipfw delete scratch`
+};
+Settle settleOf(const std::string &ipfwList, unsigned bindRule, unsigned scratch);
+
 // --- 1.1.165: what `--show` tells ---
 
 // One pipe, out of `ipfw pipe <id> show`:

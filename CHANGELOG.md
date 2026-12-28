@@ -6,6 +6,35 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.169] — 2026-12-28
+
+**When one jail's throttle goes, the other jails stay limited all the
+while (TODO §3 LOW, what 1.1.162 left open).**
+
+- The jails' bind rules share one number (64999), and ipfw(8) deletes
+  by number: one jail's binds went — `crate throttle --clear`, the jail
+  stopping, `crate clean`, a new epair taking a name that had binds —
+  by deleting the number and adding the others again. For that moment
+  no jail had a bind, and what the others sent went past their pipes;
+  an `ipfw add` that failed left a jail without its limit.
+- Now what stays is first copied to the number before (64998, which no
+  firewall slot uses), each copy with the comment
+  `crate-throttle:moving`; then 64999 is deleted and filled again, and
+  the copies are deleted. A bind is in force at every step.
+- Copies found at 64998 are of a crate that was killed in between. The
+  next thing that changes a bind (`crate throttle`, a jail stopping,
+  crated creating an epair, `crate clean`) puts back at 64999 what is
+  missing there and deletes them.
+- With a rule that is not crate's at 64998, or a copy ipfw(8) refuses
+  (a comment over 80 characters with the mark), no copies are made and
+  it goes as before. The other jails' rules are still new ones after
+  the change: their counters start again (TODO §3).
+- `ThrottlePure::scratchRuleFor`, `linesAt`, `withMark` / `withoutMark`,
+  `settleOf`, with a unit test.
+- Smoke: the new `thrmove` check runs a stream into root's jail while
+  the limit of the runner's jail is set and cleared 15 times, and a
+  `count` rule after the binds counts what passed them.
+
 ## [1.1.168] — 2026-12-28
 
 **The smoke job runs on FreeBSD 14.5: 14.4, where it ran, is supported

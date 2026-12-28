@@ -599,7 +599,7 @@ static void usageThrottle() {
   std::cout << "" << std::endl;
   std::cout << "Pipe IDs are deterministic per JID (10000 + jid*2; +1 for egress)." << std::endl;
   std::cout << "The rules that hand packets to them come after every ipfw rule of crate's" << std::endl;
-  std::cout << "(one number, 64999): a pipe ends ipfw's pass, so what an earlier rule lets" << std::endl;
+  std::cout << "(one number, 64999; 64998 while they move): a pipe ends ipfw's pass, so what an earlier rule lets" << std::endl;
   std::cout << "through or refuses does not reach it — the jail stays behind its firewall." << std::endl;
   std::cout << "Repeating the command replaces the previous config — no orphaned pipes." << std::endl;
   std::cout << "The limits go with the jail when it stops." << std::endl;

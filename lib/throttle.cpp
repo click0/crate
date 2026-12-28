@@ -88,6 +88,55 @@ struct BindLock {
   BindLock &operator=(const BindLock &) = delete;
 };
 
+// 1.1.169: `ipfw -q add <number> <the rule's words>`; false, and why, when ipfw(8) refuses
+bool addAt(unsigned number, const std::string &text, std::string *why = nullptr) {
+  std::vector<std::string> argv = {CRATE_PATH_IPFW, "-q", "add", std::to_string(number)};
+  std::istringstream words(text);
+  for (std::string w; words >> w;) argv.push_back(w);
+  try {
+    Util::execCommand(argv, "ipfw add (put back)");
+    return true;
+  } catch (const std::exception &e) {
+    if (why) *why = e.what();
+    return false;
+  }
+}
+
+// 1.1.169: the number the binds that stay are copied to while the binds'
+// own is deleted (ThrottlePure::scratchRuleFor); 0: the layout has none
+unsigned scratchRule(unsigned rule) {
+  return ThrottlePure::scratchRuleFor(rule, RunNet::ipfwLayout().slotSize);
+}
+
+// 1.1.169: what a crate that was killed while the binds moved has left —
+// marked copies at the scratch number, and the binds' own number without
+// some of them. They are put back, and the copies go. The caller holds
+// the BindLock, and lists the rules after this.
+void settleMove(unsigned rule) {
+  const unsigned scratch = scratchRule(rule);
+  if (scratch == 0) return;
+  const auto s = ThrottlePure::settleOf(rulesText(), rule, scratch);
+  if (!s.needed) return;
+  std::cerr << rang::fg::yellow << "throttle: ipfw rule " << scratch << " has copies of binds from a change that did not finish ("
+            << ThrottlePure::kMovingMark << "); putting " << s.putBack.size() << " back at " << rule
+            << rang::style::reset << std::endl;
+  for (const auto &t : s.putBack) {
+    std::string why;
+    if (!addAt(rule, t, &why)) {
+      std::cerr << rang::fg::yellow << "throttle: ipfw rule '" << rule << " " << t << "' was not put back: " << why
+                << "; the copies stay at " << scratch << rang::style::reset << std::endl;
+      return;
+    }
+  }
+  softDelete(ThrottlePure::buildRuleDeleteArgv(scratch), "ipfw delete (copies)");
+  for (const auto &k : s.keep) {   // something else came to that number meanwhile
+    std::string why;
+    if (!addAt(scratch, k, &why))
+      std::cerr << rang::fg::yellow << "throttle: ipfw rule '" << scratch << " " << k << "' was not put back: " << why
+                << rang::style::reset << std::endl;
+  }
+}
+
 // 1.1.161: what is deleted is what ThrottlePure::leftovers* names — the
 // binds by what they do, not by their number, and a pipe no other rule
 // uses. Rules first (they reference pipes), then pipes. Returns how many
@@ -103,25 +152,35 @@ unsigned dropLeftovers(const ThrottlePure::Leftovers &left, unsigned rule) {
     // own: one that ipfw(8) does not take again is named, and the rest
     // still return (IpfwOps::deleteRuleKeeping stops at the first, and
     // its `ipfw add` prints every rule).
+    // 1.1.169: what stays is first copied to the number before, so that
+    // it is in force all the while; with something already at that number
+    // (not crate's), or a copy ipfw(8) refuses, it goes as before.
+    unsigned aside = left.others.empty() ? 0 : scratchRule(rule);
+    if (aside != 0 && !ThrottlePure::linesAt(rulesText(), aside).empty()) aside = 0;
+    if (aside != 0) {
+      for (const auto &o : left.others)
+        if (!addAt(aside, ThrottlePure::withMark(o))) {
+          softDelete(ThrottlePure::buildRuleDeleteArgv(aside), "ipfw delete (copies)");
+          aside = 0;
+          break;
+        }
+    }
     try {
       IpfwOps::deleteRule(rule);
       n += left.binds.size();
     } catch (const std::exception &e) {
       std::cerr << rang::fg::yellow << "throttle: ipfw rule " << rule << ": " << e.what()
                 << rang::style::reset << std::endl;
+      if (aside != 0) softDelete(ThrottlePure::buildRuleDeleteArgv(aside), "ipfw delete (copies)");
       return n;
     }
     for (const auto &o : left.others) {
-      std::vector<std::string> argv = {CRATE_PATH_IPFW, "-q", "add", std::to_string(rule)};
-      std::istringstream words(o);
-      for (std::string w; words >> w;) argv.push_back(w);
-      try {
-        Util::execCommand(argv, "ipfw add (put back)");
-      } catch (const std::exception &e) {
+      std::string why;
+      if (!addAt(rule, o, &why))
         std::cerr << rang::fg::yellow << "throttle: ipfw rule '" << rule << " " << o
-                  << "' was not put back: " << e.what() << rang::style::reset << std::endl;
-      }
+                  << "' was not put back: " << why << rang::style::reset << std::endl;
     }
+    if (aside != 0) softDelete(ThrottlePure::buildRuleDeleteArgv(aside), "ipfw delete (copies)");
   }
   for (auto p : left.pipes) {
     softDelete(ThrottlePure::buildPipeDeleteArgv(p), "ipfw pipe delete");
@@ -291,6 +350,7 @@ unsigned Throttle::forgetJail(int jid) {
     if (!Util::kernelModuleIsLoaded("dummynet")) return 0;   // no pipe was ever set
     const unsigned rule = bindRule();
     BindLock lock;
+    settleMove(rule);
     return dropLeftovers(ThrottlePure::leftoversOfJail(rulesText(), pipesText(), jid, rule), rule);
   } catch (...) {
     return 0;
@@ -303,6 +363,7 @@ unsigned Throttle::forgetIface(const std::string &iface) {
     if (!Util::kernelModuleIsLoaded("dummynet")) return 0;   // no pipe was ever set
     const unsigned rule = bindRule();
     BindLock lock;
+    settleMove(rule);
     return dropLeftovers(ThrottlePure::leftoversOfIface(rulesText(), pipesText(), iface, rule), rule);
   } catch (...) {
     return 0;
@@ -312,6 +373,7 @@ unsigned Throttle::forgetIface(const std::string &iface) {
 unsigned Throttle::sweepGone(const std::set<int> &running, bool dryRun) {
   const unsigned rule = bindRule();
   BindLock lock;   // 1.1.162: from before the rules are listed
+  if (!dryRun) settleMove(rule);
   const auto left = ThrottlePure::leftoversBut(rulesText(), pipesText(), running, rule);
   const char *verb = dryRun ? "  [dry-run] would delete" : "  deleting";
   for (auto r : left.rules)
@@ -396,7 +458,10 @@ bool throttleCommand(const Args &args) {
   if (plan.changes() && rule == 0)
     ERR("the ipfw layout (CRATE_IPFW_RULE_BASE_OUT) leaves no rule number for the throttle below 65535")
   std::unique_ptr<BindLock> lock;
-  if (plan.changes()) lock.reset(new BindLock);
+  if (plan.changes()) {
+    lock.reset(new BindLock);
+    settleMove(rule);   // 1.1.169
+  }
 
   // --clear strips all throttle for the jail; rates given with it are set
   // after that, so `--clear --ingress R` leaves the ingress limit and no other.

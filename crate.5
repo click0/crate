@@ -541,6 +541,24 @@ limited: the jail's DNS to the host's resolver, the answers of its
 forwarded ports over IPv6, and what a rule of the operator's own accepts
 before 64999.
 What no rule decides is accepted by the pipe.
+The jails' rules share that number, and
+.Xr ipfw 8
+deletes by number: when one jail's go, the other jails' are deleted
+with them and added again
+.Pq their counters start again .
+Since 1.1.169 they are first copied to 64998, with the comment
+.Ql crate-throttle:moving ,
+and the copies are deleted when the rules are back at 64999: the other
+jails are limited all the while.
+Before that their traffic passed unlimited for that moment.
+Copies found at 64998 later are of a
+.Nm
+that was killed in between; the next command that changes a limit, a
+jail stopping or
+.Cm crate clean
+puts them back.
+With a rule of the operator's own at 64998 the copies are not made, and
+it goes as before 1.1.169.
 The limits go with the jail
 .Pq since 1.1.161 :
 when it stops, its two rules and two pipes are deleted, by
