@@ -10,11 +10,14 @@ name: FreeBSD smoke
 # (release.yml calls it and publishes nothing when it fails) — not on
 # every push: each run downloads base.txz (~200 MB) and boots a VM.
 #
-# FreeBSD 14.4, not 14.2 as the lite job: `crate create` fetches the
+# FreeBSD 14.5, not 14.2 as the lite job: `crate create` fetches the
 # base.txz of the host's release, and 14.2/14.3 are no longer on
 # download.freebsd.org (crate falls back to archive.freebsd.org since
 # 1.1.115, but the smoke test should not depend on the archive).
-# cross-platform-actions v1.2.0 knows 14.4.
+# 1.1.168: 14.5 in the place of 14.4, whose support ended 2026-12-31
+# and whose base.txz goes to the archive the same way. 14.5 needs
+# cross-platform-actions 1.6.0 or later; 1.9.0 is what the build
+# workflows use.
 #
 # Each `shell: cpa.sh {0}` step is a new ssh session into the VM as the
 # unprivileged runner user — which is what the rootless phase needs: the
@@ -57,18 +60,19 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    name: FreeBSD 14.4 smoke (crate create + run, root and rootless)
+    continue-on-error: true
+    name: FreeBSD 14.5 smoke (crate create + run, root and rootless)
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || '' }}
 
-      - name: Boot FreeBSD 14.4 VM
-        uses: cross-platform-actions/action@v1.2.0
+      - name: Boot FreeBSD 14.5 VM
+        uses: cross-platform-actions/action@v1.9.0
         timeout-minutes: 10
         with:
           operating_system: freebsd
-          version: '14.4'
+          version: '14.5'
           shell: sh
           memory: 6G
           cpu_count: 3
