@@ -79,6 +79,8 @@ std::string getJailParam(int jid, const std::string &paramName);
 // from the kernel's process list; -1 when it cannot be read. To a caller
 // that is not root the kernel may show only some of them.
 int processCount(int jid);
+// 1.1.173: their pids, the same way; none when the list cannot be read
+std::vector<int> pidsOf(int jid);
 
 // 1.1.114: the addresses of a jail's own interfaces — for a vnet jail they
 // live in its network stack, where jls' ip4.addr never sees them: read by

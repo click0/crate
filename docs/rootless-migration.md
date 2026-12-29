@@ -48,7 +48,8 @@ gets:
   the operator's jails instead: no process of the operator's was
   in that class, so the loginclass rules capped nothing
 - Optionally, the CPUs each of the operator's jails runs on
-  (crated.conf `rootless.cpuset`, 1.1.140)
+  (crated.conf `rootless.cpuset`, 1.1.140; since 1.1.173 a jail that
+  is running when the list changes follows it at crated's next start)
 
 Alice can't see bob's jails. Bob can't run a jail in alice's
 ZFS prefix. The kernel enforces the boundaries.

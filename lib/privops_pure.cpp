@@ -1150,6 +1150,91 @@ std::string cpusetRefusal(const std::set<unsigned> &asked, const std::set<unsign
          + formatCpuList(allowed) + ")";
 }
 
+// --- 1.1.173: rootless.cpuset on a jail that is already there ---
+
+namespace {
+
+bool cpusWithin(const std::set<unsigned> &cpus, const std::set<unsigned> &of) {
+  for (unsigned c : cpus)
+    if (!of.count(c)) return false;
+  return true;
+}
+
+} // namespace
+
+std::set<unsigned> repinTarget(const std::set<unsigned> &current, const std::set<unsigned> &allowed) {
+  if (allowed.empty() || current.empty() || cpusWithin(current, allowed)) return {};
+  std::set<unsigned> both;
+  for (unsigned c : current)
+    if (allowed.count(c)) both.insert(c);
+  return both.empty() ? allowed : both;
+}
+
+CpuRepin repinJail(const std::set<unsigned> &current, const std::set<unsigned> &allowed, const CpuRepinOps &ops) {
+  CpuRepin r;
+  r.now = current;
+  r.target = repinTarget(current, allowed);
+  if (r.target.empty()) {
+    r.done = true;
+    return r;
+  }
+  r.err = ops.setJail(r.target);
+  if (r.err == 0) {
+    r.done = true;
+    r.now = r.target;
+    return r;
+  }
+  if (r.err != EDEADLK) return r;
+  // a process may be bound only within its jail's CPUs: they come first
+  if (!cpusWithin(r.target, current)) {
+    std::set<unsigned> wide = current;
+    wide.insert(r.target.begin(), r.target.end());
+    if (int e = ops.setJail(wide); e != 0) {
+      r.err = e;
+      return r;
+    }
+    r.now = wide;
+  }
+  for (unsigned tries = 0; tries < kRepinTries; tries++) {
+    for (int pid : ops.pids()) {
+      std::set<unsigned> has;
+      if (!ops.procCpus(pid, has) || cpusWithin(has, r.target)) continue;
+      // one on all of the jail's CPUs follows the root set — or has a
+      // thread on each part of it, which the first refusal after this says
+      if (tries == 0 && has == r.now) continue;
+      if (ops.setProc(pid, r.target) == 0) r.rebound++;
+    }
+    r.err = ops.setJail(r.target);
+    if (r.err == 0) {
+      r.done = true;
+      r.now = r.target;
+      return r;
+    }
+    if (r.err != EDEADLK) break;
+  }
+  return r;
+}
+
+std::string repinNote(const std::string &jail, unsigned jid, uint32_t uid, const std::set<unsigned> &current,
+                      const std::set<unsigned> &allowed, const CpuRepin &r, const std::string &why) {
+  if (r.target.empty()) return "";
+  const std::string who = "jail " + jail + " (jid " + std::to_string(jid) + ", uid " + std::to_string(uid) + ")";
+  const std::string list = formatCpuList(allowed);
+  if (r.done) {
+    std::string s = who + " was on CPUs " + formatCpuList(current) + " and is on " + formatCpuList(r.target)
+                    + " now (rootless.cpuset " + list + ")";
+    if (r.rebound > 0)
+      s += "; " + std::to_string(r.rebound) + (r.rebound == 1 ? " process" : " processes")
+           + " bound to other CPUs went with it";
+    return s;
+  }
+  std::string s = "warning: " + who + " stays on CPUs " + formatCpuList(r.now) + ", outside rootless.cpuset " + list
+                  + ": " + why;
+  if (r.err == EDEADLK)
+    s += " (something in it is bound to other CPUs: a cpuset of its own making, a child jail)";
+  return s + "; it is held to the list once it is started again";
+}
+
 // --- exec_in_jail (1.1.40) ---
 
 std::string validateJailUserName(const std::string &user) {

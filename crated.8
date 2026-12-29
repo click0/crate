@@ -623,6 +623,24 @@ the caller's
 with a CPU outside them with 403.
 A jail's root cannot widen its own jail's root set.
 Unset, the default, a jail runs on every CPU of the host.
+Since 1.1.173 the list also holds the jails of such callers that are
+there when
+.Nm
+starts \(em made before the list was set, or under another one.
+A jail within the list is left as it is, with what its owner narrowed
+it to; one that is not goes to the CPUs it has of the list, or to the
+whole list when it has none.
+A process in it that was bound to the CPUs that go is bound to the new
+ones.
+The log names each jail that moved, and warns of one that would not
+.Pq a cpuset of the jail's own making, or a child jail, bound to the CPUs that go :
+that jail keeps its CPUs until it is started again.
+Before 1.1.173 the list was applied at
+.Ar create_jail
+only.
+Taking the list out of
+.Pa crated.conf
+moves no jail.
 Since 1.1.125 such a caller's NAT-mode jail sends only from its own
 address and is not forwarded into another jail's epair, and its epair
 is a

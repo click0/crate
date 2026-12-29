@@ -64,6 +64,11 @@ class JidOwnerRegistry {
   // tests. Number of entries currently held.
   size_t size() const;
 
+  // 1.1.173: what is recorded now, by jid — for crated's pass over the
+  // jails that are there when it starts (rootless.cpuset). A copy: the
+  // caller asks the kernel about each without holding the registry.
+  JidOwnerRegistryPure::EntryMap entries() const;
+
   // 1.1.36: install the live-jail probe (JidOwnerRegistryPure::LiveProbe
   // — true iff a jail with that jid exists and has that name). Once set,
   // (a) reconcile() drops every entry the probe rejects and persists,

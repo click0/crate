@@ -53,6 +53,7 @@
 #include "passwd_pure.h"   // 1.1.78: JailDisplayEnv
 
 #include <cstdint>
+#include <functional>   // 1.1.173: CpuRepinOps
 #include <set>      // 1.1.140: CPU lists
 #include <string>
 #include <vector>
@@ -754,6 +755,50 @@ std::string formatCpuList(const std::set<unsigned> &cpus);
 // in `allowed`, else the refusal of a per-user caller's set_jail_cpuset
 // naming the ones that are not.
 std::string cpusetRefusal(const std::set<unsigned> &asked, const std::set<unsigned> &allowed);
+
+// --- 1.1.173: rootless.cpuset on a jail that is already there ---
+//
+// crated set a per-user caller's jail's CPUs at create_jail only: a jail
+// made before the list was set, or under another list before a restart,
+// kept what it had. crated now goes over such jails when it starts.
+
+// The CPUs a jail on `current` goes to under the list `allowed`: none
+// (empty) when it is within the list already — what its owner narrowed it
+// to stays — or when there is no list; what it has of the list, when it
+// has any; the whole list otherwise.
+std::set<unsigned> repinTarget(const std::set<unsigned> &current, const std::set<unsigned> &allowed);
+
+// What the move is made of (crated: cpuset_setaffinity(2) on the jail's
+// root set and on a process, the processes whose jail it is). The setters
+// answer 0 or an errno.
+struct CpuRepinOps {
+  std::function<int(const std::set<unsigned> &cpus)> setJail;
+  std::function<std::vector<int>()> pids;
+  std::function<bool(int pid, std::set<unsigned> &cpus)> procCpus;   // false: the process is gone
+  std::function<int(int pid, const std::set<unsigned> &cpus)> setProc;
+};
+struct CpuRepin {
+  std::set<unsigned> target;   // empty: nothing to do
+  std::set<unsigned> now;      // the jail's CPUs after it
+  bool done = false;           // the jail is on `target`
+  unsigned rebound = 0;        // processes bound elsewhere that were put on `target`
+  int err = 0;                 // the errno of what refused, when not done
+};
+// Puts the jail on repinTarget(). The kernel refuses a root set that
+// leaves a thread bound to none of its CPUs (EDEADLK, kern_cpuset.c
+// cpuset_testupdate) — a process that bound itself, as a jail's root may
+// within its jail's CPUs. Then: the root set takes the target's CPUs
+// beside its own, each process bound outside the target is bound to the
+// target, and the root set is cut to the target; again for a process
+// forked meanwhile or one with threads bound apart, kRepinTries times. Not done after that (a cpuset of
+// the jail's own making, a child jail): the jail is on `now`, which is
+// what it had, with the target's CPUs when the target had others.
+constexpr unsigned kRepinTries = 3;
+CpuRepin repinJail(const std::set<unsigned> &current, const std::set<unsigned> &allowed, const CpuRepinOps &ops);
+// A line of crated's log for it, "" when there was nothing to do; `why`
+// is strerror of CpuRepin::err.
+std::string repinNote(const std::string &jail, unsigned jid, uint32_t uid, const std::set<unsigned> &current,
+                      const std::set<unsigned> &allowed, const CpuRepin &r, const std::string &why);
 std::string validateApplyDevfsRuleset(const ApplyDevfsRulesetReq &r);
 std::string validateAddDevfsUnhideRule(const AddDevfsUnhideRuleReq &r);
 std::string validateSignalJail(const SignalJailReq &r);

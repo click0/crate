@@ -64,11 +64,17 @@ The bhyve/VM track is in TODO2.
   mounts, the rctl caps, the CPU set). What is open is the LOW items
   below; the group stays root-equivalent (CLAUDE.md) until a review of
   every verb says otherwise.
-* (LOW, left open by 1.1.140) crated.conf rootless.cpuset pins the jails
-  a per-user caller creates while it is set: a jail made before it was
-  set, or under another list before a crated restart, keeps the CPUs it
-  has until it goes (daemon/privops_handlers.cpp pinNewJail runs at
-  create_jail only).
+* (LOW, left open by 1.1.173) crated.conf rootless.cpuset on a jail that
+  is there when crated starts: a jail with a cpuset of its own making
+  (cpuset(2) from inside, a numbered set) or a child jail bound to the
+  CPUs that go keeps its CPUs — the kernel refuses the root set
+  (EDEADLK), crated rebinds processes only, and the log warns. Moving
+  such a jail's processes back to its root set (cpuset_setid) is not
+  tried. When the jail has no CPU of the new list and is refused, its
+  root set is left with the list's CPUs beside its own. Which jails are
+  a per-user caller's is what the jid registry says: one whose row was
+  lost (the file removed) is not moved. Taking rootless.cpuset out of
+  crated.conf moves no jail back. The list is read at startup only.
 * (LOW, the privops audit of 1.1.126; MED until 1.1.137) mount_nullfs
   passes the source to nmount by its path: a component swapped between
   the check and the mount mounts another directory on the target, in the
