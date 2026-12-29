@@ -32,6 +32,16 @@ MEM LIM read differently for root and for the owner (TODO §1 LOW from
   rounds.
 - Smoke: `statsuser` has a vmemoryuse limit of 1127000000 in its
   stand-in for rctl(8) ("1.0G" with -h) and a use of 1100000000.
+- Checked in CI on FreeBSD 14.5. Before: `reproduced (statsuser):
+  mem-lim-is-512M-for-the-owner-and-536870912-for-root
+  pressure-is-of-the-rounded-limit:102%
+  crated-asked-rctl-for-rounded-rules`. With it the owner and root both
+  read MEM LIM `512.0M` and vmemoryuse at 97%, crated asking `rctl
+  jail:smoke_pid2926` where it asked `rctl -h`; the reason of a run
+  killed under a reached sigkill rule is as in 1.1.174, read from the
+  rules in full. Not run on FreeBSD: a real rctl rule (racct is off in
+  the VM, the stand-in answers for rctl(8)), a crate of 1.1.175 with an
+  older crated.
 
 ## [1.1.174] — 2026-12-29
 
