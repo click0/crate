@@ -3323,7 +3323,9 @@ EOF
 # kernel kills (its CPU rlimit: the same line the kernel writes of a
 # process it kills for memory); and, racct being off in this VM, the two
 # again with a stand-in for /usr/bin/rctl that answers root as rctl(8)
-# prints and refuses anyone else, as the kernel does.
+# prints and refuses anyone else, as the kernel does. The rule that is
+# reached shows for the user, whose crate asks crated; root's crate does
+# not ask rctl(8) where racct is off.
 exitwhy() {
   say "why crate run says its command ended, as $(id -un)"
   _wt= _wbad= _wo=$D/user/why.log _wl=$D/user/why.argv _wm=$D/user/why.mode _su="sudo -n"
@@ -3380,9 +3382,12 @@ EOF
   sed 's/^/  rctl /' "$_wl"
 
   # a sigkill rule that is reached is named; memoryuse, which is in every
-  # answer, is nothing
+  # answer, is nothing. Root asks rctl(8) only where racct is on (off, it
+  # fails for every jail, on the terminal); a rootless crate asks crated.
+  _w3ok="killed by SIGKILL; the jail's rctl rule cputime:sigkill=2 is reached (it has used 3)"
+  [ "$(id -u)" != 0 ] || [ "$(sysctl -n kern.racct.enable 2> /dev/null)" = 1 ] || _w3ok="killed by SIGKILL"
   case "$_w3" in
-  "killed by SIGKILL; the jail's rctl rule cputime:sigkill=2 is reached (it has used 3)") ;;
+  "$_w3ok") ;;
   *OOM*) _wt="$_wt rctl-usage-is-called-oom" ;;
   *)     _wbad="$_wbad rule-reached($_w3)" ;;
   esac
@@ -3394,6 +3399,10 @@ EOF
   # a rootless crate asks crated, which answers for the caller's own jail
   _n=$(grep -c -v '^0 ' "$_wl") || true
   [ "$_n" = 0 ] || _wt="$_wt asked-rctl-itself:$_n-times"
+  if [ "$(id -u)" = 0 ] && [ "$(sysctl -n kern.racct.enable 2> /dev/null)" != 1 ]; then
+    _n=$(grep -c . "$_wl") || true
+    [ "$_n" = 0 ] || _wt="$_wt asked-rctl-with-racct-off:$_n-times"
+  fi
 
   [ -z "$_wbad" ] || fail "why crate run says its command ended:$_wbad${_wt:+; bugs:$_wt}"
   if [ -n "$_wt" ]; then
