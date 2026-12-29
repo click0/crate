@@ -65,7 +65,7 @@ LIB_SRCS = lib/spec.cpp lib/spec_pure.cpp lib/json_pure.cpp lib/netaddr_pure.cpp
            lib/jail_query.cpp lib/zfs_ops.cpp lib/ifconfig_ops.cpp \
            lib/pfctl_ops.cpp lib/mac_ops.cpp lib/ipfw_ops.cpp \
            lib/capsicum_ops.cpp lib/netgraph_ops.cpp lib/nv_protocol.cpp \
-           lib/lifecycle.cpp lib/lifecycle_pure.cpp
+           lib/lifecycle.cpp lib/lifecycle_pure.cpp lib/host_read.cpp
 
 CLI_SRCS = cli/main.cpp cli/args.cpp cli/args_pure.cpp
 

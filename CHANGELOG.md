@@ -6,6 +6,63 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.174] — 2026-12-29
+
+**`crate run` says why its command ended only as far as it can show:
+every SIGKILL was "possible OOM", or "OOM: killed by RCTL" with a
+number that meant nothing (TODO §1 LOW from 1.1.171).**
+
+- The reason of a run (the `exited` status event, the end line of the
+  console log) after any SIGKILL was "killed by signal SIGKILL (possible
+  OOM)" — for a command that killed itself, too. With an answer from
+  rctl(8) it was "OOM: killed by RCTL (memoryuse=N)": it looked for
+  `memoryuse=` in `rctl -u`, which is in every answer; N was what the
+  jail used after the process had died; and a `deny` rule kills
+  nothing. A rootless crate ran rctl(8) itself, which the kernel
+  refuses it.
+- Now (`RunPure::exitReasonOf`): after a SIGKILL, or an exit with 137,
+  the kernel's own line about a process of the jail that it killed —
+  `killed by SIGKILL; the kernel killed pid 1234 (stress): failed to
+  reclaim memory` (kern.msgbuf: out of memory or swap, the CPU rlimit).
+  Only lines later than the command's start count. Else a `sigkill`
+  rule of the jail that is reached — `killed by SIGKILL; the jail's
+  rctl rule cputime:sigkill=2 is reached (it has used 3)`; crate's
+  cputime and wallclock limits are such rules. With neither: `killed by
+  SIGKILL`.
+- Other signals have their names: `killed by SIGTERM` (was `killed by
+  signal 15`).
+- A rootless crate asks crated for the jail's rules and usage
+  (`query_jail_rctl`, as `crate stats` does since 1.1.171; the reader
+  moved to `lib/host_read.cpp`). Root's crate asks rctl(8) only where
+  racct is on: off, rctl(8) failed for every jail, on the terminal.
+- `RunJail::isOomKill` and `wasKilledByRctl`, which nothing called and
+  which said the same of every SIGKILL, are gone.
+- crate.5 describes `reason`. Unit tests: the kernel's lines as
+  kern.msgbuf has them (a priority or a time before them; a process
+  name that imitates the line), rules and usage as rctl(8) and crated
+  give them.
+- Smoke: the new `exitwhy` check, as root and as a user — a command
+  that kills itself, one the kernel kills for its CPU rlimit, and the
+  first again with a stand-in for rctl(8) whose sigkill rule is reached
+  and is not.
+- Checked in CI on FreeBSD 14.5, as root and as a user. Before:
+  `reproduced (exitwhy): kill-9-is-called-oom
+  the-kernels-kill-is-called-oom rctl-usage-is-called-oom
+  a-rule-not-reached-is-called-oom` — "killed by signal SIGKILL
+  (possible OOM)" for `kill -KILL $$` and for a command the kernel
+  killed, "OOM: killed by RCTL (memoryuse=268435456)" from root's crate
+  with the stand-in, and a rootless crate asking rctl(8) itself. With
+  it: `killed by SIGKILL`; `killed by SIGKILL; the kernel killed pid
+  3711 (sh): exceeded maximum CPU limit` (the kernel's line was `pid
+  3711 (sh), jid 29, uid 1001, was killed: exceeded maximum CPU
+  limit`); for the user `killed by SIGKILL; the jail's rctl rule
+  cputime:sigkill=2 is reached (it has used 3)` with the rule reached
+  and `killed by SIGKILL` with it not, crated asking rctl(8) as uid 0;
+  root's crate asked rctl(8) nothing, racct being off. Not run on
+  FreeBSD: a process killed for memory or swap (the same line of the
+  kernel's, another reason), a real rctl rule (racct is off in the VM),
+  root's crate with racct on.
+
 ## [1.1.173] — 2026-12-29
 
 **crated.conf `rootless.cpuset` holds the jails that are there when

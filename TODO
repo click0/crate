@@ -88,16 +88,21 @@ The bhyve/VM track is in TODO2.
   hold (TCP's timers) lingers for a minute or so after `jail -r`. A
   tenant that creates and removes jails in a loop holds more than the
   quota for that time.
-* (LOW, left open by 1.1.171) crate run's exit diagnosis
-  (lib/run_jail.cpp diagnoseExitReason, wasKilledByRctl) asks rctl(8)
-  itself, which the kernel refuses a rootless caller. It was left so:
-  what it says with an answer is not founded either (read, not run with
-  racct on) — after any SIGKILL it finds "memoryuse=" in `rctl -u`,
-  which is always there, and prints "OOM: killed by RCTL
-  (memoryuse=N)", N being what the jail uses after the process died;
-  a `deny` rule does not kill. To say it, the jail's rules would have
-  to have a sigkill action on the resource, or the kernel's own message
-  be read.
+* (LOW, left open by 1.1.174) crate run's reason for a SIGKILL is read
+  after the fact. The kernel's line needs kern.msgbuf: a rootless
+  caller on a host with security.bsd.unprivileged_read_msgbuf=0 has
+  none, and a buffer that wrapped while the command ran hides it (the
+  lines about the jail are counted before and after). A sigkill rule
+  shows only for a resource whose use does not fall when the process
+  dies (cputime, wallclock); a memoryuse:sigkill rule of an operator's
+  shows as a bare SIGKILL. A deny rule kills nothing itself — a
+  process that fails on ENOMEM ends as it chooses, and nothing says the
+  limit was why. As it happens: devd(8) has rctl's events for a rule
+  with the devctl action, which crate does not make. Root's crate does
+  not ask rctl(8) where racct is off; a rootless one still asks crated,
+  whose rctl(8) then fails (one refused request per SIGKILL). The rule
+  path is checked in CI with a stand-in for rctl(8), the kernel's line
+  with the CPU rlimit — no process was killed for memory there.
 * (LOW, left open by 1.1.171) `crate stats` of a rootless jail gets its
   limits from crated as `rctl -h` prints them (query_jail_rctl,
   limits=true): rounded ("977K" for 1000000), so the MEM LIM column and

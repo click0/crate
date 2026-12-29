@@ -75,7 +75,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
 # thrpolicy, thrstale, thrload, thrmove, thrdoctor, statsuser,
-# jailiface, repin)
+# jailiface, repin, exitwhy)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -3312,6 +3312,106 @@ EOF
   fi
 }
 
+# exitwhy: 1.1.174 — why crate run says its command ended (the "reason"
+# of the exited event, the end line of the console log). Up to 1.1.173
+# every SIGKILL was "possible OOM", and with an answer from rctl(8) "OOM:
+# killed by RCTL (memoryuse=N)": memoryuse is in every answer, N is what
+# the jail uses after the process died, and a deny rule kills nothing.
+# Now it says what it can show: the kernel's own line about a process of
+# the jail it killed, or a sigkill rule of the jail that is reached. With
+# the exits crate of exitcodes: a command that kills itself; one the
+# kernel kills (its CPU rlimit: the same line the kernel writes of a
+# process it kills for memory); and, racct being off in this VM, the two
+# again with a stand-in for /usr/bin/rctl that answers root as rctl(8)
+# prints and refuses anyone else, as the kernel does. The rule that is
+# reached shows for the user, whose crate asks crated; root's crate does
+# not ask rctl(8) where racct is off.
+exitwhy() {
+  say "why crate run says its command ended, as $(id -un)"
+  _wt= _wbad= _wo=$D/user/why.log _wl=$D/user/why.argv _wm=$D/user/why.mode _su="sudo -n"
+  [ "$(id -u)" != 0 ] || { _wo=$D/why.log _wl=$D/why.argv _wm=$D/why.mode _su=; }
+  [ -s "$D/exits.crate" ] || fail "the exitwhy check needs exits.crate (exitcodes makes it)"
+  # why <script>: _wr, the reason; _wc, the exit status
+  why() {
+    _wc=0
+    crate run --status-fd 3 -f "$D/exits.crate" -- "$1" > "$_wo" 2>&1 3> "$_wo.status" < /dev/null || _wc=$?
+    _wr=$(sed -n 's/.*"event":"exited".*"reason":"\([^"]*\)".*/\1/p' "$_wo.status")
+    echo "$1: exit $_wc, reason \"$_wr\""
+    [ -n "$_wr" ] || { cat "$_wo" "$_wo.status"; fail "crate run gave no reason for its end"; }
+    [ "$_wc" = 137 ] || _wbad="$_wbad exit-$_wc"
+  }
+
+  why 'kill -KILL $$'
+  case "$_wr" in
+  "killed by SIGKILL") ;;
+  *OOM*) _wt="$_wt kill-9-is-called-oom" ;;
+  *)     _wbad="$_wbad kill-9($_wr)" ;;
+  esac
+
+  echo "security.bsd.unprivileged_read_msgbuf=$(sysctl -n security.bsd.unprivileged_read_msgbuf)"
+  why 'ulimit -t 1; while :; do :; done'
+  echo "the kernel's line: $(dmesg | grep 'was killed: ' | tail -n 1)"
+  case "$_wr" in
+  "killed by SIGKILL; the kernel killed pid "*": exceeded maximum CPU limit") ;;
+  *OOM*) _wt="$_wt the-kernels-kill-is-called-oom" ;;
+  *)     _wbad="$_wbad the-kernels-kill($_wr)" ;;
+  esac
+
+  rm -f "$_wl"; : > "$_wl"; chmod 666 "$_wl"
+  echo reached > "$_wm"; chmod 644 "$_wm"
+  $_su mv /usr/bin/rctl /usr/bin/rctl.smoke
+  $_su tee /usr/bin/rctl > /dev/null <<EOF
+#!/bin/sh
+echo "\$(id -u) \$*" >> $_wl
+[ "\$(id -u)" = 0 ] || { echo "rctl: failed to get resource usage: Operation not permitted" >&2; exit 1; }
+_c=1; [ "\$(cat $_wm)" != reached ] || _c=3
+case "\$1" in
+-u) printf 'cputime=%s\ndatasize=0\nmemoryuse=268435456\nmaxproc=1\n' "\$_c" ;;
+-h) printf '%s:memoryuse:deny=512M\n%s:cputime:sigkill=2\n' "\$2" "\$2" ;;
+jail:*) printf '%s:memoryuse:deny=536870912\n%s:cputime:sigkill=2\n' "\$1" "\$1" ;;
+esac
+EOF
+  $_su chmod 0555 /usr/bin/rctl
+  why 'kill -KILL $$'
+  _w3=$_wr
+  echo below > "$_wm"
+  why 'kill -KILL $$'
+  _w4=$_wr
+  $_su mv /usr/bin/rctl.smoke /usr/bin/rctl
+  echo "who asked rctl(8) what, by uid:"
+  sed 's/^/  rctl /' "$_wl"
+
+  # a sigkill rule that is reached is named; memoryuse, which is in every
+  # answer, is nothing. Root asks rctl(8) only where racct is on (off, it
+  # fails for every jail, on the terminal); a rootless crate asks crated.
+  _w3ok="killed by SIGKILL; the jail's rctl rule cputime:sigkill=2 is reached (it has used 3)"
+  [ "$(id -u)" != 0 ] || [ "$(sysctl -n kern.racct.enable 2> /dev/null)" = 1 ] || _w3ok="killed by SIGKILL"
+  case "$_w3" in
+  "$_w3ok") ;;
+  *OOM*) _wt="$_wt rctl-usage-is-called-oom" ;;
+  *)     _wbad="$_wbad rule-reached($_w3)" ;;
+  esac
+  case "$_w4" in
+  "killed by SIGKILL") ;;
+  *OOM*) _wt="$_wt a-rule-not-reached-is-called-oom" ;;
+  *)     _wbad="$_wbad rule-not-reached($_w4)" ;;
+  esac
+  # a rootless crate asks crated, which answers for the caller's own jail
+  _n=$(grep -c -v '^0 ' "$_wl") || true
+  [ "$_n" = 0 ] || _wt="$_wt asked-rctl-itself:$_n-times"
+  if [ "$(id -u)" = 0 ] && [ "$(sysctl -n kern.racct.enable 2> /dev/null)" != 1 ]; then
+    _n=$(grep -c . "$_wl") || true
+    [ "$_n" = 0 ] || _wt="$_wt asked-rctl-with-racct-off:$_n-times"
+  fi
+
+  [ -z "$_wbad" ] || fail "why crate run says its command ended:$_wbad${_wt:+; bugs:$_wt}"
+  if [ -n "$_wt" ]; then
+    vulnerable exitwhy "crate run on why its command ended:$_wt"
+  else
+    fixed exitwhy
+  fi
+}
+
 # `crate run`, its jail, its console log, `crate logs`, `crate stop`, and
 # nothing left behind
 run_and_stop() {
@@ -3423,6 +3523,7 @@ root)
   snaplist  # 1.1.156
   replicate # 1.1.157
   exitcodes # 1.1.158
+  exitwhy   # 1.1.174: after exitcodes (its crate)
   stopagain # 1.1.159
   retunedec # 1.1.160: after exitcodes (its crate)
   ;;
@@ -3480,6 +3581,7 @@ user)
   [ ! -f "$REPRO" ] || echo "::notice::smoke: $REPRO — reproducing on the code before the fix: $(sed 's/#.*//' "$REPRO" | awk '{ print $1 }' | tr '\n' ' ')"
   run_and_stop "/var/run/crate/$(id -u)" "/var/run/crate/$(id -u)/logs/$NAME/console.log" "$D/user/run.log"
   exitcodes # 1.1.158
+  exitwhy   # 1.1.174: after exitcodes (its crate)
   stopagain # 1.1.159
   macs
   tmpfs

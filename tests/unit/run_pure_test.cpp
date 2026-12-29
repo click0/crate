@@ -1,5 +1,7 @@
 // ATF unit tests for RunPure helpers (lib/run_pure.cpp).
 
+#include <csignal>
+#include <sys/wait.h>
 #include <atf-c++.hpp>
 #include <cstdlib>
 #include <string>
@@ -631,6 +633,117 @@ ATF_TEST_CASE_BODY(jail_remove_reads_no_jail_conf) {
 	ATF_REQUIRE_EQ(f[4], std::string("7"));
 }
 
+// 1.1.174: why the command ended — what can be shown, and no more. A
+// wait(2) status is made here as FreeBSD and Linux both keep it: the
+// signal in the low 7 bits, the exit code in the next 8.
+ATF_TEST_CASE_WITHOUT_HEAD(exit_reason_is_what_can_be_shown);
+ATF_TEST_CASE_BODY(exit_reason_is_what_can_be_shown) {
+  using namespace RunPure;
+  auto exited = [](int code) { return code << 8; };
+  auto signaled = [](int sig) { return sig; };
+  ATF_REQUIRE(WIFEXITED(exited(3)) && WEXITSTATUS(exited(3)) == 3);
+  ATF_REQUIRE(WIFSIGNALED(signaled(SIGKILL)) && WTERMSIG(signaled(SIGKILL)) == SIGKILL);
+
+  ATF_REQUIRE_EQ(signalName(SIGKILL), std::string("SIGKILL"));
+  ATF_REQUIRE_EQ(signalName(SIGSEGV), std::string("SIGSEGV"));
+  ATF_REQUIRE_EQ(signalName(0), std::string());
+  ATF_REQUIRE_EQ(signalName(127), std::string());
+
+  const ExitEvidence none;
+  ATF_REQUIRE_EQ(exitReasonOf(exited(0), none), std::string("exited normally"));
+  ATF_REQUIRE_EQ(exitReasonOf(exited(126), none), std::string("exited with code 126"));
+  ATF_REQUIRE_EQ(exitReasonOf(signaled(SIGTERM), none), std::string("killed by SIGTERM"));
+  ATF_REQUIRE_EQ(exitReasonOf(signaled(33), none), std::string("killed by signal 33"));
+  // a SIGKILL with nothing to show for it is a SIGKILL: no "possible OOM"
+  ATF_REQUIRE_EQ(exitReasonOf(signaled(SIGKILL), none), std::string("killed by SIGKILL"));
+  ATF_REQUIRE_EQ(exitReasonOf(exited(137), none), std::string("exited with code 137"));
+
+  ATF_REQUIRE(exitWantsEvidence(signaled(SIGKILL)));
+  ATF_REQUIRE(exitWantsEvidence(exited(137)));      // sh(1) and timeout(1) after a command of theirs was killed
+  ATF_REQUIRE(!exitWantsEvidence(signaled(SIGTERM)));
+  ATF_REQUIRE(!exitWantsEvidence(exited(0)));
+  ATF_REQUIRE(!exitWantsEvidence(exited(1)));
+
+  // the kernel's lines, as kern.msgbuf has them
+  const std::string msgbuf =
+    "<6>pid 900 (sh), jid 6, uid 0: exited on signal 11 (core dumped)\n"
+    "<3>pid 1234 (stress), jid 7, uid 0, was killed: failed to reclaim memory\n"
+    "pid 1300 (python3.11), jid 7, uid 1001, was killed: out of swap space\r\n"
+    "[1234.5678] pid 1400 (sh), jid 70, uid 0, was killed: exceeded maximum CPU limit\n"
+    "pid 1500 (x), jid 9), jid 7, uid 0, was killed: a thread waited too long to allocate a page\n"
+    "pid 1600 (sh), jid 7, uid 0, was killed: \n"                     // no reason
+    "pid 1700 (sh), jid 7, uid 0 was killed: x\n"                     // not the kernel's shape
+    "pid abc (sh), jid 7, uid 0, was killed: x\n"
+    "something of jid 7, uid 0, was killed: x\n"
+    "em0: link state changed to UP\n";
+  auto kills = kernelKillsOf(msgbuf, 7);
+  ATF_REQUIRE_EQ(kills.size(), (size_t)3);
+  ATF_REQUIRE_EQ(kills[0].pid, 1234u);
+  ATF_REQUIRE_EQ(kills[0].comm, std::string("stress"));
+  ATF_REQUIRE_EQ(kills[0].why, std::string("failed to reclaim memory"));
+  ATF_REQUIRE_EQ(kills[1].pid, 1300u);
+  ATF_REQUIRE_EQ(kills[1].comm, std::string("python3.11"));
+  ATF_REQUIRE_EQ(kills[1].why, std::string("out of swap space"));
+  // a process names itself: what it wrote of another jail is its name
+  ATF_REQUIRE_EQ(kills[2].comm, std::string("x), jid 9"));
+  ATF_REQUIRE(kernelKillsOf(msgbuf, 9).empty());
+  auto other = kernelKillsOf(msgbuf, 70);
+  ATF_REQUIRE_EQ(other.size(), (size_t)1);
+  ATF_REQUIRE_EQ(other[0].why, std::string("exceeded maximum CPU limit"));
+  ATF_REQUIRE(kernelKillsOf(msgbuf, 0).empty());
+  ATF_REQUIRE(kernelKillsOf(msgbuf, -1).empty());
+  ATF_REQUIRE(kernelKillsOf("", 7).empty());
+
+  ExitEvidence ev;
+  ev.kernelKills = {kills[0]};
+  ATF_REQUIRE_EQ(exitReasonOf(signaled(SIGKILL), ev),
+                 std::string("killed by SIGKILL; the kernel killed pid 1234 (stress): failed to reclaim memory"));
+  ATF_REQUIRE_EQ(exitReasonOf(exited(137), ev),
+                 std::string("exited with code 137; the kernel killed pid 1234 (stress): failed to reclaim memory"));
+  ev.kernelKills = kills;
+  ATF_REQUIRE_EQ(exitReasonOf(signaled(SIGKILL), ev),
+                 std::string("killed by SIGKILL; the kernel killed pid 1234 (stress) and 2 more of the jail's: "
+                             "failed to reclaim memory"));
+  // of another end it says nothing
+  ATF_REQUIRE_EQ(exitReasonOf(signaled(SIGTERM), ev), std::string("killed by SIGTERM"));
+  ATF_REQUIRE_EQ(exitReasonOf(exited(1), ev), std::string("exited with code 1"));
+
+  // a sigkill rule that is reached; a deny rule kills nothing, and
+  // memoryuse is in every answer of rctl -u
+  const std::string rules =
+    "jail:web_pid5:memoryuse:deny=536870912\n"
+    "jail:web_pid5:cputime:sigkill=2\n"
+    "jail:web_pid5:wallclock:sigkill=3600/jail\n";
+  const std::string used = "cputime=3\ndatasize=0\nmemoryuse=536870912\nwallclock=12\nmaxproc=1\n";
+  ATF_REQUIRE_EQ(sigkillRuleReached(rules, used), std::string("cputime:sigkill=2 is reached (it has used 3)"));
+  ATF_REQUIRE_EQ(sigkillRuleReached(rules, "cputime=2\nmemoryuse=536870912\n"),
+                 std::string("cputime:sigkill=2 is reached (it has used 2)"));
+  ATF_REQUIRE_EQ(sigkillRuleReached(rules, "cputime=1\nmemoryuse=999999999999\nwallclock=12\n"), std::string());
+  ATF_REQUIRE_EQ(sigkillRuleReached(rules, "wallclock=3600\ncputime=0\n"),
+                 std::string("wallclock:sigkill=3600 is reached (it has used 3600)"));
+  ATF_REQUIRE_EQ(sigkillRuleReached("jail:web_pid5:memoryuse:deny=1\n", used), std::string());
+  ATF_REQUIRE_EQ(sigkillRuleReached(rules, ""), std::string());
+  ATF_REQUIRE_EQ(sigkillRuleReached("", used), std::string());
+  ATF_REQUIRE_EQ(sigkillRuleReached("jail:a:cputime:sigkill=\njail:a:cputime:sigkill=x\n:sigkill=1\nsigkill=1\n", used),
+                 std::string());
+  // as crated gives the rules (rctl -h)
+  ATF_REQUIRE_EQ(sigkillRuleReached("jail:a:memoryuse:deny=512M\njail:a:readbps:sigkill=1M\n", "readbps=2097152\n"),
+                 std::string("readbps:sigkill=1M is reached (it has used 2097152)"));
+
+  ev = ExitEvidence();
+  ev.rctlRules = rules;
+  ev.rctlUsage = used;
+  ATF_REQUIRE_EQ(exitReasonOf(signaled(SIGKILL), ev),
+                 std::string("killed by SIGKILL; the jail's rctl rule cputime:sigkill=2 is reached (it has used 3)"));
+  ev.rctlUsage = "cputime=1\nmemoryuse=536870912\n";
+  ATF_REQUIRE_EQ(exitReasonOf(signaled(SIGKILL), ev), std::string("killed by SIGKILL"));
+  // the kernel's own line comes first
+  ev.rctlUsage = used;
+  ev.kernelKills = {kills[1]};
+  ATF_REQUIRE_EQ(exitReasonOf(signaled(SIGKILL), ev),
+                 std::string("killed by SIGKILL; the kernel killed pid 1300 (python3.11): out of swap space"));
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
 	ATF_ADD_TEST_CASE(tcs, jail_remove_reads_no_jail_conf);   // 1.1.142
@@ -661,4 +774,5 @@ ATF_INIT_TEST_CASES(tcs)
 	ATF_ADD_TEST_CASE(tcs, choose_container);
 	ATF_ADD_TEST_CASE(tcs, jls_field);
 	ATF_ADD_TEST_CASE(tcs, net_mode_names);
+  ATF_ADD_TEST_CASE(tcs, exit_reason_is_what_can_be_shown);   // 1.1.174
 }

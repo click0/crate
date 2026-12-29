@@ -1022,6 +1022,36 @@ Values are strings, integers or booleans, never nested;
 is present when the address is known (static or pool; not DHCP),
 .Li ts
 is the epoch second.
+.Li reason
+is how the command ended:
+.Dq exited normally ,
+.Dq exited with code 3 ,
+.Dq killed by SIGTERM ,
+.Dq timed out after 5 s (run/timeout) .
+After a SIGKILL it says what the host can show for it
+.Pq since 1.1.174 :
+the kernel's own line about a process of the jail that it killed
+.Po
+.Dq killed by SIGKILL; the kernel killed pid 1234 (stress): failed to reclaim memory ,
+out of memory or swap, or the CPU limit of
+.Xr setrlimit 2
+.Pc ,
+or a
+.Li sigkill
+rule of the jail that is reached
+.Po
+.Dq killed by SIGKILL; the jail's rctl rule cputime:sigkill=2 is reached (it has used 3) ;
+the cputime and wallclock limits are such rules
+.Pc .
+With neither it is
+.Dq killed by SIGKILL
+and no more: before 1.1.174 every SIGKILL was
+.Dq possible OOM ,
+and with an answer from
+.Xr rctl 8
+.Dq OOM: killed by RCTL ,
+whatever had sent the signal.
+The same text ends the container's console log.
 A consumer waiting for the container to be up stops at the first of
 .Li jail_created ,
 .Li exited ,
