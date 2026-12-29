@@ -440,6 +440,11 @@ ATF_TEST_CASE_BODY(parse_1141_verbs_and_rctl_limits) {
   ATF_REQUIRE(!q.limits);
   ATF_REQUIRE_EQ(parseQueryJailRctl({{"jid", "42"}, {"limits", "true"}}, q), std::string());
   ATF_REQUIRE(q.limits);
+  ATF_REQUIRE(!q.exact);
+  // 1.1.175
+  ATF_REQUIRE_EQ(parseQueryJailRctl({{"jid", "42"}, {"limits", "true"}, {"exact", "true"}}, q), std::string());
+  ATF_REQUIRE(q.limits && q.exact);
+  ATF_REQUIRE(!parseQueryJailRctl({{"jid", "42"}, {"limits", "true"}, {"exact", "yes"}}, q).empty());
 }
 
 // 1.1.150: create_epair's run_pid, absent from an older crate(1)

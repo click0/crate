@@ -431,6 +431,7 @@ std::string parseQueryJailRctl(const std::string &body,
                                PrivOpsPure::QueryJailRctlReq &out) {
   if (auto e = requireUnsignedField(body, "jid", out.jid); !e.empty()) return e;
   extractBoolField(body, "limits", out.limits);   // 1.1.41, optional
+  extractBoolField(body, "exact", out.exact);     // 1.1.175, optional
   return "";
 }
 

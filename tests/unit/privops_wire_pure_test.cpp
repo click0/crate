@@ -831,6 +831,13 @@ ATF_TEST_CASE_BODY(parse_1141_verbs_and_rctl_limits) {
   ATF_REQUIRE_EQ(parseQueryJailRctl(R"({"jid":42})", q), std::string());
   ATF_REQUIRE(!q.limits);
   ATF_REQUIRE_EQ(parseQueryJailRctl(R"({"jid":42,"limits":true})", q), std::string());
+  ATF_REQUIRE(!q.exact);
+  {
+    // 1.1.175
+    PrivOpsPure::QueryJailRctlReq qe;
+    ATF_REQUIRE_EQ(parseQueryJailRctl(R"({"jid":42,"limits":true,"exact":true})", qe), std::string());
+    ATF_REQUIRE(qe.limits && qe.exact);
+  }
   ATF_REQUIRE(q.limits);
 
   ATF_REQUIRE(formatSetIfaceMacSuccess("epair0a", "02:00:11:22:33:44").find("\"set\":true") != std::string::npos);

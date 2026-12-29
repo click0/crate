@@ -603,6 +603,28 @@ For every caller,
 and
 .Ar query_jail_rctl
 name a jail by its name, the key of its rules and usage in the kernel.
+.Ar query_jail_rctl
+answers with the jail's usage
+.Pq Ql rctl -u ;
+with
+.Ar limits
+with its rules as
+.Ql rctl -h
+prints them, for
+.Nm crate info ;
+and since 1.1.175 with
+.Ar limits
+and
+.Ar exact
+with the rules' amounts in full, for
+.Nm crate stats
+and the reason a run ended, which count with them
+.Po
+.Ql rctl -h
+rounds:
+.Dq 977K
+for 1000000
+.Pc .
 The rules on
 .Li jail:<jid>
 held nothing of a jail made through privops, which has a name.

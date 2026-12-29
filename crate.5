@@ -242,11 +242,23 @@ asks
 .Xr crated 8 ,
 which answers for the caller's own jails
 .Pq before, a row of zeros under Dq RCTL not available .
-The limits then come as
+Since 1.1.175 the limits come from
+.Xr crated 8
+with their amounts in full, as root reads them; before, they came as
 .Ql rctl -h
-prints them
-.Pq Dq 512M ,
-rounded.
+prints them, rounded
+.Po
+.Dq 1.0G
+for 1127000000, of which a use of 1100000000 read as 102%
+.Pc ,
+and still do from a
+.Xr crated 8
+older than that.
+MEM LIM is written as MEM beside it
+.Pq Dq 512.0M ;
+it was the amount as it came, 536870912 for root and
+.Dq 512M
+for a rootless caller.
 NET_IN and NET_OUT are what the jail received and sent on its epairs,
 counted on the halves the host has
 .Pq before 1.1.172 the two were the other way round ,

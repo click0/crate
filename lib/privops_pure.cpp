@@ -954,6 +954,8 @@ std::string validateFlushPfAnchor(const FlushPfAnchorReq &r) {
 
 std::string validateQueryJailRctl(const QueryJailRctlReq &r) {
   if (auto e = validateJid(r.jid); !e.empty()) return e;   // 1.1.100: to JAIL_MAX
+  // 1.1.175: the usage has no other form
+  if (r.exact && !r.limits) return "exact: only with limits";
   return "";
 }
 

@@ -383,6 +383,11 @@ tmpfs() {
 # racct is off in this VM: a stand-in for /usr/bin/rctl answers root with
 # what rctl(8) prints and refuses anyone else, as the kernel does. It
 # shows which way stats asks, not the kernel's own answer.
+# 1.1.175: and crated gives the rules with their amounts in full. It gave
+# them as `rctl -h` prints them, rounded: a limit of 1127000000 came as
+# "1.0G", so a use of 1100000000 read as 102% of it under
+# --rctl-pressure, and MEM LIM was "512M" for the owner and 536870912
+# for root.
 statsuser() {
   _sn=$(jls -j "$1" name) _sl=$D/user/stats.argv _so=$D/user/stats _st= _sbad=
   say "crate stats of jail $1 ($_sn) as $(id -un), its owner"
@@ -393,9 +398,9 @@ statsuser() {
 echo "\$(id -u) \$*" >> $_sl
 [ "\$(id -u)" = 0 ] || { echo "rctl: failed to get resource usage: Operation not permitted" >&2; exit 1; }
 case "\$1" in
--u) printf 'cputime=3\ndatasize=0\nmemoryuse=268435456\nmaxproc=7\npcpu=12\nreadbps=0\nwritebps=0\n' ;;
--h) printf '%s:memoryuse:deny=512M\n%s:maxproc:deny=100\n' "\$2" "\$2" ;;
-jail:*) printf '%s:memoryuse:deny=536870912\n%s:maxproc:deny=100\n' "\$1" "\$1" ;;
+-u) printf 'cputime=3\ndatasize=0\nmemoryuse=268435456\nvmemoryuse=1100000000\nmaxproc=7\npcpu=12\nreadbps=0\nwritebps=0\n' ;;
+-h) printf '%s:memoryuse:deny=512M\n%s:vmemoryuse:deny=1.0G\n%s:maxproc:deny=100\n' "\$2" "\$2" "\$2" ;;
+jail:*) printf '%s:memoryuse:deny=536870912\n%s:vmemoryuse:deny=1127000000\n%s:maxproc:deny=100\n' "\$1" "\$1" "\$1" ;;
 esac
 EOF
   sudo -n chmod 0555 /usr/bin/rctl
@@ -420,15 +425,32 @@ EOF
 
   # root's own reading is the measure: it has to be right before and after
   _row=$(grep "^$_sn" "$_so.root.out") || _row=
-  case "$_row" in *256.0M*536870912*) ;; *) _sbad="$_sbad roots-stats-has-no-usage-or-limit" ;; esac
-  grep -q 'memoryuse  *50%' "$_so.root.out" || _sbad="$_sbad roots-stats-has-no-pressure"
+  case "$_row" in *256.0M*) ;; *) _sbad="$_sbad roots-stats-has-no-usage" ;; esac
+  _rl=$(echo "$_row" | awk '{ print $4 }')
+  grep -q '^  memoryuse  *50%' "$_so.root.out" || _sbad="$_sbad roots-stats-has-no-pressure"
+  grep -q '^  vmemoryuse.*[^0-9]97%' "$_so.root.out" || _sbad="$_sbad roots-pressure-is-not-97%"
   [ "$_rc" = 0 ] && [ "$_prc" = 0 ] && [ "$_jrc" = 0 ] || _sbad="$_sbad stats-failed:$_rc/$_prc/$_jrc"
 
   # the owner's
   _row=$(grep "^$_sn" "$_so.user.out") || _row=
   [ -n "$_row" ] || _sbad="$_sbad no-row-for-the-jail"
   case "$_row" in *12%*256.0M*) ;; *) _st="$_st no-usage" ;; esac
-  case "$_row" in *512M*) ;; *) _st="$_st no-limits" ;; esac
+  case "$_row" in *512M*|*512.0M*) ;; *) _st="$_st no-limits" ;; esac
+  # 1.1.175: MEM LIM reads the same for the owner and for root, as MEM does
+  _ul=$(echo "$_row" | awk '{ print $4 }')
+  if [ "$_ul" != "$_rl" ]; then
+    _st="$_st mem-lim-is-$_ul-for-the-owner-and-$_rl-for-root"
+  elif [ "$_ul" != 512.0M ]; then
+    _sbad="$_sbad mem-lim-is-$_ul"
+  fi
+  # and the pressure is of the limit, not of what rctl -h rounds it to
+  _vp=$(sed -n 's/^  vmemoryuse.*[^0-9]\([0-9][0-9]*\)%.*/\1/p' "$_so.press.out")
+  case "$_vp" in
+  97)  ;;
+  102) _st="$_st pressure-is-of-the-rounded-limit:$_vp%" ;;
+  *)   _sbad="$_sbad pressure-of-vmemoryuse:${_vp:-none}" ;;
+  esac
+  ! grep -q '^0 -h ' "$_sl.user" || _st="$_st crated-asked-rctl-for-rounded-rules"
   case "$_row" in "$_sn "*) ;; *) _st="$_st name-runs-into-the-next-column" ;; esac
   ! grep -q -i 'not available' "$_so.user.err" || _st="$_st says-rctl-is-not-available"
   # 1.1.172: and nothing of the jail's own is run to find its interface

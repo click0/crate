@@ -280,6 +280,7 @@ std::string parseQueryJailRctl(const FieldMap &m,
                                PrivOpsPure::QueryJailRctlReq &out) {
   if (auto e = requireUnsigned(m, "jid", out.jid); !e.empty()) return e;
   if (auto e = optionalBool(m, "limits", out.limits); !e.empty()) return e;   // 1.1.41
+  if (auto e = optionalBool(m, "exact", out.exact); !e.empty()) return e;     // 1.1.175
   return "";
 }
 
