@@ -41,6 +41,19 @@ list, kept its CPUs until it went (TODO §1 LOW from 1.1.140).**
 - Smoke: the new `repin` check — a tenant's jail on CPUs 1-2 with a
   process bound to CPU 2, one narrowed to CPU 2, and a jail of root's;
   crated comes back with `rootless.cpuset` 0-1 and then 1-2 again.
+- Checked in CI on FreeBSD 14.5. Before: `reproduced (repin):
+  smokepina-keeps-cpus(1,2) smokepinb-keeps-cpus(2)` — under
+  `rootless.cpuset` 0-1 both jails ran where they were made. With it:
+  `jail smokepina (jid 68, uid 1001) was on CPUs 1-2 and is on 1 now
+  (rootless.cpuset 0-1); 1 process bound to other CPUs went with it`
+  (the kernel's refusal and the rebinding, as it happened), `jail
+  smokepinb (jid 69, uid 1001) was on CPUs 2 and is on 0-1 now`, their
+  processes on the same CPUs, root's jail on 0-2 throughout; back under
+  1-2 smokepina stays on 1 and smokepinb is cut to 1. Not run on
+  FreeBSD: a jail that will not move (a cpuset of its own making, a
+  child jail), a process forked during the move, a process with
+  threads bound apart, a CPU the host lacks — the unit tests run those
+  against a model of the kernel's rule.
 
 ## [1.1.172] — 2026-12-28
 
