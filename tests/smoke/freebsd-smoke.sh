@@ -75,7 +75,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
 # thrpolicy, thrstale, thrload, thrmove, thrdoctor, statsuser,
-# jailiface)
+# jailiface, repin)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -1975,6 +1975,122 @@ cpus() {
   fi
 }
 
+# repin: 1.1.173 — crated.conf rootless.cpuset on the jails that are
+# there when crated starts. Up to 1.1.172 crated set a tenant's jail's
+# CPUs at create_jail only: a jail made before the list was set, or
+# under another list, kept the CPUs it had until it went. For this check
+# crated comes back with rootless.cpuset 0-1 (it was 1-2), and then with
+# 1-2 again. As the tenant, through privops-req, in its tree: a jail on
+# CPUs 1-2 with a process bound to CPU 2 (as its root may bind one), and
+# a jail narrowed to CPU 2. And a jail of root's, which is no tenant's.
+repin() {
+  _t=/var/run/crate/$(id -u)/repin-smoke _tt= _tbad=
+  sudo -n true 2> /dev/null || fail "the repin check needs sudo -n to restart crated"
+  _ncpu=$(sysctl -n hw.ncpu)
+  say "rootless.cpuset on the jails that are there when crated starts; hw.ncpu=$_ncpu"
+  [ "$_ncpu" -ge 3 ] || fail "the repin check needs three CPUs; this host has $_ncpu"
+  # mask <jid>: the CPUs of the jail's root set, "1,2"; pmask <pid>: of a process
+  mask()  { sudo -n cpuset -g -j "$1" | sed -n 's/^jail [0-9]* mask: //p' | tr -d ' '; }
+  pmask() { sudo -n cpuset -g -p "$1" | sed -n 's/^pid [0-9]* mask: //p' | tr -d ' '; }
+  # within <mask> <list>: every CPU of the mask is in the list ("0,1")
+  within() {
+    [ -n "$1" ] || return 1
+    for _c in $(echo "$1" | tr ',' ' '); do
+      case ",$2," in *",$_c,"*) ;; *) return 1 ;; esac
+    done
+  }
+  # again <list>: crated comes back with that rootless.cpuset; what its
+  # log says of it
+  again() {
+    _old=$(cat /var/run/crate/crated.pid)
+    sudo -n kill "$_old"
+    waitfor 30 sh -c "! sudo -n kill -0 $_old 2> /dev/null" || fail "crated $_old did not stop"
+    waitfor 10 test ! -S /var/run/crate/crated-privops.sock || fail "crated $_old left its privops socket"
+    sudo -n sed -i '' "s/^    cpuset: .*/    cpuset: \"$1\"/" "$CONF"
+    sudo -n grep -q "^    cpuset: \"$1\"" "$CONF" || fail "rootless.cpuset $1 is not in $CONF"
+    _ll=$(sudo -n cat "$D/crated.log" | wc -l)
+    sudo -n /usr/local/sbin/crated -c "$CONF"
+    waitfor 30 test -S /var/run/crate/crated-privops.sock ||
+      { sudo -n tail -n 20 "$D/crated.log"; fail "crated did not come back with rootless.cpuset $1"; }
+    echo "crated is back with rootless.cpuset $1"
+    sudo -n tail -n "+$((_ll + 1))" "$D/crated.log" | grep 'cpuset' | sed 's/^/  | /' || true
+  }
+  # show: the CPUs of the three jails and the three processes now
+  show() {
+    _ma=$(mask "$_ja") _mb=$(mask "$_jb") _mr=$(mask "$_jr")
+    _m1=$(pmask "$_p1") _m2=$(pmask "$_p2") _m3=$(pmask "$_p3")
+    echo "$1: smokepina on ${_ma:-none} (its processes on ${_m1:-none} and ${_m2:-none}), smokepinb on ${_mb:-none} (its process on ${_m3:-none}), root's smokepinr on ${_mr:-none}"
+  }
+
+  mkdir -p "$_t/a" "$_t/b"
+  cp /rescue/sleep "$_t/a/sleep"
+  cp /rescue/sleep "$_t/b/sleep"
+  for _i in a b; do
+    _r=$(req verb=create_jail "name=smokepin$_i" "path=$_t/$_i")
+    [ "$(st "$_r")" = 200 ] || fail "create_jail smokepin$_i from $(id -un): $_r"
+  done
+  _ja=$(jls -j smokepina jid) _jb=$(jls -j smokepinb jid)
+  _s=$(req verb=set_jail_cpuset jid="$_jb" cpuset=2)
+  [ "$(st "$_s")" = 200 ] || fail "set_jail_cpuset 2 on smokepinb from $(id -un): $_s"
+  sudo -n jail -c name=smokepinr path=/ persist
+  _jr=$(jls -j smokepinr jid)
+  sudo -n daemon -f jexec "$_ja" /sleep 601
+  sudo -n daemon -f jexec "$_ja" /sleep 602
+  sudo -n daemon -f jexec "$_jb" /sleep 603
+  waitfor 10 sh -c "pgrep -j $_ja -f 'sleep 602' > /dev/null && pgrep -j $_jb -f 'sleep 603' > /dev/null" ||
+    fail "the processes of smokepina and smokepinb did not start"
+  _p1=$(pgrep -j "$_ja" -f 'sleep 601') _p2=$(pgrep -j "$_ja" -f 'sleep 602') _p3=$(pgrep -j "$_jb" -f 'sleep 603')
+  sudo -n cpuset -l 2 -p "$_p2"
+  show "made under rootless.cpuset 1-2"
+  _mr0=$_mr
+  [ "$_ma:$_mb:$_m1:$_m2:$_m3" = "1,2:2:1,2:2:2" ] || _tbad="$_tbad as-made($_ma:$_mb:$_m1:$_m2:$_m3)"
+
+  again 0-1
+  show "under rootless.cpuset 0-1"
+  # smokepina keeps what it has of the list, smokepinb has none of it
+  case "$_ma" in
+  1)   within "$_m1" 0,1 && within "$_m2" 0,1 || _tbad="$_tbad processes-of-smokepina($_m1;$_m2)" ;;
+  1,2) _tt="$_tt smokepina-keeps-cpus($_ma)" ;;
+  *)   _tbad="$_tbad smokepina($_ma)" ;;
+  esac
+  case "$_mb" in
+  0,1) within "$_m3" 0,1 || _tbad="$_tbad process-of-smokepinb($_m3)" ;;
+  2)   _tt="$_tt smokepinb-keeps-cpus($_mb)" ;;
+  *)   _tbad="$_tbad smokepinb($_mb)" ;;
+  esac
+  [ "$_mr" = "$_mr0" ] || _tbad="$_tbad roots-jail-moved($_mr0-to-$_mr)"
+  # the tenant cannot put it back
+  _s=$(req verb=set_jail_cpuset jid="$_ja" cpuset=2)
+  echo "set_jail_cpuset 2 on smokepina: $_s"
+  [ "$(st "$_s")" = 403 ] || _tbad="$_tbad set-2-under-0-1:$(st "$_s")"
+
+  again 1-2
+  show "under rootless.cpuset 1-2 again"
+  if [ -z "$_tt" ]; then
+    # smokepina was within the list and is left as it was; smokepinb is cut to CPU 1
+    [ "$_ma:$_mb" = "1:1" ] || _tbad="$_tbad back-under-1-2($_ma:$_mb)"
+    within "$_m1" 1,2 && within "$_m2" 1,2 && within "$_m3" 1,2 || _tbad="$_tbad processes-back-under-1-2($_m1;$_m2;$_m3)"
+  fi
+  [ "$_mr" = "$_mr0" ] || _tbad="$_tbad roots-jail-moved($_mr0-to-$_mr)"
+
+  sudo -n kill "$_p1" "$_p2" "$_p3" 2> /dev/null || true
+  for _i in a b; do
+    _d=$(req verb=destroy_jail "name=smokepin$_i")
+    [ "$(st "$_d")" = 200 ] || fail "destroy_jail smokepin$_i from $(id -un): $_d"
+  done
+  sudo -n jail -r smokepinr
+  waitfor 30 nojail smokepina || fail "smokepina is still there"
+  waitfor 30 nojail smokepinb || fail "smokepinb is still there"
+  rm -r "$_t"
+
+  [ -z "$_tbad" ] || fail "rootless.cpuset on the jails that were there answered otherwise for:$_tbad"
+  if [ -n "$_tt" ]; then
+    vulnerable repin "a jail of $(id -un) that was there when crated started runs outside rootless.cpuset:$_tt"
+  else
+    fixed repin
+  fi
+}
+
 # wire: 1.1.145 — crated reads a privops request itself. Up to 1.1.144
 # libnv did (nvlist_recv), once the whole request was queued on the
 # socket. How much can be queued is the sender's to say (SO_SNDBUF): with
@@ -3387,6 +3503,7 @@ user)
   thrload   # 1.1.164: after thrstale; unloads ipfw under a jail and loads it again
   killedrun # 1.1.150: after outbound (its crate); restarts crated
   leftjail  # 1.1.151-1.1.153
+  repin     # 1.1.173: restarts crated with another rootless.cpuset, twice
   caps      # 1.1.139: the last — it restarts crated with rctl_umbrella
   ;;
 
