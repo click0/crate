@@ -6,6 +6,55 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.173] — 2026-12-29
+
+**crated.conf `rootless.cpuset` holds the jails that are there when
+crated starts: a jail made before the list was set, or under another
+list, kept its CPUs until it went (TODO §1 LOW from 1.1.140).**
+
+- crated set a per-user caller's jail's CPUs at `create_jail` only. An
+  operator who set `rootless.cpuset`, or changed it, and restarted
+  crated had the new jails on the list and every running one where it
+  was.
+- crated now goes over the jails its jid registry records for per-user
+  callers when it starts (`Crated::repinJails`, before the listener). A
+  jail within the list is left as it is — what its owner narrowed it to
+  with `security/cpuset` stays. One that is not goes to the CPUs it has
+  of the list, or to the whole list when it has none.
+- The kernel refuses a root set that leaves a thread bound to none of
+  its CPUs (EDEADLK), and a jail's root may bind its processes within
+  the jail's CPUs. So on that refusal crated binds each process of the
+  jail that is bound outside the new CPUs to them, and sets the root
+  set again (`PrivOpsPure::repinJail`; three times, for a process forked
+  meanwhile). When the jail has none of the new CPUs its root set takes
+  them beside its own first: a process is bound only within its jail's.
+- crated's log names each jail that moved (`rootless.cpuset: jail <name>
+  (jid N, uid U) was on CPUs 1-2 and is on 1 now`), and warns of one
+  that would not: a cpuset of the jail's own making or a child jail
+  bound to the CPUs that go. That jail keeps its CPUs until it is
+  started again.
+- Root's jails and jails crated did not make are not touched. Taking
+  `rootless.cpuset` out of crated.conf moves no jail.
+- `PrivOpsPure::repinTarget`, `repinJail`, `repinNote`,
+  `JidOwnerRegistry::entries`, `JailQuery::pidsOf`; unit tests run the
+  move against a model of the kernel's rule.
+- Smoke: the new `repin` check — a tenant's jail on CPUs 1-2 with a
+  process bound to CPU 2, one narrowed to CPU 2, and a jail of root's;
+  crated comes back with `rootless.cpuset` 0-1 and then 1-2 again.
+- Checked in CI on FreeBSD 14.5. Before: `reproduced (repin):
+  smokepina-keeps-cpus(1,2) smokepinb-keeps-cpus(2)` — under
+  `rootless.cpuset` 0-1 both jails ran where they were made. With it:
+  `jail smokepina (jid 68, uid 1001) was on CPUs 1-2 and is on 1 now
+  (rootless.cpuset 0-1); 1 process bound to other CPUs went with it`
+  (the kernel's refusal and the rebinding, as it happened), `jail
+  smokepinb (jid 69, uid 1001) was on CPUs 2 and is on 0-1 now`, their
+  processes on the same CPUs, root's jail on 0-2 throughout; back under
+  1-2 smokepina stays on 1 and smokepinb is cut to 1. Not run on
+  FreeBSD: a jail that will not move (a cpuset of its own making, a
+  child jail), a process forked during the move, a process with
+  threads bound apart, a CPU the host lacks — the unit tests run those
+  against a model of the kernel's rule.
+
 ## [1.1.172] — 2026-12-28
 
 **`crate throttle` and `crate stats` find a jail's interface on the

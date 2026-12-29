@@ -405,6 +405,28 @@ int processCount(int jid) {
   return -1;
 }
 
+// 1.1.173
+std::vector<int> pidsOf(int jid) {
+  std::vector<int> out;
+  int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC};
+  for (int tries = 0; tries < 5; tries++) {
+    size_t len = 0;
+    if (::sysctl(mib, 3, nullptr, &len, nullptr, 0) != 0) return out;
+    std::vector<struct kinfo_proc> procs(len / sizeof(struct kinfo_proc) + 64);
+    len = procs.size() * sizeof(struct kinfo_proc);
+    if (::sysctl(mib, 3, procs.data(), &len, nullptr, 0) != 0) {
+      if (errno == ENOMEM) continue;   // it grew meanwhile
+      return out;
+    }
+    const size_t n = len / sizeof(struct kinfo_proc);
+    if (n == 0 || procs[0].ki_structsize != (int)sizeof(struct kinfo_proc)) return out;
+    for (size_t i = 0; i < n; i++)
+      if (procs[i].ki_jid == jid) out.push_back((int)procs[i].ki_pid);
+    return out;
+  }
+  return out;
+}
+
 // 0.8.32: getJidByName(name) deleted — see jail_query.h for rationale.
 
 }

@@ -292,6 +292,10 @@ int main(int argc, char **argv) {
                 << " stale entr" << (dropped == 1 ? "y" : "ies")
                 << " (jail gone or jid reused)" << std::endl;
     Crated::setJidOwnerRegistry(&jidOwnerRegistry);
+    // 1.1.173: rootless.cpuset on the jails of per-user callers that are
+    // there now (made before the list was set, or under another one)
+    for (const auto &note : Crated::repinJails(config.rootlessPerUser))
+      std::cerr << "crated: rootless.cpuset: " << note << std::endl;
 
     // 1.1.43: interface->owner registry for the interface-named privops
     // verbs. Fed by create_epair / teardown_iface; reconciled against the

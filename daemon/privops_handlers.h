@@ -333,6 +333,14 @@ std::string setUmbrellaConfig(const std::vector<std::pair<std::string, std::stri
 // outside them. "" (no CPU set) or a note: "warning: ..." when the list
 // names a CPU the host's jails cannot take.
 std::string setCpusetConfig(const std::string &list);
+// 1.1.173: and on the jails of per-user callers that are there now — made
+// before the list was set, or under another one. A jail within the list
+// is left as it is; one that is not goes to what it has of the list, or
+// to the whole list (PrivOpsPure::repinJail). Called once at startup,
+// after setCpusetConfig and setJidOwnerRegistry, before the listener.
+// The lines for crated's log: what moved, and a "warning: ..." for a
+// jail that would not.
+std::vector<std::string> repinJails(bool rootlessPerUser);
 
 // 1.1.12: register the per-user namespacing config (zfs master prefix
 // etc.) used by dispatchPrivOpFromMap's authorize-before-dispatch gate.

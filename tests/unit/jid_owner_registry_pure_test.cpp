@@ -313,9 +313,18 @@ ATF_TEST_CASE_BODY(grace_lets_owner_clean_up_just_destroyed_jail) {
                      [&liveNames](const std::string &n) { return liveNames.count(n) > 0; });
   reg.recordCreate(7, 1000, "web_pid7", "/var/run/crate/1000/jail-web");
   ATF_REQUIRE(reg.lookupByJid(7).known);
+  // 1.1.173: what is recorded, by jid
+  {
+    const auto all = reg.entries();
+    ATF_REQUIRE_EQ(all.size(), 1u);
+    ATF_REQUIRE_EQ(all.begin()->first, 7u);
+    ATF_REQUIRE_EQ(all.begin()->second.uid, 1000u);
+    ATF_REQUIRE_EQ(all.begin()->second.name, std::string("web_pid7"));
+  }
   ATF_REQUIRE(reg.forgetByJid(7));
   // live map no longer has it, but the grace keeps the owner reachable
   ATF_REQUIRE_EQ(reg.size(), 0u);
+  ATF_REQUIRE(reg.entries().empty());
   auto bj = reg.lookupByJid(7);
   ATF_REQUIRE(bj.known); ATF_REQUIRE_EQ(bj.uid, 1000u);
   auto bn = reg.lookupByName("web_pid7");

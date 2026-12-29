@@ -6,9 +6,11 @@
 #include <atf-c++.hpp>
 
 #include <cerrno>
+#include <map>
 #include <set>
 
 #include <string>
+#include <vector>
 
 using namespace PrivOpsPure;
 
@@ -1679,6 +1681,188 @@ ATF_TEST_CASE_BODY(cpu_list_parse_and_refusal) {
   ATF_REQUIRE(many.find("CPUs 0,3-4 are outside") == 0);
 }
 
+// 1.1.173: rootless.cpuset on a jail that is already there. The kernel
+// here is what kern_cpuset.c does with a root set: it refuses one that
+// leaves something bound to none of its CPUs (EDEADLK), cuts what is
+// bound to what is left, and binds a process only within the root set.
+namespace {
+
+struct FakeJailCpus {
+  std::set<unsigned> root;
+  std::map<int, std::set<unsigned>> bound;   // a process's own binding
+  std::vector<int> unbound;                  // processes that follow the root set
+  std::set<unsigned> ownSet;                 // a cpuset of the jail's making: no process's
+  std::set<unsigned> absent;                 // CPUs the host does not have
+  std::set<int> apart;                       // of `bound`: another thread of it is on the rest of the root set
+  std::vector<int> forks;                    // bound to forkTo after the first list of pids
+  std::set<unsigned> forkTo;
+  int failSet = 0;                           // setJail answers this, once
+  unsigned jailSets = 0, procSets = 0, lists = 0;
+
+  static bool meets(const std::set<unsigned> &a, const std::set<unsigned> &b) {
+    for (unsigned c : a) if (b.count(c)) return true;
+    return false;
+  }
+  static bool in(const std::set<unsigned> &a, const std::set<unsigned> &b) {
+    for (unsigned c : a) if (!b.count(c)) return false;
+    return true;
+  }
+  static void cut(std::set<unsigned> &a, const std::set<unsigned> &to) {
+    for (auto it = a.begin(); it != a.end();) it = to.count(*it) ? std::next(it) : a.erase(it);
+  }
+  int setJail(const std::set<unsigned> &cpus) {
+    jailSets++;
+    if (failSet) { int e = failSet; failSet = 0; return e; }
+    if (cpus.empty() || meets(cpus, absent)) return EINVAL;
+    for (const auto &b : bound) if (!meets(b.second, cpus)) return EDEADLK;
+    if (!ownSet.empty() && !meets(ownSet, cpus)) return EDEADLK;
+    root = cpus;
+    for (auto &b : bound) cut(b.second, cpus);
+    if (!ownSet.empty()) cut(ownSet, cpus);
+    return 0;
+  }
+  PrivOpsPure::CpuRepinOps ops() {
+    PrivOpsPure::CpuRepinOps o;
+    o.setJail = [this](const std::set<unsigned> &c) { return setJail(c); };
+    o.pids = [this]() {
+      std::vector<int> out = unbound;
+      for (const auto &b : bound) out.push_back(b.first);
+      out.push_back(4242);   // gone by the time it is asked about
+      if (lists++ == 0)
+        for (int f : forks) bound[f] = forkTo;
+      return out;
+    };
+    o.procCpus = [this](int pid, std::set<unsigned> &c) {
+      if (pid == 4242) return false;
+      auto b = bound.find(pid);
+      c = b == bound.end() || apart.count(pid) ? root : b->second;
+      return true;
+    };
+    o.setProc = [this](int pid, const std::set<unsigned> &c) {
+      procSets++;
+      if (!in(c, root)) return EDEADLK;
+      bound[pid] = c;
+      apart.erase(pid);
+      return 0;
+    };
+    return o;
+  }
+};
+
+} // namespace
+
+ATF_TEST_CASE_WITHOUT_HEAD(cpuset_on_a_jail_that_is_there);
+ATF_TEST_CASE_BODY(cpuset_on_a_jail_that_is_there) {
+  using S = std::set<unsigned>;
+  // where a jail goes: nowhere when it is within the list (what its owner
+  // narrowed it to stays), to what it has of the list, else to the list
+  ATF_REQUIRE(repinTarget({1, 2}, {1, 2}).empty());
+  ATF_REQUIRE(repinTarget({2}, {1, 2}).empty());
+  ATF_REQUIRE(repinTarget({0, 1, 2, 3}, {}).empty());       // no list
+  ATF_REQUIRE(repinTarget({}, {1, 2}).empty());             // nothing read
+  ATF_REQUIRE(repinTarget({1, 2}, {0, 1}) == S({1}));
+  ATF_REQUIRE(repinTarget({0, 1, 2, 3}, {2, 3}) == S({2, 3}));
+  ATF_REQUIRE(repinTarget({2}, {0, 1}) == S({0, 1}));
+
+  { // within the list: the kernel is not asked
+    FakeJailCpus k; k.root = {2}; k.unbound = {10};
+    auto r = repinJail({2}, {1, 2}, k.ops());
+    ATF_REQUIRE(r.done && r.target.empty() && r.now == S({2}) && r.err == 0);
+    ATF_REQUIRE_EQ(k.jailSets, 0u);
+    ATF_REQUIRE_EQ(repinNote("a", 7, 1001, {2}, {1, 2}, r, ""), std::string());
+  }
+  { // nothing bound: one call, whether it has CPUs of the list or none
+    FakeJailCpus k; k.root = {0, 1, 2, 3}; k.unbound = {10, 11};
+    auto r = repinJail({0, 1, 2, 3}, {2, 3}, k.ops());
+    ATF_REQUIRE(r.done && r.now == S({2, 3}) && r.rebound == 0);
+    ATF_REQUIRE(k.root == S({2, 3}));
+    ATF_REQUIRE_EQ(k.jailSets, 1u);
+    ATF_REQUIRE_EQ(k.lists, 0u);
+    ATF_REQUIRE_EQ(repinNote("web_pid5", 7, 1001, {0, 1, 2, 3}, {2, 3}, r, ""),
+                   std::string("jail web_pid5 (jid 7, uid 1001) was on CPUs 0-3 and is on 2-3 now (rootless.cpuset 2-3)"));
+    FakeJailCpus d; d.root = {2}; d.unbound = {10};
+    r = repinJail({2}, {0, 1}, d.ops());
+    ATF_REQUIRE(r.done && r.now == S({0, 1}) && d.root == S({0, 1}));
+    ATF_REQUIRE_EQ(d.jailSets, 1u);
+  }
+  { // a process bound to a CPU that goes: it is put on the target; one
+    // bound within the target is left where it is
+    FakeJailCpus k; k.root = {1, 2}; k.unbound = {10}; k.bound[11] = {2}; k.bound[12] = {1};
+    auto r = repinJail({1, 2}, {0, 1}, k.ops());
+    ATF_REQUIRE(r.done && r.now == S({1}));
+    ATF_REQUIRE_EQ(r.rebound, 1u);
+    ATF_REQUIRE(k.root == S({1}) && k.bound[11] == S({1}) && k.bound[12] == S({1}));
+    ATF_REQUIRE_EQ(k.procSets, 1u);
+    ATF_REQUIRE_EQ(k.jailSets, 2u);    // the target has no CPU the jail lacked: nothing to widen
+    ATF_REQUIRE_EQ(repinNote("a", 7, 1001, {1, 2}, {0, 1}, r, ""),
+                   std::string("jail a (jid 7, uid 1001) was on CPUs 1-2 and is on 1 now (rootless.cpuset 0-1); "
+                               "1 process bound to other CPUs went with it"));
+  }
+  { // the same with no CPU of the list: the root set takes the list's
+    // CPUs first — a process is bound only within its jail's
+    FakeJailCpus k; k.root = {2}; k.bound[11] = {2}; k.bound[12] = {2};
+    auto r = repinJail({2}, {0, 1}, k.ops());
+    ATF_REQUIRE(r.done && r.now == S({0, 1}));
+    ATF_REQUIRE_EQ(r.rebound, 2u);
+    ATF_REQUIRE(k.root == S({0, 1}) && k.bound[11] == S({0, 1}) && k.bound[12] == S({0, 1}));
+    ATF_REQUIRE_EQ(k.jailSets, 3u);
+    ATF_REQUIRE(repinNote("a", 7, 1001, {2}, {0, 1}, r, "").find("2 processes bound to other CPUs went with it")
+                != std::string::npos);
+  }
+  { // a process forked meanwhile, bound as its parent was: once more
+    FakeJailCpus k; k.root = {1, 2}; k.bound[11] = {2}; k.forks = {13}; k.forkTo = {2};
+    auto r = repinJail({1, 2}, {0, 1}, k.ops());
+    ATF_REQUIRE(r.done && r.now == S({1}));
+    ATF_REQUIRE_EQ(r.rebound, 2u);
+    ATF_REQUIRE_EQ(k.lists, 2u);
+    ATF_REQUIRE(k.bound[13] == S({1}));
+  }
+  { // a process with one thread on CPU 1 and one on CPU 2 reads as one on
+    // all of the jail's: it is found at the second try
+    FakeJailCpus k; k.root = {1, 2}; k.unbound = {10}; k.bound[11] = {2}; k.apart = {11};
+    auto r = repinJail({1, 2}, {0, 1}, k.ops());
+    ATF_REQUIRE(r.done && r.now == S({1}));
+    ATF_REQUIRE_EQ(r.rebound, 2u);     // and the one that followed the root set with it
+    ATF_REQUIRE_EQ(k.jailSets, 3u);
+    ATF_REQUIRE(k.bound[11] == S({1}));
+  }
+  { // a cpuset of the jail's own making is no process's: the jail stays,
+    // after kRepinTries
+    FakeJailCpus k; k.root = {1, 2}; k.unbound = {10}; k.ownSet = {2};
+    auto r = repinJail({1, 2}, {0, 1}, k.ops());
+    ATF_REQUIRE(!r.done && r.err == EDEADLK && r.now == S({1, 2}) && r.target == S({1}));
+    ATF_REQUIRE(k.root == S({1, 2}));
+    ATF_REQUIRE_EQ(k.jailSets, 1u + kRepinTries);
+    ATF_REQUIRE_EQ(repinNote("a", 7, 1001, {1, 2}, {0, 1}, r, "Resource deadlock avoided"),
+                   std::string("warning: jail a (jid 7, uid 1001) stays on CPUs 1-2, outside rootless.cpuset 0-1: "
+                               "Resource deadlock avoided (something in it is bound to other CPUs: a cpuset of its "
+                               "own making, a child jail); it is held to the list once it is started again"));
+    // with no CPU of the list it has the list's beside its own by then
+    FakeJailCpus d; d.root = {2}; d.ownSet = {2};
+    r = repinJail({2}, {0, 1}, d.ops());
+    ATF_REQUIRE(!r.done && r.err == EDEADLK && r.now == S({0, 1, 2}));
+    ATF_REQUIRE(d.root == S({0, 1, 2}));
+    ATF_REQUIRE(repinNote("a", 7, 1001, {2}, {0, 1}, r, "x").find("stays on CPUs 0-2, outside") != std::string::npos);
+  }
+  { // a CPU of the list the host does not have (crated has warned of the
+    // list): no second try, nothing widened
+    FakeJailCpus k; k.root = {1, 2}; k.absent = {8}; k.bound[11] = {2};
+    auto r = repinJail({1, 2}, {8, 9}, k.ops());
+    ATF_REQUIRE(!r.done && r.err == EINVAL && r.now == S({1, 2}));
+    ATF_REQUIRE_EQ(k.jailSets, 1u);
+    ATF_REQUIRE_EQ(k.procSets, 0u);
+    ATF_REQUIRE_EQ(repinNote("a", 7, 1001, {1, 2}, {8, 9}, r, "Invalid argument"),
+                   std::string("warning: jail a (jid 7, uid 1001) stays on CPUs 1-2, outside rootless.cpuset 8-9: "
+                               "Invalid argument; it is held to the list once it is started again"));
+  }
+  { // the jail went meanwhile
+    FakeJailCpus k; k.root = {1, 2}; k.failSet = ESRCH;
+    auto r = repinJail({1, 2}, {0, 1}, k.ops());
+    ATF_REQUIRE(!r.done && r.err == ESRCH);
+    ATF_REQUIRE_EQ(k.jailSets, 1u);
+  }
+}
+
 ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, cpu_list_parse_and_refusal);   // 1.1.140
   ATF_ADD_TEST_CASE(tcs, children_max_of_parameters);   // 1.1.139
@@ -1779,4 +1963,5 @@ ATF_INIT_TEST_CASES(tcs) {
   ATF_ADD_TEST_CASE(tcs, exec_in_jail_validation);
   ATF_ADD_TEST_CASE(tcs, exec_in_jail_user_and_term_charsets);
   ATF_ADD_TEST_CASE(tcs, host_primitives_1141_validation);
+  ATF_ADD_TEST_CASE(tcs, cpuset_on_a_jail_that_is_there);   // 1.1.173
 }

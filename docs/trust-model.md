@@ -391,6 +391,12 @@ remain uid-blind; the gate runs ahead of them.
 > `set_jail_cpuset` with a CPU outside it. A jail's root cannot widen
 > its own jail's root set. Before, a tenant's jail ran on every CPU of
 > the host, and `set_jail_cpuset` put it on any of them.
+> Since 1.1.173 the list holds a tenant's jails that are there when
+> crated starts as well (made before the list was set, or under another
+> one): crated moves each to the CPUs it has of the list, or to the whole
+> list, and the processes in it that were bound elsewhere with it. A jail
+> with a cpuset of its own making or a child jail bound to the CPUs that
+> go keeps its CPUs until it is started again; the log warns of it.
 > Since 1.1.147 the host does not forward between tenants' jails through
 > the `network_pool` bridge: not from one jail on it to another by way of
 > the pool's gateway, and not between a NAT-mode jail and the bridge

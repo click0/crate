@@ -3593,6 +3593,63 @@ std::string setCpusetConfig(const std::string &list) {
          "): a per-user caller's create_jail fails until it is changed";
 }
 
+// 1.1.173: rootless.cpuset on the jails that are there when crated
+// starts. Whose a jail is the jid registry says (it is on disk, and
+// reconciled against the kernel before this).
+#ifdef __FreeBSD__
+namespace {
+
+// the CPUs of a jail's root set (CPU_WHICH_JAIL) or of a process's
+// threads together (CPU_WHICH_PID)
+bool cpusOf(int which, int id, std::set<unsigned> &out) {
+  cpuset_t mask;
+  CPU_ZERO(&mask);
+  if (::cpuset_getaffinity(CPU_LEVEL_WHICH, which, id, sizeof(mask), &mask) != 0) return false;
+  out.clear();
+  for (unsigned c = 0; c < PrivOpsPure::kCpuIdLimit && c < CPU_SETSIZE; c++)
+    if (CPU_ISSET(c, &mask)) out.insert(c);
+  return true;
+}
+
+// 0 or the errno
+int setCpusOf(int which, int id, const std::set<unsigned> &cpus) {
+  cpuset_t mask;
+  CPU_ZERO(&mask);
+  for (unsigned c : cpus)
+    if (c < CPU_SETSIZE) CPU_SET(c, &mask);
+  return ::cpuset_setaffinity(CPU_LEVEL_WHICH, which, id, sizeof(mask), &mask) == 0 ? 0 : errno;
+}
+
+} // namespace
+#endif
+
+std::vector<std::string> repinJails(bool rootlessPerUser) {
+  std::vector<std::string> notes;
+#ifdef __FreeBSD__
+  if (!rootlessPerUser || g_jailCpus.empty() || !g_jidOwnerRegistry) return notes;
+  for (const auto &[jid, entry] : g_jidOwnerRegistry->entries()) {
+    if (entry.uid == 0) continue;
+    const int j = (int)jid;
+    const auto jail = JailQuery::getJailByJid(j);
+    if (!jail || jail->dying || jail->name != entry.name) continue;
+    std::set<unsigned> current;
+    if (!cpusOf(CPU_WHICH_JAIL, j, current)) continue;
+    PrivOpsPure::CpuRepinOps ops;
+    ops.setJail  = [j](const std::set<unsigned> &cpus) { return setCpusOf(CPU_WHICH_JAIL, j, cpus); };
+    ops.pids     = [j]() { return JailQuery::pidsOf(j); };
+    ops.procCpus = [](int pid, std::set<unsigned> &cpus) { return cpusOf(CPU_WHICH_PID, pid, cpus); };
+    ops.setProc  = [](int pid, const std::set<unsigned> &cpus) { return setCpusOf(CPU_WHICH_PID, pid, cpus); };
+    const auto r = PrivOpsPure::repinJail(current, g_jailCpus, ops);
+    const auto note = PrivOpsPure::repinNote(entry.name, jid, entry.uid, current, g_jailCpus, r,
+                                             r.err != 0 ? std::string(::strerror(r.err)) : std::string());
+    if (!note.empty()) notes.push_back(note);
+  }
+#else
+  (void)rootlessPerUser;
+#endif
+  return notes;
+}
+
 void setPerUserAuthzConfig(const PerUserEnvPure::Config &cfg) {
   g_perUserAuthzCfg = cfg;
 }

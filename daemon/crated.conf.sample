@@ -277,6 +277,10 @@ log:
 ## set_jail_cpuset with a CPU outside it (403). Unset (the default): a
 ## jail runs on every CPU of the host. A CPU the host's jails cannot take
 ## is a warning at startup, and the caller's create_jail then fails.
+## 1.1.173: the jails of such callers that are there when crated starts
+## are held to it too: one outside the list goes to the CPUs it has of
+## the list, or to the whole list (the log names it). Removing the line
+## moves no jail.
 #
 # cpuset: "2-7"
 

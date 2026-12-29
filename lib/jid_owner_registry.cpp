@@ -208,6 +208,11 @@ size_t JidOwnerRegistry::size() const {
   return entries_.size();
 }
 
+JidOwnerRegistryPure::EntryMap JidOwnerRegistry::entries() const {
+  std::lock_guard<std::mutex> g(m_);
+  return entries_;
+}
+
 void JidOwnerRegistry::persistLocked_() const {
   // Atomic write: tmpfile + rename. A torn fsync of the tmp file is
   // fine — the live file is only swapped after the tmp is fully written.
