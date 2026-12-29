@@ -45,6 +45,23 @@ number that meant nothing (TODO §1 LOW from 1.1.171).**
   that kills itself, one the kernel kills for its CPU rlimit, and the
   first again with a stand-in for rctl(8) whose sigkill rule is reached
   and is not.
+- Checked in CI on FreeBSD 14.5, as root and as a user. Before:
+  `reproduced (exitwhy): kill-9-is-called-oom
+  the-kernels-kill-is-called-oom rctl-usage-is-called-oom
+  a-rule-not-reached-is-called-oom` — "killed by signal SIGKILL
+  (possible OOM)" for `kill -KILL $$` and for a command the kernel
+  killed, "OOM: killed by RCTL (memoryuse=268435456)" from root's crate
+  with the stand-in, and a rootless crate asking rctl(8) itself. With
+  it: `killed by SIGKILL`; `killed by SIGKILL; the kernel killed pid
+  3711 (sh): exceeded maximum CPU limit` (the kernel's line was `pid
+  3711 (sh), jid 29, uid 1001, was killed: exceeded maximum CPU
+  limit`); for the user `killed by SIGKILL; the jail's rctl rule
+  cputime:sigkill=2 is reached (it has used 3)` with the rule reached
+  and `killed by SIGKILL` with it not, crated asking rctl(8) as uid 0;
+  root's crate asked rctl(8) nothing, racct being off. Not run on
+  FreeBSD: a process killed for memory or swap (the same line of the
+  kernel's, another reason), a real rctl rule (racct is off in the VM),
+  root's crate with racct on.
 
 ## [1.1.173] — 2026-12-29
 
