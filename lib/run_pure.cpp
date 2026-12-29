@@ -6,12 +6,15 @@
 #include "name_limits.h"
 #include "warm_pure.h"
 #include "pathnames.h"   // 1.1.142: CRATE_PATH_JAIL (jailRemoveArgv)
+#include "lifecycle_pure.h"   // 1.1.174: rctlUsageOf, rctlAmount
 
 #include <paths.h>       // 1.1.142: _PATH_DEVNULL
 #include <sys/wait.h>    // 1.1.158: exitCodeOfWait
 
 #include <cctype>
+#include <csignal>    // 1.1.174: signalName
 #include <cstdlib>
+#include <cstring>
 #include <sstream>
 #include <string>
 
@@ -449,6 +452,142 @@ int exitCodeOfWait(int waitStatus) {
   if (WIFEXITED(waitStatus)) return WEXITSTATUS(waitStatus);
   if (WIFSIGNALED(waitStatus)) return 128 + WTERMSIG(waitStatus);
   return 1;
+}
+
+// --- 1.1.174: why the command ended ---
+
+std::string signalName(int sig) {
+  switch (sig) {
+  case SIGHUP:  return "SIGHUP";
+  case SIGINT:  return "SIGINT";
+  case SIGQUIT: return "SIGQUIT";
+  case SIGILL:  return "SIGILL";
+  case SIGTRAP: return "SIGTRAP";
+  case SIGABRT: return "SIGABRT";
+  case SIGFPE:  return "SIGFPE";
+  case SIGKILL: return "SIGKILL";
+  case SIGBUS:  return "SIGBUS";
+  case SIGSEGV: return "SIGSEGV";
+  case SIGSYS:  return "SIGSYS";
+  case SIGPIPE: return "SIGPIPE";
+  case SIGALRM: return "SIGALRM";
+  case SIGTERM: return "SIGTERM";
+  case SIGXCPU: return "SIGXCPU";
+  case SIGXFSZ: return "SIGXFSZ";
+  case SIGUSR1: return "SIGUSR1";
+  case SIGUSR2: return "SIGUSR2";
+  default:      return "";
+  }
+}
+
+namespace {
+
+// the decimal at s[i], digits only; i moves past it
+bool decimalAt(const std::string &s, size_t &i, unsigned long long &out) {
+  const size_t from = i;
+  out = 0;
+  for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; i++) {
+    if (out > 100000000000ULL) return false;
+    out = out * 10 + (unsigned)(s[i] - '0');
+  }
+  return i > from;
+}
+
+bool literalAt(const std::string &s, size_t &i, const char *lit) {
+  const size_t n = ::strlen(lit);
+  if (s.compare(i, n, lit) != 0) return false;
+  i += n;
+  return true;
+}
+
+} // namespace
+
+std::vector<KernelKill> kernelKillsOf(const std::string &msgbuf, int jid) {
+  std::vector<KernelKill> out;
+  std::istringstream is(msgbuf);
+  for (std::string line; std::getline(is, line);) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    // a process's name is its own to choose (19 characters of it): the
+    // line is read from its end, where the kernel's words are
+    static const char *const kKilled = ", was killed: ";
+    const auto killed = line.rfind(kKilled);
+    if (killed == std::string::npos) continue;
+    const auto tail = line.rfind("), jid ", killed);
+    if (tail == std::string::npos) continue;
+    size_t i = tail + 1;   // past the ")"
+    unsigned long long j = 0, uid = 0, pid = 0;
+    if (!literalAt(line, i, ", jid ") || !decimalAt(line, i, j) || !literalAt(line, i, ", uid ")
+        || !decimalAt(line, i, uid) || i != killed)
+      continue;
+    if (jid < 0 || j != (unsigned long long)jid) continue;
+    const auto head = line.find("pid ");
+    if (head == std::string::npos || head > tail) continue;
+    i = head + 4;
+    if (!decimalAt(line, i, pid) || !literalAt(line, i, " (") || i > tail) continue;
+    KernelKill k;
+    k.pid = (unsigned)pid;
+    k.comm = line.substr(i, tail - i);
+    k.why = line.substr(killed + ::strlen(kKilled));
+    if (k.why.empty()) continue;
+    out.push_back(k);
+  }
+  return out;
+}
+
+std::string sigkillRuleReached(const std::string &rules, const std::string &usage) {
+  const auto used = LifecyclePure::rctlUsageOf(usage);
+  std::istringstream is(rules);
+  for (std::string line; std::getline(is, line);) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    // subject:id:resource:action=amount[/per]
+    const auto eq = line.rfind('=');
+    if (eq == std::string::npos) continue;
+    const auto actionAt = line.rfind(':', eq);
+    if (actionAt == std::string::npos || actionAt == 0) continue;
+    const auto resourceAt = line.rfind(':', actionAt - 1);
+    if (resourceAt == std::string::npos) continue;
+    if (line.substr(actionAt + 1, eq - actionAt - 1) != "sigkill") continue;
+    const std::string resource = line.substr(resourceAt + 1, actionAt - resourceAt - 1);
+    std::string amount = line.substr(eq + 1);
+    if (const auto per = amount.find('/'); per != std::string::npos) amount.resize(per);
+    const auto u = used.find(resource);
+    uint64_t limit = 0, use = 0;
+    if (u == used.end() || !LifecyclePure::rctlAmount(amount, limit) || !LifecyclePure::rctlAmount(u->second, use))
+      continue;
+    if (use >= limit)
+      return resource + ":sigkill=" + amount + " is reached (it has used " + u->second + ")";
+  }
+  return "";
+}
+
+bool exitWantsEvidence(int waitStatus) {
+  if (WIFSIGNALED(waitStatus)) return WTERMSIG(waitStatus) == SIGKILL;
+  return WIFEXITED(waitStatus) && WEXITSTATUS(waitStatus) == 128 + SIGKILL;
+}
+
+std::string exitReasonOf(int waitStatus, const ExitEvidence &ev) {
+  std::string reason;
+  if (WIFSIGNALED(waitStatus)) {
+    const int sig = WTERMSIG(waitStatus);
+    const std::string name = signalName(sig);
+    reason = name.empty() ? "killed by signal " + std::to_string(sig) : "killed by " + name;
+  } else if (WIFEXITED(waitStatus)) {
+    if (WEXITSTATUS(waitStatus) == 0) return "exited normally";
+    reason = "exited with code " + std::to_string(WEXITSTATUS(waitStatus));
+  } else {
+    return "ended (wait status " + std::to_string(waitStatus) + ")";
+  }
+  if (!exitWantsEvidence(waitStatus)) return reason;
+  if (!ev.kernelKills.empty()) {
+    const auto &k = ev.kernelKills.front();
+    reason += "; the kernel killed pid " + std::to_string(k.pid) + " (" + k.comm + ")";
+    if (ev.kernelKills.size() > 1)
+      reason += " and " + std::to_string(ev.kernelKills.size() - 1) + " more of the jail's";
+    return reason + ": " + k.why;
+  }
+  if (const auto rule = sigkillRuleReached(ev.rctlRules, ev.rctlUsage); !rule.empty())
+    return reason + "; the jail's rctl rule " + rule;
+  return reason;
 }
 
 std::vector<std::string> healthcheckArgv(const std::string &test, unsigned timeoutSec) {

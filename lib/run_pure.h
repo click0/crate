@@ -279,6 +279,51 @@ bool runTimedOut(unsigned seconds, int exitCode, double tookSeconds);
 // give it: 128 + N after signal N. `crate run` gave 1 for every signal.
 int exitCodeOfWait(int waitStatus);
 
+// --- 1.1.174: why the command ended ---
+//
+// The reason `crate run` gives (the exited status event, the end line of
+// the console log). After any SIGKILL it said "possible OOM", and with an
+// answer from rctl(8) "OOM: killed by RCTL (memoryuse=N)": memoryuse is in
+// every answer, N was what the jail used after the process had died, and a
+// deny rule kills nothing. It says what it can show.
+
+// "SIGKILL" for 9; "" for a signal without a name here
+std::string signalName(int sig);
+
+// A process the kernel killed itself, as it logs it (kern_sig.c killproc:
+// out of memory or swap, the CPU rlimit):
+//   pid 1234 (stress), jid 7, uid 0, was killed: failed to reclaim memory
+struct KernelKill {
+  unsigned    pid = 0;
+  std::string comm;
+  std::string why;
+};
+// Those lines of the kernel's message buffer that are about the jail `jid`,
+// in their order. A line may have a priority ("<3>") or a time before it.
+std::vector<KernelKill> kernelKillsOf(const std::string &msgbuf, int jid);
+
+// A sigkill rule of the jail whose resource is at or over its amount:
+// "cputime:sigkill=2 is reached (it has used 3)", "" for none. `rules` is
+// `rctl <subject>` or `rctl -h <subject>`, `usage` `rctl -u <subject>`.
+// The use is the jail's now: for what does not fall back when a process
+// dies (cputime, wallclock) that is the use the rule saw.
+std::string sigkillRuleReached(const std::string &rules, const std::string &usage);
+
+// What there is to show for a SIGKILL
+struct ExitEvidence {
+  std::vector<KernelKill> kernelKills;   // the kernel's lines about the jail since the command started
+  std::string rctlRules;                 // "" when not read
+  std::string rctlUsage;
+};
+// Killed by SIGKILL, or ended with 137 — what sh(1) and timeout(1) end
+// with after a command of theirs was: only then is the evidence looked for
+bool exitWantsEvidence(int waitStatus);
+// "exited normally", "exited with code 3", "killed by SIGTERM", "killed by
+// signal 33"; after a SIGKILL with evidence "killed by SIGKILL; the kernel
+// killed pid 1234 (stress): failed to reclaim memory" or "...; the jail's
+// rctl rule cputime:sigkill=2 is reached (it has used 3)".
+std::string exitReasonOf(int waitStatus, const ExitEvidence &evidence);
+
 // 1.1.106: the healthcheck. One probe is `/bin/sh -c <test>` behind
 // runTimeoutPrefix(timeoutSec) — the bare `timeout N` before it had no
 // -k, so a probe that ignored TERM held the check forever.

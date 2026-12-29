@@ -5,6 +5,7 @@
 #include "args.h"
 #include "commands.h"
 #include "jail_query.h"
+#include "host_read.h"      // 1.1.174: rctlTextOf, out of this file
 #include "lifecycle_pure.h"
 #include "pathnames.h"
 #include "privops_client.h"
@@ -62,46 +63,6 @@ static unsigned long long safeStoull(const std::string &s) {
 // humanBytes moved to lib/lifecycle_pure.cpp
 using LifecyclePure::humanBytes;
 
-// 1.1.171: what rctl(8) says of the jail — its usage, or (limits) its
-// rules. Root asks rctl(8); anyone else asks crated, which answers for the
-// caller's own jails (query_jail_rctl, as crate top / inspect do): the
-// kernel lets only root read them (PRIV_RCTL_GET_RACCT,
-// PRIV_RCTL_GET_RULES), and stats ran rctl(8) whoever it was — a rootless
-// caller got a row of zeros under "RCTL not available
-// (kern.racct.enable=1?)". False with the reason in `why`.
-static bool rctlTextOf(const JailQuery::JailInfo &jail, bool limits, std::string &out, std::string &why) {
-  const bool root = ::geteuid() == 0;
-  const std::string sock = root ? std::string() : PrivOpsClient::detectSocketPath();
-  try {
-    if (!sock.empty()) {
-      auto resp = PrivOpsClient::sendRequest(sock,
-          PrivOpsClient::buildQueryJailRctl((unsigned)jail.jid, limits));
-      if (!resp.transportError.empty()) {
-        why = "crated: " + resp.transportError;
-        return false;
-      }
-      if (resp.status >= 400) {
-        why = "crated refused (status " + std::to_string(resp.status) + "): " + resp.body;
-        return false;
-      }
-      if (PrivOpsWirePure::extractStringField(resp.body, "output", out) != PrivOpsWirePure::kPresent)
-        out.clear();
-      return true;
-    }
-    // by the jail's name, the key of its rules and usage (1.1.141)
-    const std::string subject = RetunePure::jailSubjectOf(jail.name, jail.jid);
-    out = limits
-      ? Util::execCommandGetOutput({CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ subject},
-                                   "query RCTL limits")
-      : Util::execCommandGetOutput({CRATE_PATH_RCTL, "-u", subject}, "query RCTL usage");
-    return true;
-  } catch (const std::exception &) {
-    why = root ? "rctl(8) failed (kern.racct.enable=1?)"
-               : "only root reads a jail's rctl usage, and crated's privops socket is not there";
-    return false;
-  }
-}
-
 // The byte counters of an interface of the host, as netstat(1) has them
 // (1.1.172: out of statsCrate). False when it tells none.
 static bool hostIfaceBytes(const std::string &hostIface, uint64_t &ibytes, uint64_t &obytes) {
@@ -130,13 +91,13 @@ bool statsCrate(const Args &args) {
     return false;
   }
 
-  // RCTL usage and limits (1.1.171: rctlTextOf, LifecyclePure's readers)
+  // RCTL usage and limits (1.1.171: HostRead::rctlTextOf, LifecyclePure's readers)
   std::map<std::string, std::string> usage, limits;
   {
     std::string text, why;
-    if (rctlTextOf(*jail, /*limits=*/false, text, why)) {
+    if (HostRead::rctlTextOf(jail->name, jail->jid, /*limits=*/false, text, why)) {
       usage = LifecyclePure::rctlUsageOf(text);
-      if (rctlTextOf(*jail, /*limits=*/true, text, why))
+      if (HostRead::rctlTextOf(jail->name, jail->jid, /*limits=*/true, text, why))
         limits = LifecyclePure::rctlLimitsOf(text);
     } else {
       std::cerr << rang::fg::yellow << "warning: cannot read the jail's rctl usage: " << why

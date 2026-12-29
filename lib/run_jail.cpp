@@ -6,6 +6,7 @@
 #include "run_pure.h"   // 1.1.64: kDedicatedRunUser
 #include "privacy_pure.h"   // 1.1.67: host.hostuuid / host.hostid
 #include "jail_query.h"
+#include "host_read.h"   // 1.1.174: rctl(8) and the kernel's messages, for the exit reason
 #include "privops_client.h"
 #include "spec.h"
 #include "zfs_ops.h"
@@ -30,6 +31,7 @@ extern "C" {
 #include <sys/wait.h>
 #include <signal.h>
 
+#include <cstddef>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -345,108 +347,58 @@ RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress) {
 }
 
 // ---------------------------------------------------------------------------
-// Future: devd integration for real-time OOM notifications
+// Why the command ended
 // ---------------------------------------------------------------------------
-// The current OOM / RCTL detection in diagnoseExitReason(), isOomKill(), and
-// wasKilledByRctl() is *post-mortem*: we inspect exit status and RCTL usage
-// after the process has already died.
+// 1.1.174: what can be shown, and no more (RunPure::exitReasonOf). After
+// any SIGKILL this said "possible OOM", and with an answer from rctl(8)
+// "OOM: killed by RCTL (memoryuse=N)": it looked for "memoryuse=" in
+// `rctl -u`, which is in every answer, N was what the jail used after the
+// process had died, and a deny rule kills nothing. A rootless caller ran
+// rctl(8) itself, which the kernel refuses it. isOomKill and
+// wasKilledByRctl, which nothing called, said the same of every SIGKILL
+// and are gone.
 //
-// FreeBSD's devd(8) can deliver real-time RCTL notifications.  A rule like:
-//
-//   notify 100 {
-//       match "system"   "RCTL";
-//       match "subsystem" "rule";
-//       match "type"      "matched";
-//       action "/usr/local/libexec/crate-rctl-handler $jail $rule";
-//   };
-//
-// would let crated react *before* the kernel sends SIGKILL, e.g. to:
-//   - log a warning when usage crosses a soft threshold
-//   - trigger a graceful shutdown instead of an abrupt kill
-//   - emit a container event on the metrics / event bus
-//
-// Implementation steps (not yet done):
-//   1. Ship a devd.conf(5) snippet in /usr/local/etc/devd/crate-rctl.conf
-//   2. Write a small helper (crate-rctl-handler) that notifies crated via
-//      its Unix-domain socket or writes to a shared event queue.
-//   3. crated watches the queue and maps RCTL events to container names.
-//
-// Until then, all detection is post-mortem only.
+// What there is: the kernel's own line about a process of the jail that it
+// killed (out of memory or swap, the CPU rlimit), and a sigkill rule of the
+// jail that is reached — crate's cputime and wallclock limits are such
+// rules (1.1.102). Both are read after the fact. devd(8) has rctl's events
+// as they happen ("system RCTL", for a rule with the devctl action); crate
+// makes no such rule.
 // ---------------------------------------------------------------------------
 
-// Diagnose the cause of container death based on exit status and RCTL state.
-// Returns a human-readable reason string.
-std::string diagnoseExitReason(int jid, int exitStatus) {
+// How many lines the kernel has about processes it killed in the jail:
+// asked before the command starts, so that only later ones count (the
+// buffer outlives a reboot, and a jid comes again after one).
+size_t kernelKillsNow(int jid) {
+  return RunPure::kernelKillsOf(HostRead::kernelMessages(), jid).size();
+}
 
-  // SIGKILL (signal 9) with exit status 137 typically indicates OOM
-  if (WIFSIGNALED(exitStatus) && WTERMSIG(exitStatus) == SIGKILL) {
-    // Check RCTL usage to determine if it was memory-related
-    try {
-      auto usage = Util::execCommandGetOutput(
-        {CRATE_PATH_RCTL, "-u", JailQuery::rctlSubjectOfJid(jid)}, "check RCTL usage");   // 1.1.141: by name
-
-      // Look for memory limits that were hit
-      for (auto &resource : {"memoryuse", "vmemoryuse", "swapuse"}) {
-        auto pos = usage.find(resource);
-        if (pos != std::string::npos) {
-          auto valueStart = usage.find('=', pos);
-          if (valueStart != std::string::npos) {
-            auto valueEnd = usage.find('\n', valueStart);
-            auto value = usage.substr(valueStart + 1,
-                                       valueEnd - valueStart - 1);
-            return STR("OOM: killed by RCTL (" << resource << "=" << value << ")");
-          }
-        }
+std::string diagnoseExitReason(int jid, int exitStatus, size_t kernelKillsBefore) {
+  RunPure::ExitEvidence ev;
+  if (RunPure::exitWantsEvidence(exitStatus)) {
+    const auto kills = RunPure::kernelKillsOf(HostRead::kernelMessages(), jid);
+    // fewer than before: the buffer has wrapped, and which are new is not told
+    if (kills.size() > kernelKillsBefore)
+      ev.kernelKills.assign(kills.begin() + (std::ptrdiff_t)kernelKillsBefore, kills.end());
+    // Root asks rctl(8) only where racct is on: off, rctl(8) fails for
+    // every jail and says so on the terminal. Anyone else asks crated.
+    bool ask = true;
+    if (::geteuid() == 0) {
+      try { ask = Util::getSysctlInt("kern.racct.enable") == 1; } catch (...) { ask = false; }
+    }
+    if (ev.kernelKills.empty() && ask) {
+      // the rules first: a jail without limits has none, and its use is not asked for
+      const auto jail = JailQuery::getJailByJid(jid);
+      std::string rules, usage, why;
+      if (jail && HostRead::rctlTextOf(jail->name, jid, /*limits=*/true, rules, why)
+          && rules.find(":sigkill=") != std::string::npos
+          && HostRead::rctlTextOf(jail->name, jid, /*limits=*/false, usage, why)) {
+        ev.rctlRules = rules;
+        ev.rctlUsage = usage;
       }
-    } catch (...) {}
-
-    return "killed by signal SIGKILL (possible OOM)";
+    }
   }
-
-  if (WIFSIGNALED(exitStatus))
-    return STR("killed by signal " << WTERMSIG(exitStatus));
-
-  if (WIFEXITED(exitStatus) && WEXITSTATUS(exitStatus) != 0)
-    return STR("exited with code " << WEXITSTATUS(exitStatus));
-
-  return "exited normally";
-}
-
-// Check whether the container was killed due to an out-of-memory condition.
-// This is used by restart policies to decide whether a restart is appropriate
-// (e.g. an OOM kill may warrant a restart while a clean exit does not).
-bool isOomKill(int exitStatus) {
-  // OOM manifests as SIGKILL.  We cannot distinguish a user-sent SIGKILL from
-  // a kernel/RCTL OOM kill based on the signal alone, but SIGKILL + exit
-  // status 137 (128 + 9) is the conventional OOM indicator on FreeBSD/Linux.
-  if (WIFSIGNALED(exitStatus) && WTERMSIG(exitStatus) == SIGKILL)
-    return true;
-  if (WIFEXITED(exitStatus) && WEXITSTATUS(exitStatus) == 137)
-    return true;
-  return false;
-}
-
-// Check whether the container was killed by an RCTL resource limit.
-// Combines the SIGKILL signal check with an RCTL usage query to confirm that
-// a resource limit was in effect at the time of death.
-bool wasKilledByRctl(int jid, int exitStatus) {
-  // Must have been killed by SIGKILL to be an RCTL-enforced kill
-  if (!(WIFSIGNALED(exitStatus) && WTERMSIG(exitStatus) == SIGKILL))
-    return false;
-
-  // Query RCTL to see if any deny rules exist for this jail
-  // (1.1.141: by its name, the key of its rules)
-  try {
-    auto listing = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, /* 1.1.102: no -l (process subjects only) */ JailQuery::rctlSubjectOfJid(jid)},
-      "check RCTL rules");
-    // If there are deny rules, RCTL likely caused the kill. 1.1.102:
-    // cputime / wallclock limits are sigkill rules, and kill outright.
-    return listing.find(":deny=") != std::string::npos
-        || listing.find(":sigkill=") != std::string::npos;
-  } catch (...) {
-    return false;
-  }
+  return RunPure::exitReasonOf(exitStatus, ev);
 }
 
 // Return current RCTL usage of |resource| for jail |jid| as a percentage

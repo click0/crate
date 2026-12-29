@@ -3001,6 +3001,9 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   runScript("run:before-execute");
   int returnCode = 0;
   std::string exitReason = "exited normally";
+  // 1.1.174: the kernel's lines about processes it killed in this jail
+  // so far — none of them is about this command
+  const size_t kernelKillsBefore = RunJail::kernelKillsNow(jid);
   bool timedOut = false;
   if (!spec.runCmdExecutable.empty()) {
     LOG("running the command in jail: env=" << jailEnv)
@@ -3014,16 +3017,14 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     int st = runInJailLogged({"/bin/sh", "-c", innerCmd}, "run command in jail");
     returnCode = RunPure::exitCodeOfWait(st);   // 1.1.158: 128+N after a signal
     timedOut = WIFEXITED(st) && RunPure::runTimedOut(spec.runTimeoutSec, returnCode, commandTook);
-    // 0.8.28: surface OOM / RCTL / signal context to the operator
-    // log so they don't have to correlate exit codes with rctl(8)
-    // by hand. diagnoseExitReason returns "exited normally" for
-    // clean exits — only log when something interesting happened.
+    // 0.8.28: say why the command ended, beside its exit code.
+    // 1.1.174: as far as it can be shown (RunJail::diagnoseExitReason).
     if (timedOut) {
       exitReason = STR("timed out after " << spec.runTimeoutSec << " s (run/timeout)");
       std::cerr << rang::fg::yellow << "run/timeout: the command was killed after "
                 << spec.runTimeoutSec << " s" << rang::style::reset << std::endl;
     } else if (returnCode != 0) {
-      exitReason = RunJail::diagnoseExitReason(jid, st);
+      exitReason = RunJail::diagnoseExitReason(jid, st, kernelKillsBefore);
       LOG("command has finished in jail: returnCode=" << returnCode << " (" << exitReason << ")")
     } else {
       LOG("command has finished in jail: returnCode=" << returnCode)
@@ -3080,16 +3081,12 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
       int st = runInJailLogged(cmd, "run service command in jail");
       returnCode = RunPure::exitCodeOfWait(st);   // 1.1.158: 128+N after a signal
       timedOut = WIFEXITED(st) && RunPure::runTimedOut(spec.runTimeoutSec, returnCode, commandTook);
-      // 0.8.28: same OOM / RCTL diagnosis hook as the
-      // executable-mode path above. Service-only crates are MORE
-      // likely to hit RCTL (memoryuse caps trip after weeks of
-      // accumulating cache); the diagnosis line saves operators
-      // a syslog dive.
+      // 0.8.28: the same reason as for a command above
       if (timedOut) {
         exitReason = STR("timed out after " << spec.runTimeoutSec << " s (run/timeout)");
         LOG("run/timeout: the service-only container reached its time limit")
       } else if (returnCode != 0) {
-        exitReason = RunJail::diagnoseExitReason(jid, st);
+        exitReason = RunJail::diagnoseExitReason(jid, st, kernelKillsBefore);
         LOG("service command has finished in jail: returnCode=" << returnCode
             << " (" << exitReason << ")")
       }

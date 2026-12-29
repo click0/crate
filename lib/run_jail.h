@@ -54,14 +54,14 @@ void removeJail(const JailInfo &info);
 // Apply RCTL resource limits (with verification), returns cleanup callback
 RunAtEnd applyRctlLimits(const Spec &spec, int jid, bool logProgress);
 
-// Diagnose cause of container death (OOM, signal, exit code)
-std::string diagnoseExitReason(int jid, int exitStatus);
-
-// Return true if the exit status indicates an OOM kill (for restart policies)
-bool isOomKill(int exitStatus);
-
-// Return true if the container was killed by an RCTL resource limit
-bool wasKilledByRctl(int jid, int exitStatus);
+// 1.1.174: why the command ended, as far as it can be shown
+// (RunPure::exitReasonOf): its exit code or signal, and after a SIGKILL the
+// kernel's own line about a process of the jail it killed, or a sigkill
+// rule of the jail that is reached. kernelKillsNow() is asked before the
+// command starts; diagnoseExitReason() counts only the kernel's lines past
+// that many.
+size_t kernelKillsNow(int jid);
+std::string diagnoseExitReason(int jid, int exitStatus, size_t kernelKillsBefore);
 
 // Return RCTL usage of a resource as a percentage of its limit (0-100),
 // or -1 if no limit is set.  Enables memory pressure monitoring.
