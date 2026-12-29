@@ -342,12 +342,13 @@ PrivOpsNvPure::FieldMap buildFlushPfAnchor(const std::string &anchor) {
   };
 }
 
-PrivOpsNvPure::FieldMap buildQueryJailRctl(unsigned jid, bool limits) {
+PrivOpsNvPure::FieldMap buildQueryJailRctl(unsigned jid, bool limits, bool exact) {
   PrivOpsNvPure::FieldMap m = {
     {"verb", "query_jail_rctl"},
     {"jid", std::to_string(jid)},
   };
   if (limits) m["limits"] = "true";   // 1.1.41
+  if (limits && exact) m["exact"] = "true";   // 1.1.175
   return m;
 }
 

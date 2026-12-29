@@ -169,7 +169,9 @@ PrivOpsNvPure::FieldMap buildFlushPfAnchor(const std::string &anchor);
 // raw rctl text in the `output` field for client-side parsing.
 // 1.1.41: `limits` = true asks for the rules (`rctl -h`) instead of
 // the usage counters (`rctl -u`); omitted from the map when false.
-PrivOpsNvPure::FieldMap buildQueryJailRctl(unsigned jid, bool limits = false);
+// 1.1.175: `exact` — with `limits`, the amounts in full, not as `rctl -h`
+// rounds them
+PrivOpsNvPure::FieldMap buildQueryJailRctl(unsigned jid, bool limits = false, bool exact = false);
 
 // 1.1.41: host-side primitives.
 PrivOpsNvPure::FieldMap buildSetIfaceMac(const std::string &ifname,

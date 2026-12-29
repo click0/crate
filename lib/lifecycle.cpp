@@ -149,7 +149,9 @@ bool statsCrate(const Args &args) {
 
   // Table output
   auto memUsed = usage.count("memoryuse") ? safeStoull(usage["memoryuse"]) : 0ULL;
-  auto memLimit = limits.count("memoryuse") ? limits["memoryuse"] : "-";
+  // 1.1.175: as MEM beside it. It was the amount as it came: 536870912
+  // for root, "512M" for a rootless caller (crated's `rctl -h`)
+  auto memLimit = limits.count("memoryuse") ? LifecyclePure::limitBytes(limits["memoryuse"]) : std::string("-");
   auto cpuPct = usage.count("pcpu") ? usage["pcpu"] : "0";
   auto procs = usage.count("maxproc") ? usage["maxproc"] : "0";
   auto procLimit = limits.count("maxproc") ? limits["maxproc"] : "-";

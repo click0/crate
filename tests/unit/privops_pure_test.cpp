@@ -970,6 +970,14 @@ ATF_TEST_CASE_BODY(query_jail_rctl_minimal) {
   r.jid = 999999;   // highest valid
   ATF_REQUIRE_EQ(validateQueryJailRctl(r), std::string());
 
+  // 1.1.175: exact is of the rules; the usage has one form
+  r.limits = true;
+  r.exact = true;
+  ATF_REQUIRE_EQ(validateQueryJailRctl(r), std::string());
+  r.limits = false;
+  ATF_REQUIRE_EQ(validateQueryJailRctl(r), std::string("exact: only with limits"));
+  r.exact = false;
+
   // jid=0 — invalid (jail(8) starts at jid=1)
   r.jid = 0;
   ATF_REQUIRE(!validateQueryJailRctl(r).empty());

@@ -1106,9 +1106,13 @@ DispatchResult handleQueryJailRctl(const PrivOpsPure::QueryJailRctlReq &r) {
   try {
     // 1.1.41: `limits` -> the rules that apply (`rctl -h`, what
     // `crate info` prints); default -> usage counters (`rctl -u`).
-    output = Util::execCommandGetOutput(
-      {CRATE_PATH_RCTL, r.limits ? "-h" : "-u", subject},
-      "privops query_jail_rctl");
+    // 1.1.175: `limits` with `exact` -> the rules with their amounts in
+    // full (`rctl <subject>`): -h rounds, and `crate stats` counts.
+    std::vector<std::string> argv = {CRATE_PATH_RCTL};
+    if (!r.limits) argv.push_back("-u");
+    else if (!r.exact) argv.push_back("-h");
+    argv.push_back(subject);
+    output = Util::execCommandGetOutput(argv, "privops query_jail_rctl");
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("rctl_failed", e.what())};
   }

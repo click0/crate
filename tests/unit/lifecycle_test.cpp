@@ -143,6 +143,20 @@ ATF_TEST_CASE_BODY(rctl_output_read_for_stats)
 	ATF_REQUIRE_EQ(rctlPercent("", "100"), -1);
 	ATF_REQUIRE_EQ(rctlPercent("7", "lots"), -1);
 	ATF_REQUIRE_EQ(rctlPercent("18446744073709551615", "1"), 1000000);   // capped, no overflow
+
+	// 1.1.175: the percentage is of the limit, not of what rctl -h makes
+	// of it: 1127000000 is "1.0G" there, and 1100000000 of it read as 102%
+	ATF_REQUIRE_EQ(rctlPercent("1100000000", "1127000000"), 97);
+	ATF_REQUIRE_EQ(rctlPercent("1100000000", "1.0G"), 102);
+	// and a limit in a column reads as the use beside it does, whichever
+	// way it came
+	ATF_REQUIRE_EQ(limitBytes("536870912"), std::string("512.0M"));
+	ATF_REQUIRE_EQ(limitBytes("512M"), std::string("512.0M"));
+	ATF_REQUIRE_EQ(limitBytes("1127000000"), std::string("1.0G"));
+	ATF_REQUIRE_EQ(limitBytes("17179869184"), std::string("16.0G"));
+	ATF_REQUIRE_EQ(limitBytes("100"), std::string("100B"));
+	ATF_REQUIRE_EQ(limitBytes("lots"), std::string("lots"));
+	ATF_REQUIRE_EQ(limitBytes(""), std::string());
 }
 
 // 1.1.172: the table of `netstat -I <iface> -b -n`, by the header's columns

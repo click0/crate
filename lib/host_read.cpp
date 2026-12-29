@@ -24,7 +24,7 @@ bool rctlTextOf(const std::string &jailName, int jid, bool limits, std::string &
   try {
     if (!sock.empty()) {
       auto resp = PrivOpsClient::sendRequest(sock,
-          PrivOpsClient::buildQueryJailRctl((unsigned)jid, limits));
+          PrivOpsClient::buildQueryJailRctl((unsigned)jid, limits, /*exact=*/limits));   // 1.1.175
       if (!resp.transportError.empty()) {
         why = "crated: " + resp.transportError;
         return false;

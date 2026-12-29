@@ -198,6 +198,11 @@ int rctlPercent(const std::string &usage, const std::string &limit) {
   return pct > 1000000 ? 1000000 : (int)pct;
 }
 
+std::string limitBytes(const std::string &limit) {
+  uint64_t amount = 0;
+  return rctlAmount(limit, amount) ? humanBytes(amount) : limit;
+}
+
 std::string humanBytes(uint64_t bytes) {
   if (bytes >= (1ULL << 30))
     return LP_STR(std::fixed << std::setprecision(1)

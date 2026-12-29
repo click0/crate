@@ -48,5 +48,9 @@ bool rctlAmount(const std::string &s, uint64_t &out);
 // usage as a percentage of the limit; -1 when either is not an amount or
 // the limit is 0
 int rctlPercent(const std::string &usage, const std::string &limit);
+// 1.1.175: a limit in bytes for a column, as humanBytes writes the use
+// beside it ("512.0M" for 536870912 and for "512M"); as given when it is
+// not an amount
+std::string limitBytes(const std::string &limit);
 
 }

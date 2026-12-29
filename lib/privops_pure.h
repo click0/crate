@@ -484,6 +484,12 @@ struct QueryJailRctlReq {
   // what inspect/top read); true -> `rctl -h jail:<name>` (the rules
   // that apply, what `crate info` prints). Optional on the wire.
   bool     limits = false;
+  // 1.1.175: with `limits`, the rules with their amounts in full
+  // (`rctl jail:<name>`) — what `crate stats` and crate run's exit reason
+  // count with. `rctl -h` rounds: "977K" for 1000000, "1.0G" for
+  // 1127000000. Optional on the wire; a crated before 1.1.175 does not
+  // know it and answers as for `limits` alone.
+  bool     exact = false;
 };
 
 // 1.1.41: host-side MAC change. `mac` is required here (the empty =

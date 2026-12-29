@@ -386,6 +386,16 @@ ATF_TEST_CASE_BODY(builders_1141_round_trip) {
     PrivOpsPure::QueryJailRctlReq r;
     ATF_REQUIRE_EQ(PrivOpsNvPure::parseQueryJailRctl(m2, r), std::string());
     ATF_REQUIRE(r.limits);
+    // 1.1.175: exact goes with limits only; without it the request is as before
+    ATF_REQUIRE(!r.exact);
+    ATF_REQUIRE(m2.find("exact") == m2.end());
+    auto m3 = PrivOpsClient::buildQueryJailRctl(42, true, true);
+    PrivOpsPure::QueryJailRctlReq r3;
+    ATF_REQUIRE_EQ(PrivOpsNvPure::parseQueryJailRctl(m3, r3), std::string());
+    ATF_REQUIRE(r3.limits && r3.exact);
+    ATF_REQUIRE_EQ(PrivOpsPure::validateQueryJailRctl(r3), std::string());
+    auto m4 = PrivOpsClient::buildQueryJailRctl(42, false, true);
+    ATF_REQUIRE(m4.find("exact") == m4.end() && m4.find("limits") == m4.end());
   }
 }
 

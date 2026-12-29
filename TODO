@@ -103,14 +103,13 @@ The bhyve/VM track is in TODO2.
   whose rctl(8) then fails (one refused request per SIGKILL). The rule
   path is checked in CI with a stand-in for rctl(8), the kernel's line
   with the CPU rlimit — no process was killed for memory there.
-* (LOW, left open by 1.1.171) `crate stats` of a rootless jail gets its
-  limits from crated as `rctl -h` prints them (query_jail_rctl,
-  limits=true): rounded ("977K" for 1000000), so the MEM LIM column and
-  the percentage of --rctl-pressure are off by that rounding, and the
-  column reads "512M" for a rootless caller and 536870912 for root. An
-  exact answer needs a field on the verb. Checked in CI with a stand-in
-  for rctl(8) only: racct is a boot-time tunable and is off in the VM.
-  RunJail::getRctlUsagePercent is left without a caller.
+* (LOW, left open by 1.1.175) `crate stats` and rctl: `crate stats -j`
+  has the usage and no limits; PID LIM and the other columns are as
+  rctl prints them; a crate newer than its crated still gets the rules
+  rounded (the daemon does not know `exact`), and nothing says so.
+  Checked in CI with a stand-in for rctl(8) only: racct is a boot-time
+  tunable and is off in the VM. RunJail::getRctlUsagePercent is left
+  without a caller.
 * (LOW, left open by 1.1.139) rctl_umbrella caps each jail of a tenant,
   not its total: that is rootless.quotas.jails times the cap. A total
   keyed on something a tenant cannot leave would put its jails under a

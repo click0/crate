@@ -14,8 +14,10 @@ namespace HostRead {
 // rules. Root asks rctl(8), by the jail's name (the key of its rules and
 // usage, 1.1.141); anyone else asks crated, which answers for the caller's
 // own jails (query_jail_rctl, as crate top / inspect do): the kernel lets
-// only root read them (PRIV_RCTL_GET_RACCT, PRIV_RCTL_GET_RULES). From
-// crated the rules come as `rctl -h` prints them ("512M"). False with the
+// only root read them (PRIV_RCTL_GET_RACCT, PRIV_RCTL_GET_RULES).
+// 1.1.175: crated is asked for the rules with their amounts in full, as
+// root reads them; a crated before 1.1.175 gives them as `rctl -h` prints
+// them ("512M", rounded), which the readers take too. False with the
 // reason in `why`.
 bool rctlTextOf(const std::string &jailName, int jid, bool limits, std::string &out, std::string &why);
 

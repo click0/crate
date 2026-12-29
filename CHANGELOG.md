@@ -6,6 +6,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.175] — 2026-12-29
+
+**`crate stats` of one's own jail reads its limits in full, not as
+`rctl -h` rounds them: the percentages were of the rounded limit, and
+MEM LIM read differently for root and for the owner (TODO §1 LOW from
+1.1.171).**
+
+- A rootless `crate stats` gets the jail's rules from crated
+  (`query_jail_rctl` with `limits`), which gave them as `rctl -h`
+  prints them: "977K" for 1000000, "1.0G" for 1127000000. Under
+  `--rctl-pressure` a use of 1100000000 of that limit read as 102%.
+- `query_jail_rctl` takes `exact` beside `limits`: the rules with their
+  amounts in full (`rctl jail:<name>`). `crate stats` and the reason a
+  run ended ask with it; `crate info`, which prints the rules for a
+  person, asks as before. The owner check of the verb is the same, and
+  so is what it tells: the same rules, not rounded. A crated before
+  1.1.175 does not know the field and answers rounded; the readers
+  take both.
+- MEM LIM is written as MEM beside it: `512.0M`. It was the amount as
+  it came — 536870912 for root, `512M` for a rootless caller — and a
+  limit of 16 GB in bytes ran into the next column.
+- `LifecyclePure::limitBytes`; unit tests for the field on both
+  transports, the request, and the percentage of a limit that `rctl -h`
+  rounds.
+- Smoke: `statsuser` has a vmemoryuse limit of 1127000000 in its
+  stand-in for rctl(8) ("1.0G" with -h) and a use of 1100000000.
+
 ## [1.1.174] — 2026-12-29
 
 **`crate run` says why its command ended only as far as it can show:
