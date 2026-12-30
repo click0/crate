@@ -75,7 +75,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
 # thrpolicy, thrstale, thrload, thrmove, thrdoctor, statsuser,
-# jailiface, repin, exitwhy, macrules)
+# jailiface, repin, exitwhy, macrules, out6)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -2589,8 +2589,19 @@ EOF
 # (192.0.2.1), the WAN (198.51.100.1) and the resolver (198.51.100.53),
 # and has a route back to the jails' own addresses, so that a packet that
 # got out without NAT is seen as well. Needs ipfw (dataplane).
+#
+# out6: 1.1.177 — the same list over IPv6. The jail's IPv6 address is
+# unique-local and pf translates it; ipfw has the bans. Up to 1.1.176 pf
+# translated to anywhere when the list had `wan` and nothing otherwise:
+# with `lan` alone the LAN saw the jail's own address (and no host of a
+# LAN has a route back to it), and with `wan` alone a packet to the LAN
+# was translated like any other — where pf comes before ipfw on the way
+# out, ipfw's ban of the LAN no longer knew it for the jail's. And `dns`
+# let UDP to port 53 of any IPv6 address out, where over IPv4 it is the
+# host's resolver alone. The uplink notes who connects to its port 7002;
+# pf is loaded for the last runs and unloaded after them.
 outbound() {
-  _u=$D/user/ob _otook= _obad=
+  _u=$D/user/ob _otook= _obad= _o6= _o6bad= _pf=
   say "outbound: of NAT-mode jails, root's and $(id -un)'s"
   sudo -n true 2> /dev/null || fail "the outbound check needs sudo -n for the host side"
   kldstat -q -m ipfw || fail "the outbound check needs ipfw (dataplane loads it)"
@@ -2660,6 +2671,9 @@ EOF
   up nc -6 -d -l -k 7001 > /dev/null 2>&1 &
   up nc -4 -d -l -k 53 > /dev/null 2>&1 &
   up nc -4 -d -u -l -k 53 > "$_u/dns.log" 2> /dev/null &
+  up nc -6 -d -u -l -k 53 > "$_u/dns6.log" 2> /dev/null &          # 1.1.177: no resolver
+  : > "$_u/peers.log"
+  up nc -6 -n -v -d -l -k 7002 > /dev/null 2>> "$_u/peers.log" &   # 1.1.177: who connects
   nc -4 -d -l -k 7001 > /dev/null 2>&1 & _h4p=$!
   nc -6 -d -l -k 7001 > /dev/null 2>&1 & _h6p=$!
 
@@ -2707,11 +2721,14 @@ EOF
     reach in-wan up nc -n -z -w 1 -s 198.51.100.1 192.0.2.2 8081 & _ps="$_ps $!"
     reach from-host nc -n -z -w 1 "$_j4" 8080 & _ps="$_ps $!"
     reach from-host6 nc -n -z -w 1 "$_j6" 8080 & _ps="$_ps $!"
-    _q="q-$1-$(echo "$2" | tr ' ' '-')-"
+    _q="q-$1-$J-$(echo "$2" | tr ' ' '-')-"   # 1.1.177: the jid — "wan" is the start of "wan dns"
     echo "$_q" | inj /nc -n -u -w 1 198.51.100.53 53 > /dev/null 2>&1 || true
+    echo "$_q" | inj /nc -n -u -w 1 2001:db8:1::1 53 > /dev/null 2>&1 || true
     # shellcheck disable=SC2086
     wait $_ps
     ! grep -q -e "$_q" "$_u/dns.log" || : > "$_o/dns"
+    # 1.1.177: port 53 of an IPv6 address that is no resolver of the host's
+    ! grep -q -e "$_q" "$_u/dns6.log" || _o6="$_o6 $1/$(echo "$2" | tr ' ' '+'):udp-53-of-any-ipv6-address"
 
     _want=" in-lan in-wan from-host from-host6 " _delta=
     for _t in $2; do
@@ -2726,10 +2743,28 @@ EOF
       *)         [ ! -e "$_o/$_t" ] || _delta="$_delta,+$_t" ;;
       esac
     done
-    echo "$1, outbound: $2 (jid $J, $_j4): ${_delta:-,as listed}"
-    if [ -n "$_delta" ]; then
+    echo "$1, outbound: $2 (jid $J, $_j4)${_pf:+, with pf}: ${_delta:-,as listed}"
+    if [ -n "$_delta" ] && [ -z "$_pf" ]; then
       _otook="$_otook $1/$(echo "$2" | tr ' ' '+'):${_delta#,}"
       sudo -n ipfw -a list | grep -e "$_j4 " -e "$_j6 " -e ' nat ' || true
+    fi
+    # 1.1.177: with pf, who the LAN and the WAN see — the host (pf
+    # translated), the jail itself, or nobody
+    if [ -n "$_pf" ]; then
+      [ -z "$_delta" ] || _o6="$_o6 pf/$1/$(echo "$2" | tr ' ' '+'):${_delta#,}"
+      for _t in "lan 2001:db8:1::1" "wan 2001:db8:2::1"; do
+        # shellcheck disable=SC2086
+        set -- "$1" "$2" $_t
+        _n=$(grep -c 'Connection from' "$_u/peers.log") || true
+        inj /nc -n -z -w 1 "$4" 7002 > /dev/null 2>&1 || true
+        sleep 1
+        _s=$(grep 'Connection from' "$_u/peers.log" | tail -n "+$((_n + 1))" | awk '{ print $3; exit }')
+        case " $2 " in *" $3 "*) _e=2001:db8:1::2 ;; *) _e= ;; esac
+        echo "  the $3 sees ${_s:-nobody}${_e:+ (the host is $_e)}"
+        [ "$_s" = "$_e" ] || _o6="$_o6 pf/$1/$(echo "$2" | tr ' ' '+'):the-$3-sees-${_s:-nobody}"
+      done
+      sudo -n pfctl -a "crate/$(sudo -n jls -j "$J" name)" -sn 2> /dev/null | sed 's/^/  pf: /' || true
+      [ -z "$_delta" ] || sudo -n ipfw -a list | grep -e "$_j6 " || true
     fi
     # shellcheck disable=SC2086
     $_as crate stop "$J" > /dev/null
@@ -2738,6 +2773,21 @@ EOF
   }
   for _l in none dns host lan "wan dns"; do ob root "$_l"; done
   for _l in none dns "wan dns"; do ob user "$_l"; done
+
+  # 1.1.177: the same with pf, which translates the jails' IPv6 addresses
+  _pfwas=; [ ! -c /dev/pf ] || _pfwas=1
+  [ -n "$_pfwas" ] || sudo -n kldload pf || fail "pf does not load here"
+  printf 'nat-anchor "crate/*"\nrdr-anchor "crate/*"\nanchor "crate/*"\n' > "$_u/pf.conf"
+  sudo -n pfctl -q -f "$_u/pf.conf" || fail "pfctl -f with crate's anchors"
+  sudo -n pfctl -q -e 2> /dev/null || true
+  _pf=1
+  for _l in lan wan "wan lan"; do ob root "$_l"; done
+  for _l in lan wan; do ob user "$_l"; done
+  _pf=
+  grep -q 'Connection from' "$_u/peers.log" || { cat "$_u/peers.log"; _o6bad="$_o6bad nobody-was-seen-on-port-7002"; }
+  sudo -n pfctl -q -d 2> /dev/null || true
+  sudo -n pfctl -q -F all 2> /dev/null || true
+  [ -n "$_pfwas" ] || sudo -n kldunload pf || echo "pf stays loaded"
 
   kill "$_h4p" "$_h6p"
   sudo -n jail -r smokeup
@@ -2755,6 +2805,12 @@ EOF
       vulnerable outbound "a jail reached more, or answered less, than its outbound: list says:$_otook" ;;
   *)  fail "a jail reached more, or answered less, than its outbound: list says:$_otook" ;;
   esac
+  [ -z "$_o6bad" ] || fail "outbound: over IPv6:$_o6bad${_o6:+; bugs:$_o6}"
+  if [ -n "$_o6" ]; then
+    vulnerable out6 "outbound: over IPv6:$_o6"
+  else
+    fixed out6
+  fi
 }
 
 # killedrun: 1.1.150 — the epair pair of a `crate run` that was killed
