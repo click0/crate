@@ -1791,6 +1791,12 @@ jexec <A> sh -c 'echo hello | nc -6 -l 80' &
 jexec <B> nc -6 -w 5 <host's global IPv6> 8080 < /dev/null   # "hello": rdr to A's port 80
 crate stop <A>                     # B still pings; the sysctls stay 1 until B stops as well
 #   rootless: the same through crated; /var/db/crate/fw_leases.tsv has the origra6 field
+# 1.1.177: translated for what the list has   spec C: … outbound: [lan]; spec D: … outbound: [wan]
+crate run -f nat6lan.crate & crate run -f nat6wan.crate &
+pfctl -a crate/<C> -sn             # nat on <ext> inet6 from <C's fd00:…> to <the host's IPv6 network> -> <host6>
+pfctl -a crate/<D> -sn             # nat on <ext> inet6 from <D's fd00:…> to ! <that network> -> <host6>
+jexec <C> ping6 -c 2 <a host of the IPv6 LAN>   # answered (1.1.176: sent as fd00:…, no answer); a host beyond: not
+jexec <D> ping6 -c 2 <a host of the IPv6 LAN>   # not answered, whichever of pf and ipfw was loaded first; a host beyond: answered
 
 # auto + pool through ipfw         pfctl -d; kldunload pf     crate.yml: network_pool: 10.66.0.0/24
 crate run -f aup.crate &           # spec: net: {mode: auto}

@@ -6,6 +6,38 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.177] — 2026-12-30
+
+**`outbound:` over IPv6: pf translates the jail's address for the
+targets the list has, and `dns` is the host's resolver alone (TODO §3
+LOW from 1.1.149).**
+
+- A NAT-mode jail with `ipv6: true` has a unique-local address; pf
+  translates it to the host's (NAT66), ipfw holds the bans of
+  `outbound:`. The nat line was `to any` when the list had `wan`, and
+  there was none otherwise.
+- `outbound: [lan]`: no line, so the host's IPv6 LAN saw the jail's
+  own address and had no route to answer it. Now `nat ... to <the
+  host's IPv6 network>`.
+- `outbound: [wan]`: the line translated what went to the LAN as well,
+  and ipfw's ban of the LAN is on the way out. Where pf comes before
+  ipfw there (pf loaded after ipfw), the packet was the host's by then
+  and went through. Now `nat ... to ! <the network>`: what is not
+  listed is not translated, and stays the jail's for ipfw.
+- `dns` let UDP to port 53 of any IPv6 address out, ahead of the other
+  bans; over IPv4 it is the host's resolver alone. That resolver is an
+  IPv4 address, so the IPv6 line is gone.
+- `set_jail_pf` takes `nat66_to` (`lan` or `wan`) beside `nat66_out`;
+  crated finds the network itself. Without the field the line is to
+  anywhere, as a crate before 1.1.177 asks. A crated before 1.1.177
+  ignores the field.
+- crate.5 (`outbound`, `ipv6`), crated.8; unit tests for the lines, the
+  field on both transports and the rules.
+- Smoke: `out6`, inside `outbound` — the uplink notes who connects to
+  it, pf is loaded for five more runs (root's and through crated), and
+  every run sends UDP to port 53 of an IPv6 address that is no
+  resolver.
+
 ## [1.1.176] — 2026-12-30
 
 **The mac_bsdextended rules of a spec are of its jail and go with it:

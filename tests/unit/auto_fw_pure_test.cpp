@@ -732,6 +732,28 @@ ATF_TEST_CASE_BODY(nat66_anchor_lines) {
   ATF_REQUIRE(formatSnat6AnchorLine("vt net0", "fd00:c7a7:e::102", "2001:db8::15").empty());
   ATF_REQUIRE(formatSnat6AnchorLine("", "fd00:c7a7:e::102", "2001:db8::15").empty());
   ATF_REQUIRE(formatRdr6AnchorLine("icmp", "2001:db8::15", 80, 80, "fd00:c7a7:e::102", 80, 80).empty());
+
+  // 1.1.177: translated for where `outbound:` lets the jail go
+  ATF_REQUIRE_EQ(formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "2001:db8::15", "lan", "2001:db8::15/64"),
+                 std::string("nat on vtnet0 inet6 from fd00:c7a7:e::102 to 2001:db8::15/64 -> 2001:db8::15\n"));
+  ATF_REQUIRE_EQ(formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "2001:db8::15", "wan", "2001:db8::15/64"),
+                 std::string("nat on vtnet0 inet6 from fd00:c7a7:e::102 to ! 2001:db8::15/64 -> 2001:db8::15\n"));
+  // anywhere: the network is not looked at
+  ATF_REQUIRE_EQ(formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "2001:db8::15", "", "junk"),
+                 formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "2001:db8::15"));
+  for (const char *net : {"", "2001:db8::15", "2001:db8::15/", "2001:db8::15/129", "2001:db8::15/6x",
+                          "192.0.2.0/24", "2001:db8::/64 pass all", "any"}) {
+    ATF_REQUIRE(formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "2001:db8::15", "lan", net).empty());
+    ATF_REQUIRE(formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "2001:db8::15", "wan", net).empty());
+  }
+  ATF_REQUIRE(formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "2001:db8::15", "any", "2001:db8::/64").empty());
+  ATF_REQUIRE(formatSnat6AnchorLine("vtnet0", "fd00:c7a7:e::102", "2001:db8::15", "host", "2001:db8::/64").empty());
+  // from the list
+  std::string to = "x";
+  ATF_REQUIRE(nat66Dest(true, true, to));   ATF_REQUIRE_EQ(to, std::string());
+  ATF_REQUIRE(nat66Dest(true, false, to));  ATF_REQUIRE_EQ(to, std::string("wan"));
+  ATF_REQUIRE(nat66Dest(false, true, to));  ATF_REQUIRE_EQ(to, std::string("lan"));
+  ATF_REQUIRE(!nat66Dest(false, false, to));   // host, dns, none: nothing leaves the host
   ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 0, 80, "fd00:c7a7:e::102", 80, 80).empty());
   ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 80, 70000, "fd00:c7a7:e::102", 80, 80).empty());
   ATF_REQUIRE(formatRdr6AnchorLine("tcp", "2001:db8::15", 90, 80, "fd00:c7a7:e::102", 80, 80).empty());
@@ -766,6 +788,19 @@ ATF_TEST_CASE_BODY(jail_anchor_from_values) {
   n.out6 = false;   // rdr6 only (inbound without outbound wan)
   ATF_REQUIRE(composeJailAnchor(n, err).find("nat on") == std::string::npos);
   ATF_REQUIRE(err.empty());
+  // 1.1.177: the nat line of `outbound: [lan]`, and of wan without lan
+  n.out6 = true; n.out6To = "lan"; n.lan6 = "2001:db8::15/64";
+  text = composeJailAnchor(n, err);
+  ATF_REQUIRE(err.empty());
+  ATF_REQUIRE(text.find("nat on vtnet0 inet6 from fd00:c7a7:e::102 to 2001:db8::15/64 -> 2001:db8::15\n") == 0);
+  n.out6To = "wan";
+  ATF_REQUIRE(composeJailAnchor(n, err).find("to ! 2001:db8::15/64 -> ") != std::string::npos);
+  n.lan6 = "";
+  ATF_REQUIRE(composeJailAnchor(n, err).empty());
+  ATF_REQUIRE(err.find("destination 'wan'") != std::string::npos);
+  n.out6To = "everywhere"; n.lan6 = "2001:db8::15/64";
+  ATF_REQUIRE(composeJailAnchor(n, err).empty());
+  ATF_REQUIRE(!err.empty());
   // nothing passes through unchecked
   auto bad = b; bad.extIface = "em0 all pass";   ATF_REQUIRE(composeJailAnchor(bad, err).empty()); ATF_REQUIRE(!err.empty());
   bad = b; bad.snatIp = "any";                   ATF_REQUIRE(composeJailAnchor(bad, err).empty()); ATF_REQUIRE(!err.empty());

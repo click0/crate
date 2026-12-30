@@ -2508,8 +2508,15 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
                   << RunPure::kNatUlaPrefix << "::/48 to this host on your router"
                   << rang::style::reset << std::endl;
       } else {
-        if (optionNet->allowOutbound() && optionNet->outboundWan)
-          natPfTranslation += AutoFwPure::formatSnat6AnchorLine(ext6, epipeIp6B, hostIP6);
+        // 1.1.177: translated for where `outbound:` lets the jail go —
+        // the WAN, the host's IPv6 LAN, or both. It was to anywhere with
+        // `wan` and not at all with `lan` alone.
+        std::string nat66To;
+        const bool nat66 = AutoFwPure::nat66Dest(optionNet->allowOutbound() && optionNet->outboundWan,
+                                                 optionNet->allowOutbound() && optionNet->outboundLan, nat66To);
+        if (nat66)
+          natPfTranslation += AutoFwPure::formatSnat6AnchorLine(
+            ext6, epipeIp6B, hostIP6, nat66To, hostIP6 + "/" + std::to_string(hostIP6Prefix));
         for (const auto &[host, jail] : optionNet->inboundPortsTcp)
           natPfTranslation += AutoFwPure::formatRdr6AnchorLine("tcp", hostIP6, host.first, host.second,
                                                                epipeIp6B, jail.first, jail.second);
@@ -2529,7 +2536,8 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
           try {
             // 1.1.122: crated finds the host's address and interface itself
             pfReq.nat66Epair = epair.ifaceA;
-            pfReq.nat66Out = optionNet->allowOutbound() && optionNet->outboundWan;
+            pfReq.nat66Out = nat66;
+            pfReq.nat66To = nat66 ? nat66To : std::string();   // 1.1.177
             pfReq.rdr6 = IpfwJailPure::formatPortMaps(RunNet::inboundPortMaps(*optionNet));
             loadJailAnchor(anchor, natPfTranslation);
             LOG("net/ipv6[pf]: " << epipeIp6B << " translated to " << hostIP6 << " on " << ext6)
@@ -2538,6 +2546,7 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
             natPfTranslation.clear();
             pfReq.nat66Epair.clear();   // 1.1.122
             pfReq.nat66Out = false;
+            pfReq.nat66To.clear();
             pfReq.rdr6.clear();
             std::cerr << rang::fg::yellow << "net/ipv6[pf]: the NAT66/rdr rules could not be loaded: "
                       << ex.what() << " — " << ulaNote << rang::style::reset << std::endl;

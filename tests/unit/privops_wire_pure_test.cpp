@@ -889,6 +889,13 @@ ATF_TEST_CASE_BODY(parse_1141_verbs_and_rctl_limits) {
                  std::string());
   ATF_REQUIRE_EQ(pf.jid, 9u); ATF_REQUIRE_EQ(pf.nat66Epair, std::string("epair2a"));
   ATF_REQUIRE(pf.nat66Out); ATF_REQUIRE(pf.dhcp);
+  ATF_REQUIRE(pf.nat66To.empty());
+  {
+    // 1.1.177
+    PrivOpsPure::SetJailPfReq pt;
+    ATF_REQUIRE_EQ(parseSetJailPf(R"({"jid":9,"nat66_epair":"epair2a","nat66_out":true,"nat66_to":"wan"})", pt), std::string());
+    ATF_REQUIRE_EQ(pt.nat66To, std::string("wan"));
+  }
   ATF_REQUIRE_EQ(pf.rdr6, std::string("tcp/8080/80")); ATF_REQUIRE_EQ(pf.allowTcp, std::string("80,443"));
   ATF_REQUIRE_EQ(pf.policyDefault, std::string("block")); ATF_REQUIRE(pf.snatIp.empty());
   ATF_REQUIRE(!parseSetJailPf(R"({"snat_ip":"10.66.0.3"})", pf).empty());   // jid

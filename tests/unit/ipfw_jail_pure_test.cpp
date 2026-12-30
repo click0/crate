@@ -150,7 +150,8 @@ ATF_TEST_CASE_BODY(outbound_is_the_list)
     "add 50001 deny ip from 10.0.0.101 to any out xmit em0",
     "add 50002 allow tcp from fd00:c7a7:e::102 80 to any established",
     "add 50002 allow udp from fd00:c7a7:e::102 5353 to any",
-    "add 50002 allow udp from fd00:c7a7:e::102 to any 53",
+    // 1.1.177: no "allow udp from <jail6> to any 53" for dns — the
+    // resolver is an IPv4 address, and that line was port 53 of anywhere
     "add 50002 deny udp from fd00:c7a7:e::102 to any 53",
     "add 50002 allow tcp from fd00:c7a7:e::102 to me6 established",
     "add 50002 allow ipv6-icmp from fd00:c7a7:e::102 to me6 icmp6types 135,136",

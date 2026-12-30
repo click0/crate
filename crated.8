@@ -470,7 +470,19 @@ itself
 \(em the SNAT line of a bridge jail on
 .Ar network_pool ,
 the NAT66 and rdr6 lines of a NAT-mode jail with
-.Ar ipv6 ,
+.Ar ipv6
+.Po
+since 1.1.177 the NAT66 line goes where the jail's
+.Sy outbound
+list does: with
+.Ar nat66_to
+.Cm lan
+to the host's IPv6 network alone, with
+.Cm wan
+anywhere but it; the network is the one
+.Nm
+finds on the host
+.Pc ,
 the
 .Sy firewall
 policy on the caller's own epair halves \(em and flushes it with the

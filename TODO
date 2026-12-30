@@ -285,11 +285,16 @@ The bhyve/VM track is in TODO2.
   `inbound-udp` port, which ipfw cannot tell from an answer without
   state; and a root-run jail whose root takes another address (a
   per-user jail cannot, 1.1.128).
-* (LOW, left open by 1.1.149) `outbound: [lan]` with `ipv6: true`: the
-  NAT66 line is loaded for `wan` only (run.cpp), so what goes to the
-  host's IPv6 LAN keeps the jail's unique-local address and gets no
-  answer. And `dns` over IPv6 is port 53/udp of any address, not the
-  host's resolver.
+* (LOW, left open by 1.1.177) `outbound:` over IPv6: the LAN is the
+  network of the host's first global address on the interface of the
+  IPv6 default route — a second prefix there is WAN to the list. A
+  resolver the host reaches over IPv6 only is not handed to the jail
+  (the resolver must be IPv4), so `dns` is IPv4. With firewall_backend
+  ipfw, or without pf, nothing is translated and the jail is told so. A
+  crate of 1.1.177 with an older crated gets the nat line to anywhere
+  for `lan` alone (the daemon does not know nat66_to); ipfw still has
+  the bans. Checked in CI with pf loaded after ipfw; the other order
+  was not run.
 * (LOW) ipfw_ops.cpp:85 treats EINVAL from IP_FW_XGET as "native API
   available" — EINVAL can also mean an unsupported opcode on an older
   kernel; needs a FreeBSD check before changing.

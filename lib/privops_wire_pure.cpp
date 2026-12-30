@@ -502,6 +502,7 @@ std::string parseSetJailPf(const std::string &body, PrivOpsPure::SetJailPfReq &o
   if (auto e = requireUnsignedField(body, "jid", out.jid); !e.empty()) return e;
   const std::pair<const char *, std::string *> fields[] = {
     {"snat_ip", &out.snatIp}, {"nat66_epair", &out.nat66Epair}, {"rdr6", &out.rdr6},
+    {"nat66_to", &out.nat66To},   // 1.1.177
     {"ifaces", &out.ifaces}, {"block_ip", &out.blockIp}, {"allow_tcp", &out.allowTcp},
     {"allow_udp", &out.allowUdp}, {"default", &out.policyDefault}};
   for (const auto &f : fields) {

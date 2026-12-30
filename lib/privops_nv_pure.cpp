@@ -347,6 +347,7 @@ std::string parseSetJailPf(const FieldMap &m, PrivOpsPure::SetJailPfReq &out) {
   if (auto e = optionalString(m, "snat_ip", out.snatIp); !e.empty()) return e;
   if (auto e = optionalString(m, "nat66_epair", out.nat66Epair); !e.empty()) return e;
   if (auto e = optionalBool(m, "nat66_out", out.nat66Out); !e.empty()) return e;
+  if (auto e = optionalString(m, "nat66_to", out.nat66To); !e.empty()) return e;   // 1.1.177
   if (auto e = optionalString(m, "rdr6", out.rdr6); !e.empty()) return e;
   if (auto e = optionalString(m, "ifaces", out.ifaces); !e.empty()) return e;
   if (auto e = optionalString(m, "block_ip", out.blockIp); !e.empty()) return e;

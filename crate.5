@@ -2509,7 +2509,10 @@ the host itself, at any of its addresses
 .It Cm dns
 the first resolver of the host's
 .Pa /etc/resolv.conf ,
-port 53; over IPv6, port 53/udp of any address
+port 53.
+That resolver is an IPv4 address, and over IPv6 the jail reaches port 53
+of nothing
+.Pq up to 1.1.176, port 53/udp of any IPv6 address
 .It Cm all
 all of these
 .It Cm none
@@ -2557,7 +2560,25 @@ The host answers that address.
 To reach anything beyond the host it is translated to the host's own
 global address by pf
 .Pq NAT66 ,
+for the targets
+.Sy outbound
+lists: anywhere with
+.Cm wan
 and
+.Cm lan ,
+the host's IPv6 network alone with
+.Cm lan ,
+anywhere but that network with
+.Cm wan .
+Up to 1.1.176 it was translated to anywhere with
+.Cm wan
+and not at all without: with
+.Cm lan
+alone the LAN saw the jail's own address and had no route to answer it,
+and with
+.Cm wan
+alone what went to the LAN was translated too, which a host whose pf
+comes before its ipfw on the way out then let through.
 .Sy inbound-tcp / inbound-udp
 are forwarded over IPv6 as well; both need the
 .Li nat-anchor

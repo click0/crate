@@ -554,7 +554,13 @@ struct SetJailPfReq {
   unsigned jid = 0;
   std::string snatIp;       // bridge jail on the network pool: its IPv4 (SNAT)
   std::string nat66Epair;   // NAT mode with ipv6: the host-side half epair<N>a
-  bool nat66Out = false;    // ... the nat line (outbound to the WAN)
+  bool nat66Out = false;    // ... the nat line (outbound)
+  // 1.1.177: where that line translates to — "" anywhere (wan and lan in
+  // the jail's `outbound:`; all a crate before 1.1.177 asks for), "lan"
+  // the host's IPv6 network alone, "wan" anywhere but it. crated finds
+  // the network itself. A crated before 1.1.177 does not know the field
+  // and translates to anywhere.
+  std::string nat66To;
   std::string rdr6;         // ... forwarded ports, IpfwJailPure::formatPortMaps form
   std::string ifaces;       // the policy's host-side interfaces (epair<N>a,...)
   std::string blockIp;      // the policy's block-ip CIDRs
