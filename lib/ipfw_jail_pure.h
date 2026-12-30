@@ -73,6 +73,8 @@ struct NatJail {
   // allowOutbound(), and what `outbound:` lists. 1.1.149: nothing else is
   // let out through the host's interfaces to the WAN and the LAN or to
   // the host itself, also when it lists nothing (inbound only).
+  // 1.1.178: nor through any other interface of the host's, unless both
+  // outWan and outLan are set.
   bool outbound = false;
   bool outWan = false;       // 1.1.149: anywhere that is not the LAN or the host
   bool outDns = false;

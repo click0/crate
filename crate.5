@@ -2529,7 +2529,19 @@ reached the whole WAN,
 with a forwarded port was not held to anything, and a forwarded port
 did not answer the LAN without
 .Cm lan .
-The list does not cover the host's other interfaces.
+Since 1.1.178 the list holds on every interface of the host's: what the
+host routes through another one
+.Pq a VPN, a second NIC, another jail's epair
+is refused as well.
+Only a jail with both
+.Cm wan
+and
+.Cm lan
+is let out there, with its own address
+.Pq the translation is to the address of the default route's interface, and is done there alone .
+Up to 1.1.177 every list,
+.Cm none
+too, let the jail out through such an interface.
 .It Sy inbound-tcp , inbound-udp
 .Pq NAT mode only
 Port forwarding rules.

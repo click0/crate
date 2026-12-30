@@ -4,6 +4,7 @@
 #include "run_pure.h"   // 1.1.128
 
 #include <atf-c++.hpp>
+#include <algorithm>
 
 #include <string>
 #include <vector>
@@ -64,6 +65,7 @@ ATF_TEST_CASE_BODY(nat_mode_rules)
     "add 50031 deny ip from 10.0.0.107 to me",
     "add 50031 deny ip from 10.0.0.107 to 192.168.1.0/24 out",
     "add 50031 nat 50000 all from 10.0.0.107 to any out xmit em0",
+    "add 50031 deny ip from 10.0.0.107 to any out",   // 1.1.178: through no other interface
   };
   ATF_REQUIRE(lines(p) == want);
   ATF_REQUIRE(p.rules == std::vector<unsigned>({10031, 50031}));
@@ -110,7 +112,7 @@ ATF_TEST_CASE_BODY(nat_mode_ipv6_and_flags)
     "add 50011 deny udp from 10.0.0.103 to any 53",
     "add 50011 allow tcp from 10.0.0.103 to me established",
     "add 50011 deny ip from 10.0.0.103 to me",
-    "add 50011 deny ip from 10.0.0.103 to any out xmit em0",
+    "add 50011 deny ip from 10.0.0.103 to any out",
   }));
   // the flags of a list that is not there do not count
   in.outWan = in.outDns = in.outHost = in.outLan = true;
@@ -147,7 +149,7 @@ ATF_TEST_CASE_BODY(outbound_is_the_list)
     "add 50001 deny udp from 10.0.0.101 to any 53",
     "add 50001 allow tcp from 10.0.0.101 to me established",
     "add 50001 deny ip from 10.0.0.101 to me",
-    "add 50001 deny ip from 10.0.0.101 to any out xmit em0",
+    "add 50001 deny ip from 10.0.0.101 to any out",
     "add 50002 allow tcp from fd00:c7a7:e::102 80 to any established",
     "add 50002 allow udp from fd00:c7a7:e::102 5353 to any",
     // 1.1.177: no "allow udp from <jail6> to any 53" for dns — the
@@ -156,7 +158,7 @@ ATF_TEST_CASE_BODY(outbound_is_the_list)
     "add 50002 allow tcp from fd00:c7a7:e::102 to me6 established",
     "add 50002 allow ipv6-icmp from fd00:c7a7:e::102 to me6 icmp6types 135,136",
     "add 50002 deny ip6 from fd00:c7a7:e::102 to me6",
-    "add 50002 deny ip6 from fd00:c7a7:e::102 to any out xmit em1",
+    "add 50002 deny ip6 from fd00:c7a7:e::102 to any out",
     "add 50002 allow ip6 from any to fd00:c7a7:e::102 in recv em1",
   }));
   ATF_REQUIRE(p.sharedNat);
@@ -169,13 +171,13 @@ ATF_TEST_CASE_BODY(outbound_is_the_list)
     "add 50001 allow tcp from 10.0.0.101 to me established",
     "add 50001 deny ip from 10.0.0.101 to me",
     "add 50001 nat 50000 all from 10.0.0.101 to 192.168.1.0/24 out xmit em0",
-    "add 50001 deny ip from 10.0.0.101 to any out xmit em0",
+    "add 50001 deny ip from 10.0.0.101 to any out",
     "add 50002 deny udp from fd00:c7a7:e::102 to any 53",
     "add 50002 allow tcp from fd00:c7a7:e::102 to me6 established",
     "add 50002 allow ipv6-icmp from fd00:c7a7:e::102 to me6 icmp6types 135,136",
     "add 50002 deny ip6 from fd00:c7a7:e::102 to me6",
     "add 50002 allow ip6 from fd00:c7a7:e::102 to 2001:db8::5/64 out xmit em1",
-    "add 50002 deny ip6 from fd00:c7a7:e::102 to any out xmit em1",
+    "add 50002 deny ip6 from fd00:c7a7:e::102 to any out",
     "add 50002 allow ip6 from any to fd00:c7a7:e::102 in recv em1",
   }));
 
@@ -186,9 +188,61 @@ ATF_TEST_CASE_BODY(outbound_is_the_list)
   ATF_REQUIRE_EQ(natMode(Layout(), h, toHost, p), std::string());
   ATF_REQUIRE(lines(p) == std::vector<std::string>({
     "add 50001 deny udp from 10.0.0.101 to any 53",
-    "add 50001 deny ip from 10.0.0.101 to any out xmit em0",
+    "add 50001 deny ip from 10.0.0.101 to any out",
   }));
   ATF_REQUIRE(!p.sharedNat);
+
+  // 1.1.178: the last ban names no interface, so the list holds on a
+  // VPN's or a second NIC's as well. wan without lan: after the NAT and
+  // the IPv6 allow of the default route's interface
+  auto wanOnly = j;
+  wanOnly.outWan = true;
+  ATF_REQUIRE_EQ(natMode(Layout(), h, wanOnly, p), std::string());
+  ATF_REQUIRE(lines(p) == std::vector<std::string>({
+    "add 50001 deny udp from 10.0.0.101 to any 53",
+    "add 50001 allow tcp from 10.0.0.101 to me established",
+    "add 50001 deny ip from 10.0.0.101 to me",
+    "add 50001 deny ip from 10.0.0.101 to 192.168.1.0/24 out",
+    "add 50001 nat 50000 all from 10.0.0.101 to any out xmit em0",
+    "add 50001 deny ip from 10.0.0.101 to any out",
+    "add 50002 deny udp from fd00:c7a7:e::102 to any 53",
+    "add 50002 allow tcp from fd00:c7a7:e::102 to me6 established",
+    "add 50002 allow ipv6-icmp from fd00:c7a7:e::102 to me6 icmp6types 135,136",
+    "add 50002 deny ip6 from fd00:c7a7:e::102 to me6",
+    "add 50002 deny ip6 from fd00:c7a7:e::102 to 2001:db8::5/64 out",
+    "add 50002 allow ip6 from fd00:c7a7:e::102 to any out xmit em1",
+    "add 50002 deny ip6 from fd00:c7a7:e::102 to any out",
+    "add 50002 allow ip6 from any to fd00:c7a7:e::102 in recv em1",
+  }));
+  // wan and lan both: the jail is not held on the other interfaces
+  auto both = j;
+  both.outWan = both.outLan = true;
+  ATF_REQUIRE_EQ(natMode(Layout(), h, both, p), std::string());
+  ATF_REQUIRE(lines(p) == std::vector<std::string>({
+    "add 50001 deny udp from 10.0.0.101 to any 53",
+    "add 50001 allow tcp from 10.0.0.101 to me established",
+    "add 50001 deny ip from 10.0.0.101 to me",
+    "add 50001 nat 50000 all from 10.0.0.101 to any out xmit em0",
+    "add 50002 deny udp from fd00:c7a7:e::102 to any 53",
+    "add 50002 allow tcp from fd00:c7a7:e::102 to me6 established",
+    "add 50002 allow ipv6-icmp from fd00:c7a7:e::102 to me6 icmp6types 135,136",
+    "add 50002 deny ip6 from fd00:c7a7:e::102 to me6",
+    "add 50002 allow ip6 from fd00:c7a7:e::102 to any out xmit em1",
+    "add 50002 allow ip6 from any to fd00:c7a7:e::102 in recv em1",
+  }));
+  // every other list ends in the ban without an interface
+  for (int m = 0; m < 16; m++) {
+    auto x = j;
+    x.outWan = m & 1; x.outLan = m & 2; x.outHost = m & 4; x.outDns = m & 8;
+    ATF_REQUIRE_EQ(natMode(Layout(), h, x, p), std::string());
+    const auto all = lines(p);
+    const bool held4 = std::find(all.begin(), all.end(), "add 50001 deny ip from 10.0.0.101 to any out") != all.end();
+    const bool held6 = std::find(all.begin(), all.end(), "add 50002 deny ip6 from fd00:c7a7:e::102 to any out") != all.end();
+    ATF_REQUIRE_EQ(held4, !(x.outWan && x.outLan));
+    ATF_REQUIRE_EQ(held6, held4);
+    for (const auto &line : all)   // and no ban is of one interface alone
+      ATF_REQUIRE(line.find(" deny ") == std::string::npos || line.find(" xmit ") == std::string::npos);
+  }
 }
 
 // what crated refuses to compose: the request's own fields are checked,

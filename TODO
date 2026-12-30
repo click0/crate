@@ -278,13 +278,18 @@ The bhyve/VM track is in TODO2.
 === 3. Networking runtime ===
 
 * (LOW, left open by 1.1.149) `outbound:` holds what a NAT-mode jail
-  sends from its own address to the host, and out through the interface
-  of the host's default route. Not covered: the host's other interfaces
-  (a VPN, a second NIC, another root jail's epair) — the packet leaves
-  there without NAT, whatever the list; UDP from a forwarded
+  sends from its own address. Not covered: UDP from a forwarded
   `inbound-udp` port, which ipfw cannot tell from an answer without
   state; and a root-run jail whose root takes another address (a
   per-user jail cannot, 1.1.128).
+* (LOW, left open by 1.1.178) the host's other interfaces (a VPN, a
+  second NIC, another jail's epair) are for a jail with wan and lan
+  both, and closed to every other list: there is no word in `outbound:`
+  for one of them alone. What such a jail sends there is not translated
+  (the NAT instance is the default route's interface's), so it is
+  answered only where a route leads back to 10.0.0.0/8. A connection
+  that comes in through such an interface to the jail's own address is
+  not answered either, unless the list has both.
 * (LOW, left open by 1.1.177) `outbound:` over IPv6: the LAN is the
   network of the host's first global address on the interface of the
   IPv6 default route — a second prefix there is WAN to the list. A

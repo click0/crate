@@ -75,7 +75,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
 # thrpolicy, thrstale, thrload, thrmove, thrdoctor, statsuser,
-# jailiface, repin, exitwhy, macrules, out6)
+# jailiface, repin, exitwhy, macrules, out6, outoth)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -2603,8 +2603,16 @@ EOF
 # them are with ipfw's IPv6 hook taken off and put back, which is how the
 # other order of the two on the way out is asked for; the counters of the
 # jail's ipfw rules, printed for them, say which order it was.
+#
+# outoth: 1.1.178 — and through another interface of the host's. The
+# rules of the list named the interface of the default route, so what
+# the host routes elsewhere (a VPN, a second NIC) left untranslated,
+# whatever the list — `none` as well. Here that interface is a gif tunnel
+# to the uplink jail with addresses of its own at both ends; the uplink
+# has a route back to the jails, so what leaves untranslated is answered.
+# Only a jail with both wan and lan in its list is let out there.
 outbound() {
-  _u=$D/user/ob _otook= _obad= _o6= _o6bad= _pf=
+  _u=$D/user/ob _otook= _obad= _o6= _o6bad= _pf= _ooth= _oothbad= _oothseen=
   say "outbound: of NAT-mode jails, root's and $(id -un)'s"
   sudo -n true 2> /dev/null || fail "the outbound check needs sudo -n for the host side"
   kldstat -q -m ipfw || fail "the outbound check needs ipfw (dataplane loads it)"
@@ -2659,6 +2667,18 @@ EOF
   up ifconfig "${_ue%a}b" inet6 2001:db8:1::1 prefixlen 64 no_dad
   up route -q add -net 10.0.0.0/8 192.0.2.2
   up route -q -6 add -net fd00:c7a7:e::/48 2001:db8:1::2
+  # 1.1.178: another interface of the host's — a tunnel over that wire
+  _g=$(sudo -n ifconfig gif create) || fail "ifconfig gif create"
+  sudo -n ifconfig "$_g" name smokeoth0 > /dev/null
+  sudo -n ifconfig smokeoth0 tunnel 192.0.2.2 192.0.2.1
+  sudo -n ifconfig smokeoth0 inet 203.0.113.2 203.0.113.1 netmask 255.255.255.255 up
+  sudo -n ifconfig smokeoth0 inet6 -ifdisabled
+  sudo -n ifconfig smokeoth0 inet6 2001:db8:3::2 2001:db8:3::1 prefixlen 128 no_dad
+  _gu=$(up ifconfig gif create) || fail "ifconfig gif create in the uplink jail"
+  up ifconfig "$_gu" tunnel 192.0.2.1 192.0.2.2
+  up ifconfig "$_gu" inet 203.0.113.1 203.0.113.2 netmask 255.255.255.255 up
+  up ifconfig "$_gu" inet6 -ifdisabled
+  up ifconfig "$_gu" inet6 2001:db8:3::1 2001:db8:3::2 prefixlen 128 no_dad
   [ -z "$_gw" ] || sudo -n route -q delete default
   sudo -n route -q add default 192.0.2.1
   [ -z "$_gw6" ] || sudo -n route -q -6 delete default
@@ -2679,6 +2699,12 @@ EOF
   up nc -6 -n -v -d -l -k 7002 > /dev/null 2>> "$_u/peers.log" &   # 1.1.177: who connects
   nc -4 -d -l -k 7001 > /dev/null 2>&1 & _h4p=$!
   nc -6 -d -l -k 7001 > /dev/null 2>&1 & _h6p=$!
+  # 1.1.178: the tunnel carries (the host itself gets through it)
+  sleep 1
+  for _t in 203.0.113.1 2001:db8:3::1; do
+    nc -n -z -w 2 "$_t" 7001 > /dev/null 2>&1 || nc -n -z -w 2 "$_t" 7001 ||
+      { ifconfig smokeoth0; up ifconfig "$_gu"; fail "the host does not reach $_t through the tunnel"; }
+  done
 
   # reach <what> <command...>: the connection is made, in up to 3 tries
   reach() {
@@ -2715,7 +2741,8 @@ EOF
     sleep 1
     _ps=
     for _t in "wan 198.51.100.1 7001" "lan 192.0.2.1 7001" "host $_h4 7001" "dnstcp 198.51.100.53 53" \
-              "wan6 2001:db8:2::1 7001" "lan6 2001:db8:1::1 7001" "host6 $_h6 7001"; do
+              "wan6 2001:db8:2::1 7001" "lan6 2001:db8:1::1 7001" "host6 $_h6 7001" \
+              "oth 203.0.113.1 7001" "oth6 2001:db8:3::1 7001"; do
       # shellcheck disable=SC2086
       set -- "$1" "$2" $_t
       reach "$3" inj /nc -n -z -w 1 "$4" "$5" & _ps="$_ps $!"
@@ -2746,6 +2773,23 @@ EOF
       *)         [ ! -e "$_o/$_t" ] || _delta="$_delta,+$_t" ;;
       esac
     done
+    # 1.1.178: through the host's other interface — with wan and lan both
+    _e=
+    case " $2 " in *" wan "*) case " $2 " in *" lan "*) _e=1 ;; esac ;; esac
+    _d=
+    for _t in oth oth6; do
+      if [ -n "$_e" ]; then
+        [ -e "$_o/$_t" ] || _oothbad="$_oothbad ${_pf:+$_pf/}$1/$(echo "$2" | tr ' ' '+'):-$_t"
+      else
+        [ ! -e "$_o/$_t" ] || _d="$_d,+$_t"
+      fi
+    done
+    if [ -n "$_d" ]; then
+      _ooth="$_ooth ${_pf:+$_pf/}$1/$(echo "$2" | tr ' ' '+'):${_d#,}"
+      echo "  through the host's other interface: ${_d#,}"
+      [ -n "$_oothseen" ] || sudo -n ipfw -a list | grep -e "$_j4 " -e "$_j6 " || true
+      _oothseen=1
+    fi
     # 1.1.177: this uplink's resolver is an address of the WAN, so TCP to
     # its port 53 is `wan` as well (no run before had wan without dns)
     case " $2 " in *" wan "*) _delta=$(echo "$_delta" | sed 's/,+dnstcp//') ;; esac
@@ -2806,6 +2850,7 @@ EOF
 
   kill "$_h4p" "$_h6p"
   sudo -n jail -r smokeup
+  sudo -n ifconfig smokeoth0 destroy
   sudo -n route -q delete default
   sudo -n route -q -6 delete default
   sudo -n ifconfig smokewan0 destroy
@@ -2825,6 +2870,12 @@ EOF
     vulnerable out6 "outbound: over IPv6:$_o6"
   else
     fixed out6
+  fi
+  [ -z "$_oothbad" ] || fail "outbound: a jail with wan and lan did not get through the host's other interface:$_oothbad"
+  if [ -n "$_ooth" ]; then
+    vulnerable outoth "outbound: a jail got out through another interface of the host's:$_ooth"
+  else
+    fixed outoth
   fi
 }
 
