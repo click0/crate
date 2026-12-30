@@ -2599,7 +2599,10 @@ EOF
 # out, ipfw's ban of the LAN no longer knew it for the jail's. And `dns`
 # let UDP to port 53 of any IPv6 address out, where over IPv4 it is the
 # host's resolver alone. The uplink notes who connects to its port 7002;
-# pf is loaded for the last runs and unloaded after them.
+# pf is loaded for the last runs and unloaded after them. The last two of
+# them are with ipfw's IPv6 hook taken off and put back, which is how the
+# other order of the two on the way out is asked for; the counters of the
+# jail's ipfw rules, printed for them, say which order it was.
 outbound() {
   _u=$D/user/ob _otook= _obad= _o6= _o6bad= _pf=
   say "outbound: of NAT-mode jails, root's and $(id -un)'s"
@@ -2743,7 +2746,10 @@ EOF
       *)         [ ! -e "$_o/$_t" ] || _delta="$_delta,+$_t" ;;
       esac
     done
-    echo "$1, outbound: $2 (jid $J, $_j4)${_pf:+, with pf}: ${_delta:-,as listed}"
+    # 1.1.177: this uplink's resolver is an address of the WAN, so TCP to
+    # its port 53 is `wan` as well (no run before had wan without dns)
+    case " $2 " in *" wan "*) _delta=$(echo "$_delta" | sed 's/,+dnstcp//') ;; esac
+    echo "$1, outbound: $2 (jid $J, $_j4)${_pf:+, with $_pf}: ${_delta:-,as listed}"
     if [ -n "$_delta" ] && [ -z "$_pf" ]; then
       _otook="$_otook $1/$(echo "$2" | tr ' ' '+'):${_delta#,}"
       sudo -n ipfw -a list | grep -e "$_j4 " -e "$_j6 " -e ' nat ' || true
@@ -2751,7 +2757,7 @@ EOF
     # 1.1.177: with pf, who the LAN and the WAN see — the host (pf
     # translated), the jail itself, or nobody
     if [ -n "$_pf" ]; then
-      [ -z "$_delta" ] || _o6="$_o6 pf/$1/$(echo "$2" | tr ' ' '+'):${_delta#,}"
+      [ -z "$_delta" ] || _o6="$_o6 $_pf/$1/$(echo "$2" | tr ' ' '+'):${_delta#,}"
       for _t in "lan 2001:db8:1::1" "wan 2001:db8:2::1"; do
         # shellcheck disable=SC2086
         set -- "$1" "$2" $_t
@@ -2761,10 +2767,13 @@ EOF
         _s=$(grep 'Connection from' "$_u/peers.log" | tail -n "+$((_n + 1))" | awk '{ print $3; exit }')
         case " $2 " in *" $3 "*) _e=2001:db8:1::2 ;; *) _e= ;; esac
         echo "  the $3 sees ${_s:-nobody}${_e:+ (the host is $_e)}"
-        [ "$_s" = "$_e" ] || _o6="$_o6 pf/$1/$(echo "$2" | tr ' ' '+'):the-$3-sees-${_s:-nobody}"
+        [ "$_s" = "$_e" ] || _o6="$_o6 $_pf/$1/$(echo "$2" | tr ' ' '+'):the-$3-sees-${_s:-nobody}"
       done
-      sudo -n pfctl -a "crate/$(sudo -n jls -j "$J" name)" -sn 2> /dev/null | sed 's/^/  pf: /' || true
-      [ -z "$_delta" ] || sudo -n ipfw -a list | grep -e "$_j6 " || true
+      for _a in $(sudo -n pfctl -a crate -sA 2> /dev/null); do
+        case "$_a" in crate/-iso-*) continue ;; esac
+        sudo -n pfctl -a "$_a" -sn 2> /dev/null | sed "s|^|  pf $_a: |" || true
+      done
+      if [ -n "$_delta" ] || [ "$_pf" != pf ]; then sudo -n ipfw -a list | grep -e "$_j6 " || true; fi
     fi
     # shellcheck disable=SC2086
     $_as crate stop "$J" > /dev/null
@@ -2780,9 +2789,15 @@ EOF
   printf 'nat-anchor "crate/*"\nrdr-anchor "crate/*"\nanchor "crate/*"\n' > "$_u/pf.conf"
   sudo -n pfctl -q -f "$_u/pf.conf" || fail "pfctl -f with crate's anchors"
   sudo -n pfctl -q -e 2> /dev/null || true
-  _pf=1
+  _pf=pf
   for _l in lan wan "wan lan"; do ob root "$_l"; done
   for _l in lan wan; do ob user "$_l"; done
+  # the other order on the way out: a hook that is linked later comes
+  # later there, and ipfw's is linked again when its switch goes back on
+  sudo -n sysctl net.inet6.ip6.fw.enable=0 && sudo -n sysctl net.inet6.ip6.fw.enable=1 ||
+    _o6bad="$_o6bad ipfw-ipv6-switch"
+  _pf=pf-then-ipfw
+  for _l in wan lan; do ob root "$_l"; done
   _pf=
   grep -q 'Connection from' "$_u/peers.log" || { cat "$_u/peers.log"; _o6bad="$_o6bad nobody-was-seen-on-port-7002"; }
   sudo -n pfctl -q -d 2> /dev/null || true
