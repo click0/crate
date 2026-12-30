@@ -796,8 +796,11 @@ EOF
 # (uid 65534) from writing to root's files: in the jail that holds, on the
 # host it must not, and after the run the operator's two rules are what
 # is left. A rule that names a jail itself, or negates its whole subject,
-# is refused. Without root crate says that the rules need it.
-# mac_bsdextended is loaded here and stays loaded.
+# is refused. ugidfw(8) exits with 0 whatever it did: a rule it refused
+# was a container that ran without it, and so was every rule of a run
+# without root ("Operation not permitted", and on with the command). Now
+# crate looks whether the rule is there, and without root says up front
+# that the rules need it. mac_bsdextended is loaded here and stays loaded.
 macrules() {
   say "mac_bsdextended rules of a spec, as $(id -un)"
   if [ "$(id -u)" != 0 ]; then
@@ -806,15 +809,18 @@ macrules() {
     crate run -f "$D/mac.crate" -- 'exit 0' > "$D/user/mac.log" 2>&1 < /dev/null || _mrc=$?
     echo "crate run -f mac.crate: exit $_mrc"
     tail -n 6 "$D/user/mac.log" | sed 's/^/  | /'
-    [ "$_mrc" != 0 ] || fail "a run without root with mac_bsdextended rules went through"
     sudo -n ugidfw list > "$D/user/mac.list" 2>&1 || true
     if grep -Eq 'uid (65534|nobody) ' "$D/user/mac.list"; then
       cat "$D/user/mac.list"; fail "a rule is left by the run without root"
     fi
-    if grep -q 'mac_bsdextended needs root' "$D/user/mac.log"; then
-      fixed macrules
+    _mt=
+    ! grep -q '^xran' "$D/user/mac.log" || _mt="$_mt the-command-runs-without-the-specs-rules"
+    [ "$_mrc" != 0 ] || _mt="$_mt exit-0"
+    grep -q 'mac_bsdextended needs root' "$D/user/mac.log" || _mt="$_mt no-word-that-the-rules-need-root"
+    if [ -n "$_mt" ]; then
+      vulnerable macrules "crate run with mac_bsdextended rules, without root:$_mt"
     else
-      vulnerable macrules "crate run with mac_bsdextended rules, without root: no-word-that-the-rules-need-root"
+      fixed macrules
     fi
     return 0
   fi
@@ -822,15 +828,21 @@ macrules() {
   kldstat -q -m mac_bsdextended || kldload mac_bsdextended || fail "mac_bsdextended does not load here"
   rm -rf "$D/mac"; mkdir -p "$D/mac"
   tar -cf "$D/mac/rest.tar" --exclude '*+CRATE.SPEC' "@$D/$NAME.crate"
-  cat > "$D/mac/+CRATE.SPEC" <<'EOF'
+  # mac.crate: nobody may not write root's files; macbad.crate: a rule
+  # crate has nothing against and ugidfw(8) refuses (no mode is "q")
+  for _c in mac macbad; do
+    _r="subject uid 65534 object uid 0 mode rsx"
+    [ "$_c" = mac ] || _r="subject uid 60002 object uid 60004 mode q"
+    cat > "$D/mac/+CRATE.SPEC" <<EOF
 run:
-    command: "/bin/sh -c 'echo xran; eval \"$0\"'"
+    command: "/bin/sh -c 'echo xran; eval \\"\$0\\"'"
 security_advanced:
     mac_bsdextended:
-        - "subject uid 65534 object uid 0 mode rsx"
+        - "$_r"
 EOF
-  tar -cJf "$D/mac.crate" "@$D/mac/rest.tar" -C "$D/mac" +CRATE.SPEC
-  chmod 0644 "$D/mac.crate"
+    tar -cJf "$D/$_c.crate" "@$D/mac/rest.tar" -C "$D/mac" +CRATE.SPEC
+    chmod 0644 "$D/$_c.crate"
+  done
   # mslots <pattern>: the slots of the rules that match
   mslots() { ugidfw list | awk -v p="$1" '$2 == "subject" && $0 ~ p { print $1 }'; }
   mclean() {
@@ -878,6 +890,16 @@ EOF
   echo "ugidfw list after the run:"; sed 's/^/  /' "$_mo.after"
   ! grep -Eq 'uid (65534|nobody) ' "$_mo.after" || _mt="$_mt the-rule-stays-after-the-run"
   grep -q 'uid 60001 ' "$_mo.after" && grep -q 'uid 60003 ' "$_mo.after" || _mbad="$_mbad an-operators-rule-is-gone"
+  mclean
+  # a rule ugidfw(8) refuses: the container does not run without it
+  _mrc=0
+  crate run -f "$D/macbad.crate" -- 'exit 0' > "$_mo.bad" 2>&1 < /dev/null || _mrc=$?
+  echo "crate run -f macbad.crate (mode q): exit $_mrc"
+  tail -n 4 "$_mo.bad" | sed 's/^/  | /'
+  ! grep -q '^xran' "$_mo.bad" || _mt="$_mt the-command-runs-without-the-rule-ugidfw-refused"
+  [ "$_mrc" != 0 ] || _mt="$_mt a-refused-rule-is-exit-0"
+  ! findjail /var/run/crate/0/jail-macbad- || _mbad="$_mbad a-jail-of-macbad-is-left"
+  [ -z "$(mslots 'uid 6000[1-4] ')" ] || { ugidfw list; _mbad="$_mbad a-rule-is-left-after-macbad"; }
   mclean
   # rules crate cannot hold to the jail. Of a uid nobody has and of files
   # nobody owns: where they are taken, they do nothing.
