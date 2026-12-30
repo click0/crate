@@ -50,6 +50,25 @@ they were of every process of the host, and they stayed after the run
   operator's rules around a free slot, nobody's write to root's file in
   the jail and on the host, what is left after the run, a rule
   ugidfw(8) refuses, and a run without root.
+- Checked in CI on FreeBSD 14.5, mac_bsdextended loaded. Before:
+  `reproduced (macrules): the-rule-names-no-jail
+  the-host-is-under-the-jails-rule the-rule-stays-after-the-run
+  the-command-runs-without-the-rule-ugidfw-refused
+  validate-passes-a-rule-with-jailid validate-passes-a-rule-with-not`,
+  and without root `the-command-runs-without-the-specs-rules exit-0` —
+  the rule was `3 subject uid nobody object uid root mode rsx`, nobody
+  on the host got "cannot create /tmp/smoke-macf: Permission denied",
+  and the rule was there after the run. With it: `3 subject uid nobody
+  jailid 23 object uid root mode rsx`; nobody in the jail writes its
+  own file and is refused root's, nobody on the host writes root's;
+  after the run the operator's two rules (slots 0 and 2) are what is
+  left; the rule with mode `q` ends the run with exit 1, no jail and no
+  rule left; a run without root is refused with the reason. The first
+  run of the change left the jail of the refused rule: the add was
+  ahead of the handler that removes the jail, and moved behind it. Not
+  run on FreeBSD: a rule left by a killed run meeting a new jail with
+  its id, a rule that will not be removed, `filesys`, `type` and gid
+  conditions, a superuser's process under a rule.
 
 ## [1.1.175] — 2026-12-29
 
