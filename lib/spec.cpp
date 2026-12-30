@@ -11,6 +11,7 @@
 #include "run_pure.h"       // 1.1.64: run/user
 #include "privacy_pure.h"   // 1.1.67: privacy/hostid, privacy/hostname
 #include "dns_filter_pure.h" // 1.1.108: dns_filter installs unbound
+#include "mac_pure.h"        // 1.1.176: mac_bsdextended rules
 #include "config.h"
 #include "pathnames.h"       // 1.1.118: CRATE_PATH_PCICONF
 #include "util.h"
@@ -1206,6 +1207,10 @@ static Spec parseSpecFromNode(YAML::Node top) {
             ERR("security_advanced/capsicum must be a boolean")
         } else if (isKey(b, "mac_bsdextended") || isKey(b, "mac-bsdextended")) {
           listOrScalarOnly(b.second, spec.securityAdvanced->macRules, "security_advanced/mac_bsdextended");
+          // 1.1.176: a rule crate can hold to the container's jail
+          for (const auto &rule : spec.securityAdvanced->macRules)
+            if (auto bad = MacPure::checkUgidfwRule(rule); !bad.empty())
+              ERR("security_advanced/mac_bsdextended: '" << rule << "': " << bad)
         } else if (isKey(b, "mac_portacl") || isKey(b, "mac-portacl")) {
           if (b.second.IsMap()) {
             for (auto p : b.second) {

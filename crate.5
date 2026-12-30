@@ -2069,7 +2069,42 @@ shows the resulting view from inside.
 .It Sy security_advanced/capsicum
 Enable Capsicum capability mode.
 .It Sy security_advanced/mac_bsdextended
-List of ugidfw rules.
+A list of
+.Xr mac_bsdextended 4
+rules for the container's processes, each the words
+.Xr ugidfw 8
+takes after
+.Cm add :
+.Ql subject [uid U] [gid G] object ... mode M .
+.Nm
+holds each rule to the container: it writes
+.Ql jailid
+with the jail's id into the subject, adds the rule once the jail exists
+and before anything runs in it, and removes it when the container
+stops.
+So a rule of the spec names no jail
+.Pq one that does is refused ,
+and a subject with no condition is every process of the container.
+.Ql subject not ...
+is refused as well: it would negate the jail too; write
+.Ql \&!
+before the condition it is for.
+.Bd -literal -offset indent
+security_advanced:
+    mac_bsdextended:
+        - "subject uid 65534 object uid 0 mode rsx"
+.Ed
+.Pp
+keeps uid 65534 of the container from writing to files root owns.
+The rules need root: they are the host's
+.Pq Va security.mac.bsdextended ,
+and
+.Xr crated 8
+has no verb for them, so a rootless run with them is refused.
+Up to 1.1.175 a rule went to
+.Xr ugidfw 8
+as written and before the jail existed: with no jail in it, it was of
+every process of the host, and it stayed after the run.
 .It Sy security_advanced/mac_portacl/allow_ports
 Port binding restrictions.
 The rules are merged into the host-wide

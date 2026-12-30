@@ -1112,42 +1112,37 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   }
 
   // MAC bsdextended rules (§8)
-  // 0.8.31: cleanup handler now actually REMOVES the rules at
-  // teardown (pre-0.8.31 it just listed them — the rules
-  // accumulated across runs in /dev/ugidfw, eventually filling
-  // the kernel's rule table). The handler captures a shared
-  // jid pointer because the jid isn't known until later in this
-  // function (RunJail::createJail). Pre-init value -1 means
-  // "no jail created yet, nothing scoped to remove".
+  // 0.8.31: the rules are removed at teardown (before, they were only
+  // listed and piled up).
+  // 1.1.176: they are added once the jail is there (below, after
+  // createJail), with its id in them. They went to ugidfw(8) here, as
+  // the spec has them: no jail in them, so they were of every process of
+  // the host, and the removal, which looks for the jail's id, found none
+  // of them. Here: what can be refused before anything is made, and the
+  // removal, which waits for the jid.
   auto macJidShared = std::make_shared<int>(-1);
   RunAtEnd removeMacRules;
   RunAtEnd removePortaclRulesAtEnd;   // 1.1.44
   if (spec.securityAdvanced) {
     if (!spec.securityAdvanced->macRules.empty()) {
+      // the rules are sysctl nodes only root writes, and crated has no
+      // verb for them. ugidfw(8) said "Operation not permitted" and
+      // exited with 0: the container ran without the spec's rules.
+      if (::geteuid() != 0)
+        ERR("security_advanced/mac_bsdextended needs root: the rules are the host's "
+            "(security.mac.bsdextended), and crated has no verb that sets them for a "
+            "rootless run")
       LOG("loading MAC bsdextended rules")
       Util::ensureKernelModuleIsLoaded("mac_bsdextended");
-      for (auto &rule : spec.securityAdvanced->macRules) {
-        LOG("adding MAC rule: " << rule)
-        MacOps::addUgidfwRuleRaw(rule);
-      }
       removeMacRules.reset([macJidShared, &args]() {
-        if (*macJidShared <= 0) {
-          // Jail never came up; rules were added without a jailid
-          // scope so we can't selectively remove them. Operator
-          // sees a warning. (mac_bsdextended rules without jailid
-          // apply host-wide — a separate pre-existing bug.)
-          LOG("MAC bsdextended cleanup: jail never created; rules "
-              "left in place — run `ugidfw list` and clean by hand")
-          return;
-        }
+        if (*macJidShared <= 0) return;   // no jail was made: no rule either
         LOG("removing MAC bsdextended rules for jid " << *macJidShared)
         try {
           MacOps::removeUgidfwRules(*macJidShared);
         } catch (const std::exception &ex) {
           std::cerr << rang::fg::yellow
                     << "MAC bsdextended cleanup failed: " << ex.what()
-                    << " — leftover rules may persist; run "
-                    << "`ugidfw list` and clean by hand"
+                    << " — see `ugidfw list`"
                     << rang::style::reset << std::endl;
         }
       });
@@ -1464,6 +1459,18 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // the rationale (cleanup needed jid which wasn't yet available
   // when the handler was wired).
   *macJidShared = jid;
+  // 1.1.176: the spec's mac_bsdextended rules, for this jail. Nothing
+  // runs in it yet. A rule that already names this jid is of a jail that
+  // is gone (a run that was killed): it would be this jail's now.
+  if (spec.securityAdvanced && !spec.securityAdvanced->macRules.empty()) {
+    if (unsigned stale = MacOps::removeUgidfwRules(jid))
+      WARN("removed " << stale << " mac_bsdextended rule(s) an earlier jail with id "
+           << jid << " left behind")
+    for (auto &rule : spec.securityAdvanced->macRules) {
+      LOG("adding MAC rule for jail " << jid << ": " << rule)
+      MacOps::addUgidfwRuleForJail(rule, jid);
+    }
+  }
 
   // 0.8.21: register the {jail-name -> .crate path} pair so the
   // daemon's control-plane PostStart can find the spec on a later

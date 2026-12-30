@@ -290,6 +290,31 @@ ATF_TEST_CASE_BODY(gpu_driver_packages)
     "vgapci0@pci0:3:0:0:\tclass=0x030000 rev=0x41 hdr=0x00 vendor=0x1a03 device=0x2000 subvendor=0x10de\n") == V());
 }
 
+// 1.1.176: a mac_bsdextended rule is one crate can hold to the jail
+ATF_TEST_CASE_WITHOUT_HEAD(mac_bsdextended_rules);
+ATF_TEST_CASE_BODY(mac_bsdextended_rules)
+{
+	const std::string head = "base:\n    keep:\n        - /bin/sh\nrun:\n    command: /bin/sh\n"
+	                         "security_advanced:\n    mac_bsdextended:\n";
+	auto spec = parse(head + "        - \"subject uid 65534 object uid 0 mode rsx\"\n"
+	                         "        - \"subject object filesys /data mode n\"\n");
+	ATF_REQUIRE(spec.securityAdvanced);
+	ATF_REQUIRE_EQ(spec.securityAdvanced->macRules.size(), (size_t)2);
+	ATF_REQUIRE_EQ(spec.securityAdvanced->macRules[0], std::string("subject uid 65534 object uid 0 mode rsx"));
+
+	auto r = refusal(head + "        - \"subject uid 65534 jailid 3 object uid 0 mode n\"\n");
+	ATF_REQUIRE(has(r, "security_advanced/mac_bsdextended"));
+	ATF_REQUIRE(has(r, "'jailid' is crate's to set"));
+	r = refusal(head + "        - \"subject not uid 0 object uid 0 mode n\"\n");
+	ATF_REQUIRE(has(r, "'subject not'"));
+	r = refusal(head + "        - \"uid 5 object uid 0 mode n\"\n");
+	ATF_REQUIRE(has(r, "starts with 'subject'"));
+	// the second rule of two is checked too
+	r = refusal(head + "        - \"subject uid 5 object uid 0 mode n\"\n"
+	                   "        - \"subject uid 5 mode n\"\n");
+	ATF_REQUIRE(has(r, "no 'object'"));
+}
+
 ATF_INIT_TEST_CASES(tcs)
 {
   ATF_ADD_TEST_CASE(tcs, security_children_max_and_cpuset);
@@ -302,4 +327,5 @@ ATF_INIT_TEST_CASES(tcs)
   ATF_ADD_TEST_CASE(tcs, merge_specs);
   ATF_ADD_TEST_CASE(tcs, gl_option_detects_the_gpu);
   ATF_ADD_TEST_CASE(tcs, gpu_driver_packages);
+  ATF_ADD_TEST_CASE(tcs, mac_bsdextended_rules);
 }

@@ -1,6 +1,6 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 //
-// MAC framework: ugidfw via /dev/ugidfw ioctl, portacl via sysctl.
+// MAC framework: mac_bsdextended rules through ugidfw(8), portacl via sysctl.
 
 #include "mac_ops.h"
 #include "mac_pure.h"     // 1.1.44: portacl list merge/remove
@@ -8,11 +8,8 @@
 #include "util.h"
 #include "err.h"
 
-#include <sys/ioctl.h>
+#include <sys/types.h>
 #include <sys/sysctl.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <string.h>
 
 #include <sstream>
 
@@ -20,116 +17,48 @@
 
 namespace MacOps {
 
-// --- /dev/ugidfw ioctl-based access ---
+// --- mac_bsdextended rules, through ugidfw(8) ---
 
-static const char *UGIDFW_DEV = "/dev/ugidfw";
-
-// --- Runtime detection: native ioctl vs shell ugidfw(8) ---
-
-static bool g_ugidfwDetected = false;
-static bool g_ugidfwNative = false;
-
-// Check whether /dev/ugidfw is accessible for read+write.
-// If the device node exists and is accessible, the native ioctl path
-// will be used; otherwise all operations fall back to ugidfw(8).
-// Result is probed once and cached for the process lifetime.
-bool useNativeUgidfw() {
-  if (!g_ugidfwDetected) {
-    g_ugidfwDetected = true;
-    g_ugidfwNative = (::access(UGIDFW_DEV, R_OK | W_OK) == 0);
-  }
-  return g_ugidfwNative;
+// The slots of the rules that have jail `jid` for their subject.
+static std::vector<int> slotsOfJail(int jid) {
+  return MacPure::ugidfwSlotsOfJail(
+    Util::execCommandGetOutput({CRATE_PATH_UGIDFW, "list"}, "list mac_bsdextended rules"), jid);
 }
 
-// RAII wrapper for /dev/ugidfw file descriptor
-class UgidfwDev {
-public:
-  UgidfwDev() : fd_(::open(UGIDFW_DEV, O_RDWR)) {}
-  ~UgidfwDev() { if (fd_ >= 0) ::close(fd_); }
-  int fd() const { return fd_; }
-  bool valid() const { return fd_ >= 0; }
-private:
-  int fd_;
-};
-
-// Native ugidfw ioctl path is not available on stock FreeBSD —
-// mac_bsdextended uses sysctl, not /dev/ugidfw ioctls.
-// Always fall through to the ugidfw(8) command fallback.
-static bool nativeAddRule(const UgidfwRule &) { return false; }
-
-static bool nativeRemoveRule(int) { return false; }
-
-// --- Public API ---
-
-void addUgidfwRule(const UgidfwRule &rule) {
-  // Try native ioctl first (only if /dev/ugidfw is accessible)
-  if (nativeAddRule(rule))
-    return;
-
-  // Fallback to ugidfw(8) command
-  std::ostringstream ss;
-  ss << "add";
-  if (rule.jailJid >= 0)
-    ss << " subject jailid " << rule.jailJid;
-  if (rule.subjectUid >= 0)
-    ss << " subject uid " << rule.subjectUid;
-  if (rule.objectUid >= 0)
-    ss << " object uid " << rule.objectUid;
-  if (!rule.objectPath.empty())
-    ss << " object filesys " << rule.objectPath;
-  ss << " mode ";
-  if (rule.mode == 0)
-    ss << "n";
-  else {
-    if (rule.mode & 4) ss << "r";
-    if (rule.mode & 2) ss << "w";
-    if (rule.mode & 1) ss << "x";
-  }
-
-  // 1.1.44: ugidfw(8) parses per argv — one token per word, not the
-  // whole rule as a single argument (which it rejected).
-  auto words = Util::splitString(ss.str(), " ");
-  std::vector<std::string> argv{CRATE_PATH_UGIDFW};
-  argv.insert(argv.end(), words.begin(), words.end());
-  Util::execCommand(argv, "add ugidfw rule");
+void addUgidfwRuleForJail(const std::string &rule, int jid) {
+  // 1.1.44: ugidfw(8) parses per argv — one token per word.
+  // 1.1.176: with `jailid <jid>` in the subject. And ugidfw(8) exits
+  // with 0 whatever it did — a rule it would not read, or was not let
+  // write, is a line on stderr — so the rule is looked for: the
+  // container ran without it.
+  const size_t before = slotsOfJail(jid).size();
+  std::vector<std::string> argv{CRATE_PATH_UGIDFW, "add"};
+  for (const auto &word : MacPure::ugidfwRuleForJail(rule, jid))
+    argv.push_back(word);
+  Util::execCommand(argv, STR("add the mac_bsdextended rule '" << rule << "' for jail " << jid));
+  if (slotsOfJail(jid).size() != before + 1)
+    ERR("ugidfw(8) did not take the mac_bsdextended rule '" << rule << "' for jail " << jid
+        << " (its own message is above)")
 }
 
-void addUgidfwRuleRaw(const std::string &ruleStr) {
-  auto ruleArgs = Util::splitString(ruleStr, " ");
-  auto fullArgs = std::vector<std::string>{CRATE_PATH_UGIDFW, "add"};
-  fullArgs.insert(fullArgs.end(), ruleArgs.begin(), ruleArgs.end());
-  Util::execCommand(fullArgs, STR("add ugidfw rule: " << ruleStr));
-}
-
-void removeUgidfwRules(int jailJid) {
-  std::vector<std::string> rules;
-  listUgidfwRules(rules);
-
-  auto jidStr = std::to_string(jailJid);
-  for (size_t i = rules.size(); i > 0; i--) {
-    auto &r = rules[i - 1];
-    if (r.find(STR("jailid " << jidStr)) != std::string::npos) {
-      // Try native ioctl first (only if /dev/ugidfw is accessible)
-      if (nativeRemoveRule((int)(i - 1)))
-        continue;
-      // Fallback
-      try {
-        Util::execCommand({CRATE_PATH_UGIDFW, "remove", std::to_string(i - 1)},
-          "remove ugidfw rule");
-      } catch (...) {}
+unsigned removeUgidfwRules(int jailJid) {
+  // 1.1.176: by the slots ugidfw(8) names, of the rules that have this
+  // jail for their subject. A slot stays with its rule, so a rule added
+  // meanwhile moves nothing. ugidfw(8)'s exit status says nothing (see
+  // above): what is left is looked for.
+  const auto slots = slotsOfJail(jailJid);
+  if (slots.empty()) return 0;
+  for (int slot : slots) {
+    try {
+      Util::execCommand({CRATE_PATH_UGIDFW, "remove", std::to_string(slot)},
+        "remove a mac_bsdextended rule");
+    } catch (const std::exception &) {
     }
   }
-}
-
-void listUgidfwRules(std::vector<std::string> &output) {
-  try {
-    auto result = Util::execCommandGetOutput({CRATE_PATH_UGIDFW, "list"}, "list ugidfw rules");
-    std::istringstream is(result);
-    std::string line;
-    while (std::getline(is, line))
-      if (!line.empty())
-        output.push_back(line);
-  } catch (...) {}
+  if (const auto left = slotsOfJail(jailJid); !left.empty())
+    ERR(left.size() << " of the " << slots.size() << " mac_bsdextended rule(s) of jail "
+        << jailJid << " would not be removed")
+  return (unsigned)slots.size();
 }
 
 static std::vector<std::string> portaclTokens(const std::vector<PortaclRule> &rules) {
