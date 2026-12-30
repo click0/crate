@@ -293,9 +293,16 @@ The bhyve/VM track is in TODO2.
 * (LOW) ipfw_ops.cpp:85 treats EINVAL from IP_FW_XGET as "native API
   available" — EINVAL can also mean an unsupported opcode on an older
   kernel; needs a FreeBSD check before changing.
-* (LOW) mac_ops.cpp removeUgidfwRules deletes by list-line index (a
-  concurrent add shifts indexes); the native path should match rules
-  by content.
+* (LOW, left open by 1.1.176) security_advanced/mac_bsdextended needs
+  root: the rules are the host's sysctl nodes and crated has no verb for
+  them, so a rootless run with them is refused (it ran without them
+  before). The rules of a run that was killed (SIGKILL, no teardown)
+  stay under its jail id until a
+  container with rules gets that id — `crate clean` and `crate doctor`
+  do not look at them. `subject not ...` is refused, not rewritten. The
+  rules are not in `crate info`. Checked in CI with one rule (a uid kept
+  from writing root's files); `filesys`, `type` and gid conditions were
+  not run.
 * (LOW) healthcheck `retries: 0` means the first failure is UNHEALTHY —
   that is the documented meaning of zero retries; left as is.
 * (LOW, left open by 1.1.74) the `firewall:` policy and bridge-mode

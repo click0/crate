@@ -106,12 +106,12 @@
 
 **Реалізовано (коміт 1):**
 - ✅ 6.1 Нативний IPFW API (setsockopt IP_FW3)
-- ✅ 6.2 Нативний MAC ioctl (/dev/ugidfw)
+- ❌ 6.2 Нативний MAC ioctl (/dev/ugidfw) — такого пристрою немає; правила mac_bsdextended ідуть через `ugidfw(8)` (каркас прибрано в 1.1.176)
 - ✅ 6.3 Кешування base.txz (SHA-256)
 
 **Виправлено (коміт 2):**
 - ✅ Runtime detection — `useNativeApi()` з кешованим тестом сокету
-- ✅ `/dev/ugidfw` перевірка — `useNativeUgidfw()` з access() check
+- ❌ `/dev/ugidfw` перевірка — `useNativeUgidfw()` перевіряла пристрій, якого немає, і нічого не вмикала (прибрано в 1.1.176)
 - ✅ Cache eviction — `cleanBaseCache(maxEntries=5)` + warning > 5GB
 - ✅ Performance logging — std::chrono таймінг для native vs shell
 

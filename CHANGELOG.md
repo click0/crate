@@ -6,6 +6,70 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.176] — 2026-12-30
+
+**The mac_bsdextended rules of a spec are of its jail and go with it:
+they were of every process of the host, and they stayed after the run
+(TODO §7 LOW, "removeUgidfwRules deletes by list-line index").**
+
+- A rule of `security_advanced/mac_bsdextended` went to ugidfw(8) as
+  the spec has it, before the jail existed. With no jail in it, it was
+  of the whole host: a rule that keeps a uid of the container from
+  root's files kept that uid of the host from them.
+- Nothing removed it. The removal at teardown looks for the rules that
+  name the jail's id, and the spec's rules named none. For a rule that
+  did, it took the line's place in `ugidfw list` for the rule's number:
+  the list starts with a line of counts and the slots have gaps, so
+  `ugidfw remove` would have taken another rule — and "jailid 1" was
+  found in "jailid 12".
+- Now crate writes `jailid <jid>` into the subject of each rule and
+  adds it once the jail is there, before anything runs in it
+  (`MacPure::ugidfwRuleForJail`). At teardown the rules whose subject is
+  that jail are removed by the slots ugidfw(8) names
+  (`MacPure::ugidfwSlotsOfJail`); a failure to remove one is said. A
+  rule an earlier jail with the same id left behind is removed before
+  the new jail's are added.
+- A rule crate cannot hold to the jail is refused when the spec is
+  read, by `crate validate` and `crate create` too: one that names a
+  jail itself, one with `subject not` (it would negate the jail), one
+  that is not `subject ... object ... mode ...`.
+- ugidfw(8) exits with 0 whatever it did. A rule it would not read
+  was a line on stderr and a container that ran without it. Now crate
+  looks whether the rule is there after the add, and whether it is gone
+  after the remove.
+- A rootless run with these rules is refused up front, with the
+  reason. It ran: ugidfw(8) said "Operation not permitted", exited with
+  0, and the command started without any of the spec's rules.
+- The scaffolding of a native path over `/dev/ugidfw` is gone
+  (`useNativeUgidfw`, two functions that returned false, a rule builder
+  nothing called): there is no such device.
+  docs/phase-coverage-review.md said it was done.
+- crate.5 describes the key; unit tests for the rule, the list and the
+  parser.
+- Smoke: `macrules`, with mac_bsdextended loaded in the VM — the
+  operator's rules around a free slot, nobody's write to root's file in
+  the jail and on the host, what is left after the run, a rule
+  ugidfw(8) refuses, and a run without root.
+- Checked in CI on FreeBSD 14.5, mac_bsdextended loaded. Before:
+  `reproduced (macrules): the-rule-names-no-jail
+  the-host-is-under-the-jails-rule the-rule-stays-after-the-run
+  the-command-runs-without-the-rule-ugidfw-refused
+  validate-passes-a-rule-with-jailid validate-passes-a-rule-with-not`,
+  and without root `the-command-runs-without-the-specs-rules exit-0` —
+  the rule was `3 subject uid nobody object uid root mode rsx`, nobody
+  on the host got "cannot create /tmp/smoke-macf: Permission denied",
+  and the rule was there after the run. With it: `3 subject uid nobody
+  jailid 23 object uid root mode rsx`; nobody in the jail writes its
+  own file and is refused root's, nobody on the host writes root's;
+  after the run the operator's two rules (slots 0 and 2) are what is
+  left; the rule with mode `q` ends the run with exit 1, no jail and no
+  rule left; a run without root is refused with the reason. The first
+  run of the change left the jail of the refused rule: the add was
+  ahead of the handler that removes the jail, and moved behind it. Not
+  run on FreeBSD: a rule left by a killed run meeting a new jail with
+  its id, a rule that will not be removed, `filesys`, `type` and gid
+  conditions, a superuser's process under a rule.
+
 ## [1.1.175] — 2026-12-29
 
 **`crate stats` of one's own jail reads its limits in full, not as

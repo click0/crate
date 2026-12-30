@@ -151,7 +151,8 @@ std::vector<std::string> gatherWarnings(const Spec &spec) {
     if (spec.securityAdvanced->capsicum)
       w.push_back("capsicum mode is very restrictive — only pre-opened file descriptors will be usable");
     if (!spec.securityAdvanced->macRules.empty())
-      w.push_back("mac_bsdextended rules require the mac_bsdextended kernel module to be loaded");
+      // 1.1.176: and root — crated has no verb for them
+      w.push_back("mac_bsdextended rules need root and the mac_bsdextended kernel module (crate run loads it); a rootless run with them is refused");
   }
 
   if (spec.terminalOptions) {

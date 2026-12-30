@@ -75,7 +75,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
 # thrpolicy, thrstale, thrload, thrmove, thrdoctor, statsuser,
-# jailiface, repin, exitwhy)
+# jailiface, repin, exitwhy, macrules)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -783,6 +783,141 @@ EOF
     vulnerable retunedec "crate retune with a fraction:$_rt"
   else
     fixed retunedec
+  fi
+}
+
+# macrules: 1.1.176 — the mac_bsdextended rules of a spec
+# (security_advanced/mac_bsdextended) are of the container's jail and go
+# with it. They went to ugidfw(8) as written, before the jail existed:
+# with no jail in them — of every process of the host — and they stayed
+# after the run (the removal looked for "jailid <jid>", and took a line's
+# place in `ugidfw list` for the rule's number). Here the operator has
+# rules of their own around a free slot, and the spec's rule keeps nobody
+# (uid 65534) from writing to root's files: in the jail that holds, on the
+# host it must not, and after the run the operator's two rules are what
+# is left. A rule that names a jail itself, or negates its whole subject,
+# is refused. ugidfw(8) exits with 0 whatever it did: a rule it refused
+# was a container that ran without it, and so was every rule of a run
+# without root ("Operation not permitted", and on with the command). Now
+# crate looks whether the rule is there, and without root says up front
+# that the rules need it. mac_bsdextended is loaded here and stays loaded.
+macrules() {
+  say "mac_bsdextended rules of a spec, as $(id -un)"
+  if [ "$(id -u)" != 0 ]; then
+    [ -s "$D/mac.crate" ] || fail "the macrules check needs mac.crate (the root phase makes it)"
+    _mrc=0
+    crate run -f "$D/mac.crate" -- 'exit 0' > "$D/user/mac.log" 2>&1 < /dev/null || _mrc=$?
+    echo "crate run -f mac.crate: exit $_mrc"
+    tail -n 6 "$D/user/mac.log" | sed 's/^/  | /'
+    sudo -n ugidfw list > "$D/user/mac.list" 2>&1 || true
+    if grep -Eq 'uid (65534|nobody) ' "$D/user/mac.list"; then
+      cat "$D/user/mac.list"; fail "a rule is left by the run without root"
+    fi
+    _mt=
+    ! grep -q '^xran' "$D/user/mac.log" || _mt="$_mt the-command-runs-without-the-specs-rules"
+    [ "$_mrc" != 0 ] || _mt="$_mt exit-0"
+    grep -q 'mac_bsdextended needs root' "$D/user/mac.log" || _mt="$_mt no-word-that-the-rules-need-root"
+    if [ -n "$_mt" ]; then
+      vulnerable macrules "crate run with mac_bsdextended rules, without root:$_mt"
+    else
+      fixed macrules
+    fi
+    return 0
+  fi
+  _mt= _mbad= _mo=$D/mac.log _mh=/tmp/smoke-macf
+  kldstat -q -m mac_bsdextended || kldload mac_bsdextended || fail "mac_bsdextended does not load here"
+  rm -rf "$D/mac"; mkdir -p "$D/mac"
+  tar -cf "$D/mac/rest.tar" --exclude '*+CRATE.SPEC' "@$D/$NAME.crate"
+  # mac.crate: nobody may not write root's files; macbad.crate: a rule
+  # crate has nothing against and ugidfw(8) refuses (no mode is "q")
+  for _c in mac macbad; do
+    _r="subject uid 65534 object uid 0 mode rsx"
+    [ "$_c" = mac ] || _r="subject uid 60002 object uid 60004 mode q"
+    cat > "$D/mac/+CRATE.SPEC" <<EOF
+run:
+    command: "/bin/sh -c 'echo xran; eval \\"\$0\\"'"
+security_advanced:
+    mac_bsdextended:
+        - "$_r"
+EOF
+    tar -cJf "$D/$_c.crate" "@$D/mac/rest.tar" -C "$D/mac" +CRATE.SPEC
+    chmod 0644 "$D/$_c.crate"
+  done
+  # mslots <pattern>: the slots of the rules that match
+  mslots() { ugidfw list | awk -v p="$1" '$2 == "subject" && $0 ~ p { print $1 }'; }
+  mclean() {
+    for _s in $(mslots 'uid (6000[1-4]|65534|nobody) '); do ugidfw remove "$_s" > /dev/null 2>&1 || true; done
+    rm -f "$_mh"
+  }
+  mclean
+  # the operator's rules: three, the middle one removed — a free slot
+  # between two that are taken. They are of uids nobody has.
+  for _u in 60001 60002 60003; do
+    ugidfw add subject uid "$_u" object uid 60004 mode n > /dev/null || { mclean; fail "ugidfw add does not work here"; }
+  done
+  ugidfw remove "$(mslots 'uid 60002 ')" > /dev/null
+  echo "ugidfw list before the run:"; ugidfw list | sed 's/^/  /'
+  : > "$_mh"; chmod 0666 "$_mh"
+  crate run -f "$D/mac.crate" -- 'exec /bin/sleep 300' > "$_mo" 2>&1 < /dev/null &
+  _mpid=$!
+  if ! waitfor 60 findjail /var/run/crate/0/jail-mac- || ! waitfor 30 logged "$_mo" '^xran'; then
+    cat "$_mo"; kill "$_mpid" 2> /dev/null || true; mclean; fail "no jail of mac.crate"
+  fi
+  ugidfw list > "$_mo.during" 2>&1 || true
+  echo "ugidfw list with jail $J running:"; sed 's/^/  /' "$_mo.during"
+  _ml=$(grep -E 'uid (65534|nobody) ' "$_mo.during") || _ml=
+  [ -n "$_ml" ] || _mbad="$_mbad no-rule-of-the-spec"
+  case "$_ml" in
+  *" jailid $J object "*) ;;
+  *) _mt="$_mt the-rule-names-no-jail" ;;
+  esac
+  # nobody in the jail: its own file is its to write, root's is not
+  ls -ld "$P" | sed 's/^/  /'
+  : > "$P/macf"; chmod 0666 "$P/macf"
+  : > "$P/macg"; chown 65534 "$P/macg"
+  _jo=0; jexec -u nobody "$J" /bin/sh -c 'echo x >> /macg' > "$_mo.jg" 2>&1 || _jo=$?
+  _jr=0; jexec -u nobody "$J" /bin/sh -c 'echo x >> /macf' > "$_mo.jf" 2>&1 || _jr=$?
+  # and on the host root's file (mode 0666) is nobody's to write as ever
+  _hr=0; chroot -u nobody / /bin/sh -c "echo x >> $_mh" > "$_mo.hf" 2>&1 || _hr=$?
+  echo "in the jail, nobody writes its own file: exit $_jo $(cat "$_mo.jg"); root's: exit $_jr $(cat "$_mo.jf")"
+  echo "on the host, nobody writes root's file: exit $_hr $(cat "$_mo.hf")"
+  [ "$_jo" = 0 ] || _mbad="$_mbad nobody-cannot-write-its-own-file-in-the-jail"
+  [ "$_jr" != 0 ] || _mbad="$_mbad the-rule-does-not-hold-in-the-jail"
+  [ "$_hr" = 0 ] || _mt="$_mt the-host-is-under-the-jails-rule"
+  crate stop "$J" > /dev/null || true
+  wait "$_mpid" || true
+  ugidfw list > "$_mo.after" 2>&1 || true
+  echo "ugidfw list after the run:"; sed 's/^/  /' "$_mo.after"
+  ! grep -Eq 'uid (65534|nobody) ' "$_mo.after" || _mt="$_mt the-rule-stays-after-the-run"
+  grep -q 'uid 60001 ' "$_mo.after" && grep -q 'uid 60003 ' "$_mo.after" || _mbad="$_mbad an-operators-rule-is-gone"
+  mclean
+  # a rule ugidfw(8) refuses: the container does not run without it
+  _mrc=0
+  crate run -f "$D/macbad.crate" -- 'exit 0' > "$_mo.bad" 2>&1 < /dev/null || _mrc=$?
+  echo "crate run -f macbad.crate (mode q): exit $_mrc"
+  tail -n 4 "$_mo.bad" | sed 's/^/  | /'
+  ! grep -q '^xran' "$_mo.bad" || _mt="$_mt the-command-runs-without-the-rule-ugidfw-refused"
+  [ "$_mrc" != 0 ] || _mt="$_mt a-refused-rule-is-exit-0"
+  ! findjail /var/run/crate/0/jail-macbad- || _mbad="$_mbad a-jail-of-macbad-is-left"
+  [ -z "$(mslots 'uid 6000[1-4] ')" ] || { ugidfw list; _mbad="$_mbad a-rule-is-left-after-macbad"; }
+  mclean
+  # rules crate cannot hold to the jail. Of a uid nobody has and of files
+  # nobody owns: where they are taken, they do nothing.
+  for _c in jailid not; do
+    _r="subject uid 60001 jailid 1 object uid 60004 mode n"
+    [ "$_c" = jailid ] || _r="subject not uid 60001 object uid 60004 mode n"
+    { cat "$D/$NAME.yml"; printf 'security_advanced:\n    mac_bsdextended:\n        - "%s"\n' "$_r"; } > "$D/mac/$_c.yml"
+    _mv=0
+    crate validate "$D/mac/$_c.yml" > "$D/mac/$_c.log" 2>&1 || _mv=$?
+    echo "crate validate, \"$_r\": exit $_mv: $(grep -i 'mac_bsdextended' "$D/mac/$_c.log" | tail -n 1)"
+    [ "$_mv" != 0 ] || _mt="$_mt validate-passes-a-rule-with-$_c"
+  done
+  rm -rf "$D/mac"
+  [ -z "$_mbad" ] || fail "mac_bsdextended rules of a spec:$_mbad${_mt:+; bugs:$_mt}"
+  if [ -n "$_mt" ]; then
+    vulnerable macrules "mac_bsdextended rules of a spec:$_mt"
+  else
+    fixed macrules
   fi
 }
 
@@ -3548,6 +3683,7 @@ root)
   exitwhy   # 1.1.174: after exitcodes (its crate)
   stopagain # 1.1.159
   retunedec # 1.1.160: after exitcodes (its crate)
+  macrules  # 1.1.176: loads mac_bsdextended, which stays
   ;;
 
 crated)
@@ -3605,6 +3741,7 @@ user)
   exitcodes # 1.1.158
   exitwhy   # 1.1.174: after exitcodes (its crate)
   stopagain # 1.1.159
+  macrules  # 1.1.176: the crate of root's macrules
   macs
   tmpfs
   jailconf  # 1.1.142

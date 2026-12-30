@@ -1,7 +1,7 @@
 // Copyright (C) 2026 by Vladyslav V. Prodan <github.com/click0>. All rights reserved.
 //
-// MAC framework operations: ugidfw (mac_bsdextended) via ioctl,
-// mac_portacl via sysctl. Replaces ugidfw(8) shell calls.
+// MAC framework operations: mac_bsdextended rules through ugidfw(8),
+// mac_portacl via sysctl.
 
 #pragma once
 
@@ -10,25 +10,23 @@
 
 namespace MacOps {
 
-// Runtime detection: returns true if /dev/ugidfw is accessible for
-// read+write so the native ioctl path can be used.  Cached.
-bool useNativeUgidfw();
+// mac_bsdextended rules, through ugidfw(8).
+//
+// 1.1.176: a rule of a spec is held to the container's jail and is found
+// by it again (MacPure::ugidfwRuleForJail, ugidfwSlotsOfJail). The rule
+// went in as written, before the jail existed, and the removal took a
+// line's place in `ugidfw list` for the rule's number. The scaffolding of
+// a native path over /dev/ugidfw is gone: there is no such device (the
+// rules are the sysctl nodes of security.mac.bsdextended, which ugidfw(8)
+// writes), and its two functions returned false.
 
-// mac_bsdextended (ugidfw) rule management via /dev/ugidfw ioctl.
-// Falls back to ugidfw(8) command if /dev/ugidfw is not accessible.
-
-struct UgidfwRule {
-  int jailJid = -1;      // -1 = not jail-specific
-  int subjectUid = -1;   // -1 = any
-  int objectUid = -1;    // -1 = any
-  std::string objectPath; // empty = any
-  int mode = 0;          // bitmask: 0 = deny all
-};
-
-void addUgidfwRule(const UgidfwRule &rule);
-void addUgidfwRuleRaw(const std::string &ruleStr);
-void removeUgidfwRules(int jailJid);
-void listUgidfwRules(std::vector<std::string> &output);
+// Adds `rule` (one MacPure::checkUgidfwRule passed) for jail `jid`.
+// Throws when the rule is not there afterwards: ugidfw(8) exits with 0
+// whether it added the rule or refused it.
+void addUgidfwRuleForJail(const std::string &rule, int jid);
+// Removes the rules whose subject is jail `jid`; how many there were.
+// Throws when one of them is still there afterwards.
+unsigned removeUgidfwRules(int jailJid);
 
 // mac_portacl via sysctl
 struct PortaclRule {
