@@ -30,6 +30,14 @@ default route's alone (TODO §3 LOW from 1.1.149).**
   is the host's other interface; every run tries an IPv4 and an IPv6
   address behind it.
 
+Checked in CI (FreeBSD 14.5, ipfw, with and without pf, a gif tunnel
+as the other interface). On 1.1.177 all fourteen runs that should not
+— root's and the ones through crated, `none`, `dns`, `host`, `lan`,
+`wan`, `wan dns` — connected to both addresses behind the tunnel. On
+1.1.178 none of them does, and root's `wan lan` run connects to both.
+Not run: a second NIC or a real VPN, another jail's epair as the way
+out, a run through crated with `wan lan`.
+
 ## [1.1.177] — 2026-12-30
 
 **`outbound:` over IPv6: pf translates the jail's address for the
