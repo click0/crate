@@ -1472,9 +1472,13 @@ std::string validateSetJailPf(const SetJailPfReq &r) {
     std::vector<IpfwJailPure::PortMap> maps;
     if (auto e = IpfwJailPure::parsePortMaps(r.rdr6, maps); !e.empty()) return "set_jail_pf: rdr6: " + e;
     if (!r.nat66Out && maps.empty()) return "set_jail_pf: nat66_epair without nat66_out or rdr6";
+    // 1.1.177
+    if (!r.nat66To.empty() && r.nat66To != "lan" && r.nat66To != "wan")
+      return "set_jail_pf: nat66_to must be lan or wan, got '" + r.nat66To + "'";
+    if (!r.nat66To.empty() && !r.nat66Out) return "set_jail_pf: nat66_to without nat66_out";
     any = true;
-  } else if (r.nat66Out || !r.rdr6.empty()) {
-    return "set_jail_pf: nat66_out / rdr6 without nat66_epair";
+  } else if (r.nat66Out || !r.rdr6.empty() || !r.nat66To.empty()) {
+    return "set_jail_pf: nat66_out / nat66_to / rdr6 without nat66_epair";
   }
   std::vector<std::string> ifaces, cidrs;
   std::vector<unsigned> ports;

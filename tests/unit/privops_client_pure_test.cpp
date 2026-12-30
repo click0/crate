@@ -316,6 +316,16 @@ ATF_TEST_CASE_BODY(builders_1141_round_trip) {
     ATF_REQUIRE_EQ(pb.blockIp, pj.blockIp); ATF_REQUIRE_EQ(pb.allowTcp, pj.allowTcp);
     ATF_REQUIRE_EQ(pb.policyDefault, pj.policyDefault); ATF_REQUIRE(pb.dhcp); ATF_REQUIRE(!pb.nat66Out);
     ATF_REQUIRE_EQ(PrivOpsPure::validateSetJailPf(pb), std::string());
+    // 1.1.177: nat66_to travels when set, and not otherwise
+    ATF_REQUIRE(fpj.count("nat66_to") == 0);
+    PrivOpsPure::SetJailPfReq pn;
+    pn.jid = 9; pn.nat66Epair = "epair4a"; pn.nat66Out = true; pn.nat66To = "lan";
+    auto fpn = PrivOpsClient::buildSetJailPf(pn);
+    ATF_REQUIRE_EQ(fpn.at("nat66_to"), std::string("lan"));
+    PrivOpsPure::SetJailPfReq pnb;
+    ATF_REQUIRE_EQ(PrivOpsNvPure::parseSetJailPf(fpn, pnb), std::string());
+    ATF_REQUIRE_EQ(pnb.nat66To, std::string("lan")); ATF_REQUIRE(pnb.nat66Out);
+    ATF_REQUIRE_EQ(PrivOpsPure::validateSetJailPf(pnb), std::string());
     auto i4 = PrivOpsClient::buildSetIfaceInetAddr("epair0a", "10.0.0.1", 24);
     ATF_REQUIRE(i4.count("inet6") == 0);   // wire identical to 0.9.25
     auto i6 = PrivOpsClient::buildSetIfaceInetAddr("epair0a", "fd00::1", 126, true);

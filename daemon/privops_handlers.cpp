@@ -1793,6 +1793,10 @@ DispatchResult handleSetJailPf(const PrivOpsPure::SetJailPfReq &r, uint32_t uid,
                       "no_ipv6", "no global IPv6 address on " + g6.iface + " to translate the jail's to")};
       a.ext6 = g6.iface;
       a.host6 = g6.ip;
+      // 1.1.177: the host's IPv6 network, for a line that goes to it
+      // alone or everywhere but it. crated's own finding, not the caller's.
+      a.out6To = r.nat66To;
+      a.lan6 = g6.ip + "/" + std::to_string(g6.prefix);
     }
   } catch (const std::exception &e) {
     return {500, PrivOpsWirePure::formatHandlerError("host_network", e.what())};

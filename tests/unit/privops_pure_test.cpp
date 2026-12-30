@@ -1562,6 +1562,15 @@ ATF_TEST_CASE_BODY(set_jail_pf_validation) {
   b = n; b.nat66Epair = "em0";            ATF_REQUIRE(!validateSetJailPf(b).empty());
   b = n; b.rdr6 = "tcp/22";               ATF_REQUIRE(!validateSetJailPf(b).empty());
   b = n; b.nat66Epair = "";               ATF_REQUIRE(!validateSetJailPf(b).empty());   // out / rdr6 alone
+  // 1.1.177: where the nat line goes
+  b = n; b.nat66To = "lan";               ATF_REQUIRE_EQ(validateSetJailPf(b), std::string());
+  b = n; b.nat66To = "wan";               ATF_REQUIRE_EQ(validateSetJailPf(b), std::string());
+  b = n; b.nat66To = "any";               ATF_REQUIRE(validateSetJailPf(b).find("nat66_to must be lan or wan") != std::string::npos);
+  b = n; b.nat66To = "2001:db8::/64";     ATF_REQUIRE(!validateSetJailPf(b).empty());   // the network is crated's to find
+  b = n; b.nat66To = "lan"; b.nat66Out = false;
+  ATF_REQUIRE(validateSetJailPf(b).find("nat66_to without nat66_out") != std::string::npos);
+  { SetJailPfReq s; s.jid = 7; s.snatIp = "10.66.0.7"; s.nat66To = "lan";
+    ATF_REQUIRE(validateSetJailPf(s).find("without nat66_epair") != std::string::npos); }
   // the policy
   SetJailPfReq p;
   p.jid = 7; p.policyDefault = "block"; p.ifaces = "epair3a,epair5a";

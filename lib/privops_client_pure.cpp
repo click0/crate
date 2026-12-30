@@ -428,6 +428,7 @@ PrivOpsNvPure::FieldMap buildSetJailPf(const PrivOpsPure::SetJailPfReq &r) {
   if (!r.snatIp.empty()) m["snat_ip"] = r.snatIp;
   if (!r.nat66Epair.empty()) m["nat66_epair"] = r.nat66Epair;
   if (r.nat66Out) m["nat66_out"] = "true";
+  if (!r.nat66To.empty()) m["nat66_to"] = r.nat66To;   // 1.1.177
   if (!r.rdr6.empty()) m["rdr6"] = r.rdr6;
   if (!r.ifaces.empty()) m["ifaces"] = r.ifaces;
   if (!r.blockIp.empty()) m["block_ip"] = r.blockIp;

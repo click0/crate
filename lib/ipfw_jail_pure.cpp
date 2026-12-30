@@ -210,8 +210,10 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
       if (m.proto == "tcp") reply.push_back("established");
       add(out, reply);
     }
-    if (dns)
-      add(out, {"add", o6, "allow", "udp", "from", j.ip6, "to", "any", "53"});
+    // 1.1.177: `dns` allows nothing here. The resolver a jail is given is
+    // an IPv4 address (checkHost), and over IPv4 `dns` is that resolver
+    // alone; over IPv6 it was UDP to port 53 of any address, let out
+    // ahead of every ban below.
     add(out, {"add", o6, "deny", "udp", "from", j.ip6, "to", "any", "53"});
     if (!host) {
       add(out, {"add", o6, "allow", "tcp", "from", j.ip6, "to", "me6", "established"});

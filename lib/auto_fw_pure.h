@@ -147,9 +147,26 @@ std::string formatRdrAnchorLine(const std::string &externalIface,
 // The rdr names no interface: a neighbour jail reaches the forwarded
 // port as well. Both return "" when an address is not IPv6, the
 // interface name is bad or a port is out of range.
+//
+// 1.1.177: the nat line goes where `outbound:` lets the jail go. `dest`
+// is "" (anywhere: the list has wan and lan), "lan" (to the host's IPv6
+// network `lan6` alone) or "wan" (anywhere but it):
+//   nat on <ext> inet6 from <jail6> to <lan6> -> <host6>
+//   nat on <ext> inet6 from <jail6> to ! <lan6> -> <host6>
+// It was `to any` with wan in the list and no line without: `lan` alone
+// left the jail's unique-local address on the LAN, which has no route
+// back to it. And `to any` with wan alone translated what goes to the
+// LAN too — ipfw has the ban of the LAN, on the way out, and where pf
+// comes before it there the packet is no longer the jail's. "" as well
+// when `dest` is none of the three or `lan6` is not an IPv6 network.
 std::string formatSnat6AnchorLine(const std::string &externalIface,
                                   const std::string &jailAddr6,
-                                  const std::string &hostAddr6);
+                                  const std::string &hostAddr6,
+                                  const std::string &dest = "",
+                                  const std::string &lan6 = "");
+// 1.1.177: whether a NAT-mode jail's IPv6 is translated at all, and
+// `dest` for the line above, from what its `outbound:` has.
+bool nat66Dest(bool wan, bool lan, std::string &dest);
 std::string formatRdr6AnchorLine(const std::string &proto,
                                  const std::string &hostAddr6,
                                  unsigned hostPortLo, unsigned hostPortHi,
@@ -321,7 +338,8 @@ struct JailAnchor {
   // NAT mode with ipv6: NAT66 to the host's global address
   std::string ext6, host6;
   std::string jail6;                          // the jail's ULA ("" = no NAT66)
-  bool out6 = false;                          // the nat line (outbound to the WAN)
+  bool out6 = false;                          // the nat line (outbound)
+  std::string out6To, lan6;                   // 1.1.177: formatSnat6AnchorLine's dest and lan6
   std::vector<IpfwJailPure::PortMap> rdr6;    // forwarded host ports
   // the `firewall:` policy (composeFirewallPolicyRules)
   bool policy = false;

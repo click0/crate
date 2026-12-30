@@ -172,13 +172,37 @@ std::string formatRdrAnchorLine(const std::string &externalIface,
                        jailAddr, jailPortLo, jailPortHi) + "\n";
 }
 
+// An IPv6 network as pf and ipfw take it: <address>/<0..128>
+static bool isNet6(const std::string &cidr) {
+  const auto slash = cidr.find('/');
+  if (slash == std::string::npos || !NetAddrPure::isV6(cidr.substr(0, slash))) return false;
+  const std::string len = cidr.substr(slash + 1);
+  if (len.empty() || len.size() > 3 || len.find_first_not_of("0123456789") != std::string::npos) return false;
+  return std::stoul(len) <= 128;
+}
+
 std::string formatSnat6AnchorLine(const std::string &externalIface,
                                   const std::string &jailAddr6,
-                                  const std::string &hostAddr6) {
+                                  const std::string &hostAddr6,
+                                  const std::string &dest,
+                                  const std::string &lan6) {
   if (!validateExternalIface(externalIface).empty()
       || !NetAddrPure::isV6(jailAddr6) || !NetAddrPure::isV6(hostAddr6))
     return "";
-  return "nat on " + externalIface + " inet6 from " + jailAddr6 + " to any -> " + hostAddr6 + "\n";
+  // 1.1.177: where the jail's `outbound:` lets it go
+  std::string to = "any";
+  if (dest == "lan" || dest == "wan") {
+    if (!isNet6(lan6)) return "";
+    to = (dest == "wan" ? "! " : "") + lan6;
+  } else if (!dest.empty()) {
+    return "";
+  }
+  return "nat on " + externalIface + " inet6 from " + jailAddr6 + " to " + to + " -> " + hostAddr6 + "\n";
+}
+
+bool nat66Dest(bool wan, bool lan, std::string &dest) {
+  dest = wan && lan ? "" : wan ? "wan" : "lan";
+  return wan || lan;
 }
 
 std::string formatRdr6AnchorLine(const std::string &proto,
@@ -526,9 +550,11 @@ std::string composeJailAnchor(const JailAnchor &a, std::string &err) {
   }
   if (!a.jail6.empty()) {
     if (a.out6) {
-      auto line = formatSnat6AnchorLine(a.ext6, a.jail6, a.host6);
+      auto line = formatSnat6AnchorLine(a.ext6, a.jail6, a.host6, a.out6To, a.lan6);
       if (line.empty()) {
         err = "NAT66: bad interface '" + a.ext6 + "' or address ('" + a.jail6 + "', '" + a.host6 + "')";
+        if (!a.out6To.empty())   // 1.1.177
+          err += ", or destination '" + a.out6To + "' of the network '" + a.lan6 + "'";
         return "";
       }
       text += line;
