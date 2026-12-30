@@ -1457,20 +1457,9 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
   // it can scope removeUgidfwRules() to this jail. See the
   // RunAtEnd removeMacRules block earlier in this function for
   // the rationale (cleanup needed jid which wasn't yet available
-  // when the handler was wired).
+  // when the handler was wired). 1.1.176: the rules are added further
+  // down, once destroyJail is armed.
   *macJidShared = jid;
-  // 1.1.176: the spec's mac_bsdextended rules, for this jail. Nothing
-  // runs in it yet. A rule that already names this jid is of a jail that
-  // is gone (a run that was killed): it would be this jail's now.
-  if (spec.securityAdvanced && !spec.securityAdvanced->macRules.empty()) {
-    if (unsigned stale = MacOps::removeUgidfwRules(jid))
-      WARN("removed " << stale << " mac_bsdextended rule(s) an earlier jail with id "
-           << jid << " left behind")
-    for (auto &rule : spec.securityAdvanced->macRules) {
-      LOG("adding MAC rule for jail " << jid << ": " << rule)
-      MacOps::addUgidfwRuleForJail(rule, jid);
-    }
-  }
 
   // 0.8.21: register the {jail-name -> .crate path} pair so the
   // daemon's control-plane PostStart can find the spec on a later
@@ -1540,6 +1529,20 @@ static bool runCrateInner(const Args &args, int argc, char** argv, int &outRetur
     }
     LOG("removing jail " << jailXname << " jid=" << jailInfo.jid << " done")
   });
+
+  // 1.1.176: the spec's mac_bsdextended rules, for this jail. Nothing
+  // runs in it yet, and destroyJail is armed: ugidfw(8) refusing a rule
+  // ends the run, and the jail goes with it. A rule that already names this jid is of a jail that
+  // is gone (a run that was killed): it would be this jail's now.
+  if (spec.securityAdvanced && !spec.securityAdvanced->macRules.empty()) {
+    if (unsigned stale = MacOps::removeUgidfwRules(jid))
+      WARN("removed " << stale << " mac_bsdextended rule(s) an earlier jail with id "
+           << jid << " left behind")
+    for (auto &rule : spec.securityAdvanced->macRules) {
+      LOG("adding MAC rule for jail " << jid << ": " << rule)
+      MacOps::addUgidfwRuleForJail(rule, jid);
+    }
+  }
 
   // 1.1.124: the lease is asked for once destroyJail is armed — a refused
   // acquire_fw_lease (409, or 429 past rootless.quotas.fw_slots) threw
