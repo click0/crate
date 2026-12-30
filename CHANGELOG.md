@@ -6,6 +6,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.178] — 2026-12-30
+
+**`outbound:` holds on every interface of the host's, not on the
+default route's alone (TODO §3 LOW from 1.1.149).**
+
+- The last ban of a NAT-mode jail's ipfw rules named the interface of
+  the host's default route (`deny ip from <jail> to any out xmit
+  <iface>`), and a list with `wan` ended in the NAT rule of that
+  interface with no ban after it. What the host routes through another
+  interface — a VPN, a second NIC, another jail's epair — left there
+  with the jail's own address, whatever the list: `none` as well.
+- The ban names no interface now (`... to any out`), for IPv4 and
+  IPv6, and a list with `wan` and without `lan` gets it after its NAT
+  rule. Root's runs and the ones through crated compose the same rules.
+- A jail with `wan` and `lan` both is not held on the other
+  interfaces, as before; it is still not translated there.
+- **Behaviour change**: a jail with less than `wan` and `lan` that
+  reached another jail, a VM on a bridge of the host's or a VPN's
+  network through the host no longer does. List both, or `all`.
+- crate.5 (`outbound`); unit tests for every combination of the list.
+- Smoke: `outoth`, inside `outbound` — a gif tunnel to the uplink jail
+  is the host's other interface; every run tries an IPv4 and an IPv6
+  address behind it.
+
 ## [1.1.177] — 2026-12-30
 
 **`outbound:` over IPv6: pf translates the jail's address for the

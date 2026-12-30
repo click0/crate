@@ -189,14 +189,22 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
     add(out, {"add", outS, "allow", "tcp", "from", j.ip, "to", "me", "established"});
     add(out, {"add", outS, "deny", "ip", "from", j.ip, "to", "me"});
   }
+  // 1.1.178: the last ban names no interface. It was `out xmit <the
+  // default route's>`, and with wan there was none: what the host routes
+  // through another interface (a VPN, a second NIC, another jail's epair)
+  // left there untranslated, whatever the list — `none` as well. Only a
+  // jail with wan and lan both is not held there (and is still not
+  // translated there: the NAT instance is the default route's).
   if (wan) {
     if (!lan)
       add(out, {"add", outS, "deny", "ip", "from", j.ip, "to", h.lan, "out"});
     toSharedNat({"all", "from", j.ip, "to", "any", "out", "xmit", h.iface});
+    if (!lan)
+      add(out, {"add", outS, "deny", "ip", "from", j.ip, "to", "any", "out"});
   } else {
     if (lan)
       toSharedNat({"all", "from", j.ip, "to", h.lan, "out", "xmit", h.iface});
-    add(out, {"add", outS, "deny", "ip", "from", j.ip, "to", "any", "out", "xmit", h.iface});
+    add(out, {"add", outS, "deny", "ip", "from", j.ip, "to", "any", "out"});
   }
   noteRule(out, l.outRule(j.slot));
 
@@ -225,10 +233,12 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
       if (!lan && !h.lan6.empty())
         add(out, {"add", o6, "deny", "ip6", "from", j.ip6, "to", h.lan6, "out"});
       add(out, {"add", o6, "allow", "ip6", "from", j.ip6, "to", "any", "out", "xmit", if6});
+      if (!lan)   // 1.1.178: through no other interface
+        add(out, {"add", o6, "deny", "ip6", "from", j.ip6, "to", "any", "out"});
     } else {
       if (lan && !h.lan6.empty())
         add(out, {"add", o6, "allow", "ip6", "from", j.ip6, "to", h.lan6, "out", "xmit", if6});
-      add(out, {"add", o6, "deny", "ip6", "from", j.ip6, "to", "any", "out", "xmit", if6});
+      add(out, {"add", o6, "deny", "ip6", "from", j.ip6, "to", "any", "out"});   // 1.1.178: was `xmit if6`
     }
     add(out, {"add", o6, "allow", "ip6", "from", "any", "to", j.ip6, "in", "recv", if6});
     noteRule(out, l.out6Rule(j.slot));

@@ -1797,6 +1797,10 @@ pfctl -a crate/<C> -sn             # nat on <ext> inet6 from <C's fd00:…> to <
 pfctl -a crate/<D> -sn             # nat on <ext> inet6 from <D's fd00:…> to ! <that network> -> <host6>
 jexec <C> ping6 -c 2 <a host of the IPv6 LAN>   # answered (1.1.176: sent as fd00:…, no answer); a host beyond: not
 jexec <D> ping6 -c 2 <a host of the IPv6 LAN>   # not answered, whichever of pf and ipfw was loaded first; a host beyond: answered
+# 1.1.178: the list holds on the host's other interfaces (a VPN's, a second NIC's) — with D still running
+ipfw list | grep '<D's 10.0.0.x>'  # ends in: deny ip from <D> to any out   (no "xmit <ext>")
+jexec <D> ping -c 2 <a host behind the VPN / on the second NIC>   # not answered (1.1.177: left there untranslated)
+#   spec E: … outbound: [wan, lan] — the same ping leaves through that interface, with the jail's 10.0.0.x address
 
 # auto + pool through ipfw         pfctl -d; kldunload pf     crate.yml: network_pool: 10.66.0.0/24
 crate run -f aup.crate &           # spec: net: {mode: auto}
