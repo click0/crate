@@ -293,8 +293,10 @@ The bhyve/VM track is in TODO2.
   ipfw, or without pf, nothing is translated and the jail is told so. A
   crate of 1.1.177 with an older crated gets the nat line to anywhere
   for `lan` alone (the daemon does not know nat66_to); ipfw still has
-  the bans. Checked in CI with pf loaded after ipfw; the other order
-  was not run.
+  the bans where it comes before pf on the way out. The smoke's uplink
+  is an epair, and crated's isolation anchor drops a tenant jail's own
+  address on every epair: a tenant's untranslated packet was never seen
+  leaving a real NIC.
 * (LOW) ipfw_ops.cpp:85 treats EINVAL from IP_FW_XGET as "native API
   available" — EINVAL can also mean an unsupported opcode on an older
   kernel; needs a FreeBSD check before changing.

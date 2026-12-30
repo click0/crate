@@ -34,9 +34,23 @@ LOW from 1.1.149).**
 - crate.5 (`outbound`, `ipv6`), crated.8; unit tests for the lines, the
   field on both transports and the rules.
 - Smoke: `out6`, inside `outbound` — the uplink notes who connects to
-  it, pf is loaded for five more runs (root's and through crated), and
-  every run sends UDP to port 53 of an IPv6 address that is no
-  resolver.
+  it, pf is loaded for seven more runs (root's and through crated), the
+  last two with ipfw's IPv6 hook linked after pf's, and every run sends
+  UDP to port 53 of an IPv6 address that is no resolver.
+
+Checked in CI (FreeBSD 14.5, pf and ipfw, an uplink jail as LAN and
+WAN). On 1.1.176: with `lan` the LAN saw `fd00:c7a7:e::106` (root's
+run; a run through crated reached nothing — crated's isolation anchor
+drops that address on an epair, which the smoke's uplink is); with
+`wan` and ipfw's hook after pf's the LAN was reached, as the host's
+`2001:db8:1::2`, and the jail's ipfw rules counted no packet; with
+`dns` the UDP datagram arrived at port 53 of `2001:db8:1::1`. On
+1.1.177: `nat ... to 2001:db8:1::/64` with `lan` and `to !
+2001:db8:1::/64` with `wan`, root's and through crated; the LAN sees
+the host with `lan` and nobody with `wan` in both orders of the two
+firewalls, the WAN the other way round; nothing arrives at port 53.
+Not run: a host with two IPv6 prefixes on its uplink, a crate of
+1.1.177 with an older crated, firewall_backend ipfw.
 
 ## [1.1.176] — 2026-12-30
 
