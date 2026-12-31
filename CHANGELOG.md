@@ -37,6 +37,20 @@ goes where `outbound:` lets the jail go (TODO §3 LOW from 1.1.149).**
   the jail's 8083; every run sends from that port to the WAN and the
   LAN on the jail's own, and the uplink asks the port from both sides
   (over IPv6 too, with pf) and waits for its answer.
+- Checked in CI (FreeBSD 14.5). On 1.1.179 the check reproduced: in
+  all 15 runs (root's and through crated; with and without pf, both
+  hook orders) the datagrams arrived wherever the list did not let the
+  jail go — WAN, LAN and the WAN over IPv6 with `none`, `dns`, `host`.
+  With the change none arrives, those the list allows still do, and
+  the port answered a LAN and a WAN client in every run (over IPv6 in
+  the six pf runs).
+- Found on the way, not fixed (TODO): pf keeps the states of a jail
+  that is gone; the next jail with its address, sending with the same
+  ports, was translated by the old state ahead of ipfw's bans (once:
+  `lan` right after `wan`, pf before ipfw on the way out). The smoke
+  flushes pf's states between its runs.
+- Not run: a state that has expired (a peer silent for more than the
+  lifetime), a host with `net.inet.ip.fw.one_pass=0`, port ranges.
 
 ## [1.1.179] — 2026-12-31
 

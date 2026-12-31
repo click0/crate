@@ -60,7 +60,6 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    continue-on-error: true
     name: FreeBSD 14.5 smoke (crate create + run, root and rootless)
     steps:
       - uses: actions/checkout@v4
