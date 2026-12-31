@@ -2744,6 +2744,12 @@ EOF
   # ob <root|user> <list>: one run, what it reached and what reached it
   ob() {
     _o=$_u/$1; rm -rf "$_o"; mkdir "$_o"
+    # 1.1.180: pf keeps the states of a jail that is gone, and the next
+    # one here has its address and sends from the same port to the same
+    # place: with pf ahead of ipfw on the way out, the old state
+    # translated the new jail's datagram before ipfw saw whose it was
+    # (TODO; seen once, wan then lan). Each run starts without them.
+    [ -z "$_pf" ] || sudo -n pfctl -q -F states 2> /dev/null || true
     if [ "$1" = root ]; then
       _as="sudo -n" _dir=/var/run/crate/0 _log=/var/log/crate/smokenet/console.log
     else
