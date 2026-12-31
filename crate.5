@@ -2542,6 +2542,21 @@ is let out there, with its own address
 Up to 1.1.177 every list,
 .Cm none
 too, let the jail out through such an interface.
+Since 1.1.179 the jail sends from the address
+.Nm crate
+gave it alone.
+Its root can configure another, and up to 1.1.178 nothing of the list
+held what a jail run by root sent from that one
+.Po
+.Xr crated 8
+has held a per-user caller's jail to its address since 1.1.128
+.Pc .
+The jail's link-local IPv6 address, too, reaches the host only with
+.Cm host
+in the list
+.Pq neighbour discovery and the answers to what the host opens always pass ;
+up to 1.1.178 it reached every service of the host's that listens on
+IPv6, whatever the list.
 .It Sy inbound-tcp , inbound-udp
 .Pq NAT mode only
 Port forwarding rules.

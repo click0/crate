@@ -6,6 +6,41 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.179] — 2026-12-31
+
+**A NAT-mode jail is held to the address its `outbound:` rules name:
+a root-run jail that takes another address, and every jail's
+link-local IPv6 address (TODO §3 LOW from 1.1.149).**
+
+- The ipfw rules of `outbound:` are written for the address crate
+  gave the jail. A jail's root can configure another one, and what a
+  root-run jail sent from it matched no rule: it left through the
+  host, untranslated, whatever the list — `none` as well. crated has
+  held a per-user caller's jail to its address since 1.1.128; nothing
+  held root's.
+- Root's run, and a run through crated for any caller that is not a
+  per-user one, now gets the same two rules on the host's half of the
+  jail's epair (`deny ip4 from not <jail> ... in recv <epair>`, and
+  the IPv6 one that lets link-local and `::` through), at that
+  epair's isolation number — ahead of every jail's own rules, so that
+  taking another jail's address does not borrow that one's.
+- Every jail has a link-local IPv6 address as well, and the bans of
+  the host named the other one: without `host` in the list the jail
+  still reached every service of the host's that listens on IPv6 (a
+  per-user caller's jail too). Now neighbour discovery and the
+  answers to what the host opens pass from `fe80::/10`, and nothing
+  else, unless the list has `host`.
+- **Behaviour change**: a NAT-mode jail run by root that sends from
+  an address other than its own (it routes for jails of its own, say)
+  no longer gets through the host.
+- Root's run without crated removes what a killed run left at its
+  slot's and its epair's rule numbers before it adds its own: those
+  rules stayed in front of the new ones.
+- crate.5 (`outbound`); unit tests for the rules.
+- Smoke: `outaddr`, inside `outbound` — every run gives the jail a
+  second IPv4 and IPv6 address and sends a datagram from each to the
+  uplink, and connects to the host from the link-local address.
+
 ## [1.1.178] — 2026-12-30
 
 **`outbound:` holds on every interface of the host's, not on the

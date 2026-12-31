@@ -83,6 +83,21 @@ struct NatJail {
   // 1.1.125's isolateEpair is gone: 1.1.128 has crated put the isolation
   // on every per-user epair itself (epairIsolation below), not on the
   // one a set_jail_fw request names.
+  //
+  // 1.1.179: the rules are written for `ip` and `ip6`, and a jail has
+  // more addresses than those. `hostHalf` is the epair's half on the host
+  // (epair<N>a or epair<N>b; "" = not known, nothing of this is composed):
+  //   - without outHost the jail's link-local IPv6 address reaches the
+  //     host no more than `ip6` does — neighbour discovery and the
+  //     answers to what the host opens pass;
+  //   - with `pinAddress` the jail sends from `ip` and `ip6` alone
+  //     (link-local and :: as well): its root can give it any address,
+  //     and no rule of the list named that one. The two rules are
+  //     epairIsolation's first two, at that epair's isolation number —
+  //     ahead of every slot's rules. Not for a per-user caller's jail:
+  //     crated's EpairIsolation has put them there already.
+  std::string hostHalf;
+  bool pinAddress = false;
 };
 
 struct Plan {

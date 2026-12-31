@@ -245,6 +245,113 @@ ATF_TEST_CASE_BODY(outbound_is_the_list)
   }
 }
 
+// 1.1.179: the rules name the jail's address; its link-local one and any
+// its root takes are held as well
+ATF_TEST_CASE_WITHOUT_HEAD(nat_mode_holds_the_jail_to_its_address);
+ATF_TEST_CASE_BODY(nat_mode_holds_the_jail_to_its_address)
+{
+  NatJail j;
+  j.ip = "10.0.0.103";
+  j.ip6 = "fd00:c7a7:e::106";
+  j.outbound = true;
+  j.hostHalf = "epair1a";
+  j.pinAddress = true;
+  Host h = host();
+  h.lan6 = "2001:db8::5/64";
+  Plan p;
+  ATF_REQUIRE_EQ(natMode(Layout(), h, j, p), std::string());
+  // the pin is epairIsolation's, at the epair's own number, first
+  const unsigned pin = epairIsolationRule(Layout(), 1);
+  ATF_REQUIRE(pin > 0 && pin < Layout().outBase);
+  const auto n = std::to_string(pin);
+  ATF_REQUIRE(lines(p) == std::vector<std::string>({
+    "add " + n + " deny ip4 from not 10.0.0.103 to any in recv epair1a",
+    "add " + n + " deny ip6 from not fd00:c7a7:e::106,fe80::/10,::/128 to any in recv epair1a",
+    "add 50001 deny udp from 10.0.0.103 to any 53",
+    "add 50001 allow tcp from 10.0.0.103 to me established",
+    "add 50001 deny ip from 10.0.0.103 to me",
+    "add 50001 deny ip from 10.0.0.103 to any out",
+    // link-local: neighbour discovery and the answers to the host, no more
+    "add 50002 allow ipv6-icmp from fe80::/10 to any icmp6types 133,135,136 in recv epair1a",
+    "add 50002 allow tcp from fe80::/10 to any established in recv epair1a",
+    "add 50002 deny ip6 from fe80::/10 to any in recv epair1a",
+    "add 50002 deny udp from fd00:c7a7:e::106 to any 53",
+    "add 50002 allow tcp from fd00:c7a7:e::106 to me6 established",
+    "add 50002 allow ipv6-icmp from fd00:c7a7:e::106 to me6 icmp6types 135,136",
+    "add 50002 deny ip6 from fd00:c7a7:e::106 to me6",
+    "add 50002 deny ip6 from fd00:c7a7:e::106 to any out",
+    "add 50002 allow ip6 from any to fd00:c7a7:e::106 in recv em0",
+  }));
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({pin, 50001, 50002}));
+  // crated knows both lines for its own (reconcile drops them with the epair)
+  ATF_REQUIRE(isEpairIsolationLine("30002 deny ip4 from not 10.0.0.103 to any in recv epair1a", 1));
+  unsigned unit = 99;
+  ATF_REQUIRE(isolationRuleUnit(Layout(), pin, unit));
+  ATF_REQUIRE_EQ(unit, 1u);
+
+  // the same two rules as a per-user epair's isolation has
+  Plan iso;
+  ATF_REQUIRE_EQ(epairIsolation(Layout(), "epair1a", iso), std::string());
+  ATF_REQUIRE_EQ(lines(iso)[0], lines(p)[0]);
+  ATF_REQUIRE_EQ(lines(iso)[1], lines(p)[1]);
+
+  // a jail without ipv6: the link-local rules all the same, and no
+  // other IPv6 source
+  auto v4 = j;
+  v4.ip6 = "";
+  ATF_REQUIRE_EQ(natMode(Layout(), h, v4, p), std::string());
+  auto x = lines(p);
+  ATF_REQUIRE_EQ(x[1], "add " + n + " deny ip6 from not fe80::/10,::/128 to any in recv epair1a");
+  ATF_REQUIRE_EQ(x.back(), std::string("add 50002 deny ip6 from fe80::/10 to any in recv epair1a"));
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({pin, 50001, 50002}));
+
+  // with host in the list the link-local address is as free as the other
+  auto toHost = j;
+  toHost.outHost = true;
+  ATF_REQUIRE_EQ(natMode(Layout(), h, toHost, p), std::string());
+  for (const auto &line : lines(p))
+    ATF_REQUIRE(line.find(" fe80::/10 to any") == std::string::npos);
+  ATF_REQUIRE(lines(p)[0].find(" deny ip4 from not 10.0.0.103 ") != std::string::npos);   // the pin stays
+
+  // a per-user caller's jail: crated's isolation has the pin
+  auto tenant = j;
+  tenant.pinAddress = false;
+  ATF_REQUIRE_EQ(natMode(Layout(), h, tenant, p), std::string());
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({50001, 50002}));
+  ATF_REQUIRE_EQ(lines(p)[4], std::string("add 50002 allow ipv6-icmp from fe80::/10 to any icmp6types 133,135,136 in recv epair1a"));
+
+  // the other half on the host
+  auto b = j;
+  b.hostHalf = "epair1b";
+  ATF_REQUIRE_EQ(natMode(Layout(), h, b, p), std::string());
+  ATF_REQUIRE(lines(p)[0].find("in recv epair1b") != std::string::npos);
+
+  // no epair named: as before 1.1.179
+  NatJail old;
+  old.ip = "10.0.0.103";
+  old.ip6 = "fd00:c7a7:e::106";
+  old.outbound = true;
+  ATF_REQUIRE_EQ(natMode(Layout(), h, old, p), std::string());
+  for (const auto &line : lines(p))
+    ATF_REQUIRE(line.find("epair") == std::string::npos);
+
+  // refusals: nothing is composed
+  auto bad = j;
+  bad.hostHalf = "em0";
+  ATF_REQUIRE(!natMode(Layout(), h, bad, p).empty());
+  ATF_REQUIRE(p.cmds.empty());
+  bad.hostHalf = "epair1a to any; add 1 allow ip from any to any";
+  ATF_REQUIRE(!natMode(Layout(), h, bad, p).empty());
+  bad.hostHalf = "epair1";
+  ATF_REQUIRE(!natMode(Layout(), h, bad, p).empty());
+  bad.hostHalf = "";
+  ATF_REQUIRE(natMode(Layout(), h, bad, p).find("not named") != std::string::npos);
+  bad.hostHalf = "epair99999a";   // past the numbers of the pin
+  ATF_REQUIRE(!natMode(Layout(), h, bad, p).empty());
+  bad.pinAddress = false;         // the link-local rules need no number of their own
+  ATF_REQUIRE_EQ(natMode(Layout(), h, bad, p), std::string());
+}
+
 // what crated refuses to compose: the request's own fields are checked,
 // and the host side too (it is never the caller's)
 ATF_TEST_CASE_WITHOUT_HEAD(nat_mode_refusals);
@@ -489,6 +596,7 @@ ATF_INIT_TEST_CASES(tcs)
   ATF_ADD_TEST_CASE(tcs, epair_isolation);   // 1.1.128
   ATF_ADD_TEST_CASE(tcs, nat_mode_rules);
   ATF_ADD_TEST_CASE(tcs, nat_mode_ipv6_and_flags);
+  ATF_ADD_TEST_CASE(tcs, nat_mode_holds_the_jail_to_its_address);
   ATF_ADD_TEST_CASE(tcs, nat_mode_refusals);
   ATF_ADD_TEST_CASE(tcs, bridge_and_shared);
   ATF_ADD_TEST_CASE(tcs, port_maps);

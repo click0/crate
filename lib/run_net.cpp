@@ -639,6 +639,10 @@ RunAtEnd setupFirewallRules(const Spec &spec, const EpairInfo &epair,
   j.outDns = optionNet->outboundDns;
   j.outHost = optionNet->outboundHost;
   j.outLan = optionNet->outboundLan;
+  // 1.1.179: the rules name the jail's address, and its root can take
+  // another. Root's own run, without crated.
+  j.hostHalf = epair.ifaceA;
+  j.pinAddress = true;
   IpfwJailPure::Plan plan;
   if (auto e = IpfwJailPure::natMode(ipfwLayout(), h, j, plan); !e.empty())
     ERR("firewall rules: " << e)
@@ -663,6 +667,16 @@ RunAtEnd setupFirewallRules(const Spec &spec, const EpairInfo &epair,
   });
   if (plan.sharedNat)
     acquireSharedNat(gw, sharedMode);   // 1.1.83: shared with setupBridgeIpfwNat
+  // 1.1.179: the slot and the epair are this run's, so a rule at their
+  // numbers is of a run that was killed. It was left in front of the new
+  // ones; and a pin left by a jail without IPv6 would drop what the next
+  // jail on that epair number sends from its IPv6 address. ipfw -q says
+  // nothing about a number that has no rule.
+  if (::geteuid() == 0)
+    for (auto r : plan.rules)
+      try {
+        Util::execCommand({CRATE_PATH_IPFW, "-q", "delete", std::to_string(r)}, "remove a killed run's firewall rule");
+      } catch (...) {}
   for (auto &c : plan.cmds)
     ipfwExec(c, "firewall rule");
   return cleanup;

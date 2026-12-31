@@ -121,6 +121,16 @@ std::string parsePortMaps(const std::string &text, std::vector<PortMap> &out) {
   return "";
 }
 
+// 1.1.179: what comes in through `hostHalf` is from the jail's own
+// addresses (`ip6` "" = it has none; link-local and :: for neighbour
+// discovery). epairIsolation's first two rules, and natMode's pinAddress.
+static void addressPin(Plan &out, const std::string &n, const std::string &hostHalf,
+                       const std::string &ip4, const std::string &ip6) {
+  add(out, {"add", n, "deny", "ip4", "from", "not", ip4, "to", "any", "in", "recv", hostHalf});
+  add(out, {"add", n, "deny", "ip6", "from", "not", (ip6.empty() ? std::string() : ip6 + ",") + "fe80::/10,::/128",
+            "to", "any", "in", "recv", hostHalf});
+}
+
 std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out) {
   out = Plan();
   if (auto e = checkHost(h); !e.empty()) return e;
@@ -129,6 +139,23 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
   if (!j.ip6.empty() && !NetAddrPure::isV6(j.ip6)) return "jail address '" + j.ip6 + "' is not IPv6";
   for (const auto &m : j.inbound)
     if (auto e = checkMap(m); !e.empty()) return e;
+  // 1.1.179
+  unsigned pinRule = 0;
+  if (!j.hostHalf.empty()) {
+    unsigned unit = 0;
+    if (!RunPure::epairUnit(j.hostHalf, unit) || (j.hostHalf.back() != 'a' && j.hostHalf.back() != 'b'))
+      return "'" + j.hostHalf + "' is not an epair half";
+    if (j.pinAddress && !(pinRule = epairIsolationRule(l, unit)))
+      return "epair unit " + std::to_string(unit) + " is past the rules that hold a jail to its address";
+  } else if (j.pinAddress) {
+    return "the jail cannot be held to its address: its epair is not named";
+  }
+  // ahead of every `allow`: a jail that takes another jail's address
+  // would be let out by that one's rules
+  if (pinRule) {
+    addressPin(out, std::to_string(pinRule), j.hostHalf, j.ip, j.ip6);
+    noteRule(out, pinRule);
+  }
 
   const auto inS = std::to_string(l.inRule(j.slot));
   const auto outS = std::to_string(l.outRule(j.slot));
@@ -208,9 +235,22 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
   }
   noteRule(out, l.outRule(j.slot));
 
+  // 1.1.179: the jail's link-local address is not `ip6`, and the bans of
+  // the host below are for `ip6`: with it the jail reached every service
+  // of the host's that listens on IPv6, whatever the list (a jail without
+  // `ipv6:` too, where the host's side of the epair has IPv6 switched on).
+  const auto o6 = std::to_string(l.out6Rule(j.slot));
+  bool rules6 = false;
+  if (!j.hostHalf.empty() && !host) {
+    add(out, {"add", o6, "allow", "ipv6-icmp", "from", "fe80::/10", "to", "any",
+              "icmp6types", "133,135,136", "in", "recv", j.hostHalf});
+    add(out, {"add", o6, "allow", "tcp", "from", "fe80::/10", "to", "any", "established", "in", "recv", j.hostHalf});
+    add(out, {"add", o6, "deny", "ip6", "from", "fe80::/10", "to", "any", "in", "recv", j.hostHalf});
+    rules6 = true;
+  }
+
   // IPv6: no NAT (pf translates it, run.cpp) — the same bans
   if (!j.ip6.empty()) {
-    const auto o6 = std::to_string(l.out6Rule(j.slot));
     const auto &if6 = h.iface6.empty() ? h.iface : h.iface6;
     for (const auto &m : j.inbound) {   // 1.1.149: the answers of pf's rdr6 ports
       std::vector<std::string> reply = {"add", o6, "allow", m.proto, "from", j.ip6,
@@ -241,8 +281,9 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
       add(out, {"add", o6, "deny", "ip6", "from", j.ip6, "to", "any", "out"});   // 1.1.178: was `xmit if6`
     }
     add(out, {"add", o6, "allow", "ip6", "from", "any", "to", j.ip6, "in", "recv", if6});
-    noteRule(out, l.out6Rule(j.slot));
+    rules6 = true;
   }
+  if (rules6) noteRule(out, l.out6Rule(j.slot));
   return "";
 }
 
@@ -320,9 +361,7 @@ std::string epairIsolation(const Layout &l, const std::string &hostHalf, Plan &o
   const std::string ip6 = RunPure::epairIp6(unit, jailIdx);
   if (ip4.empty()) return "epair unit " + std::to_string(unit) + " is past the NAT address space";
   const auto n = std::to_string(rule);
-  add(out, {"add", n, "deny", "ip4", "from", "not", ip4, "to", "any", "in", "recv", hostHalf});
-  add(out, {"add", n, "deny", "ip6", "from", "not", ip6 + ",fe80::/10,::/128",
-            "to", "any", "in", "recv", hostHalf});
+  addressPin(out, n, hostHalf, ip4, ip6);
   add(out, {"add", n, "deny", "ip", "from", "any", "to", "any", "out", "recv", hostHalf, "xmit", "epair*"});
   if (!poolBridge.empty()) {   // 1.1.147
     add(out, {"add", n, "deny", "ip", "from", "any", "to", "any", "out", "recv", hostHalf, "xmit", poolBridge});
