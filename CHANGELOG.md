@@ -6,6 +6,52 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.179] — 2026-12-31
+
+**A NAT-mode jail is held to the address its `outbound:` rules name:
+a root-run jail that takes another address, and every jail's
+link-local IPv6 address (TODO §3 LOW from 1.1.149).**
+
+- The ipfw rules of `outbound:` are written for the address crate
+  gave the jail. A jail's root can configure another one, and what a
+  root-run jail sent from it matched no rule: it left through the
+  host, untranslated, whatever the list — `none` as well. crated has
+  held a per-user caller's jail to its address since 1.1.128; nothing
+  held root's.
+- Root's run, and a run through crated for any caller that is not a
+  per-user one, now gets the same two rules on the host's half of the
+  jail's epair (`deny ip4 from not <jail> ... in recv <epair>`, and
+  the IPv6 one that lets link-local and `::` through), at that
+  epair's isolation number — ahead of every jail's own rules, so that
+  taking another jail's address does not borrow that one's.
+- Every jail has a link-local IPv6 address as well, and the bans of
+  the host named the other one: without `host` in the list the jail
+  still reached every service of the host's that listens on IPv6 (a
+  per-user caller's jail too). Now neighbour discovery and the
+  answers to what the host opens pass from `fe80::/10`, and nothing
+  else, unless the list has `host`.
+- **Behaviour change**: a NAT-mode jail run by root that sends from
+  an address other than its own (it routes for jails of its own, say)
+  no longer gets through the host.
+- Root's run without crated removes what a killed run left at its
+  slot's and its epair's rule numbers before it adds its own: those
+  rules stayed in front of the new ones.
+- crate.5 (`outbound`); unit tests for the rules.
+- Smoke: `outaddr`, inside `outbound` — every run gives the jail a
+  second IPv4 and IPv6 address and sends a datagram from each to the
+  uplink, and connects to the host from the link-local address.
+
+Checked in CI (FreeBSD 14.5, ipfw, with and without pf; root's runs
+there go through crated). On 1.1.178 the datagrams from `10.99.0.7`
+and `2001:db8:99::7` arrived at the uplink in all ten of root's runs,
+`none` among them, and in none of the five through crated as a
+per-user caller; the host's port was reached from the link-local
+address in all fourteen runs without `host`. On 1.1.179 no datagram
+arrives and the port is reached in the run with `host` alone. Not run:
+root's run without crated (the rules are the same; the removal of a
+killed run's rules was compiled, not run), a jail without `ipv6:`, a
+caller of an unsplit socket that is not root.
+
 ## [1.1.178] — 2026-12-30
 
 **`outbound:` holds on every interface of the host's, not on the

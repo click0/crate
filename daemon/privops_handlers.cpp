@@ -1711,6 +1711,11 @@ DispatchResult handleSetJailFw(const PrivOpsPure::SetJailFwReq &r, uint32_t uid,
           j.outLan = r.outLan;
           // 1.1.128: the isolation of 1.1.125 is crated's own now, on
           // every per-user epair (EpairIsolation), not on this one only
+          // 1.1.179: and any other caller's jail (root's, a caller of an
+          // unsplit socket) is held to its address here — no EpairIsolation
+          // has. The link-local rules are every jail's.
+          j.hostHalf = r.epair;
+          j.pinAddress = !perUser;
           ce = IpfwJailPure::natMode(layout, h, j, out.plan);
         } else {
           ce = IpfwJailPure::bridgeOutbound(layout, h, (unsigned)e.slot, r.jailIp, out.plan);

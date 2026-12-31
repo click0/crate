@@ -1801,6 +1801,12 @@ jexec <D> ping6 -c 2 <a host of the IPv6 LAN>   # not answered, whichever of pf 
 ipfw list | grep '<D's 10.0.0.x>'  # ends in: deny ip from <D> to any out   (no "xmit <ext>")
 jexec <D> ping -c 2 <a host behind the VPN / on the second NIC>   # not answered (1.1.177: left there untranslated)
 #   spec E: … outbound: [wan, lan] — the same ping leaves through that interface, with the jail's 10.0.0.x address
+# 1.1.179: a jail sends from its own address alone — D (outbound: [wan], run by root) still running
+ipfw list | grep 'in recv epair'   # 3000N deny ip4 from not <D's 10.0.0.x> … / deny ip6 from not <D's fd00:…>,fe80::/10,::/128 …
+ifconfig -j <D> <epairNb> inet 10.99.0.7/32 alias
+jexec <D> ping -c 2 -S 10.99.0.7 <a host of the LAN>    # not answered, and tcpdump on <ext> sees nothing from 10.99.0.7
+jexec <D> nc -6 -z -w 2 fe80::<the host's on epairNa>%<epairNb> 22   # refused by the list (no `host`); with host: connects
+#   root without crated, after kill -9 of a run: the next run on that epair number replaces the two rules
 
 # auto + pool through ipfw         pfctl -d; kldunload pf     crate.yml: network_pool: 10.66.0.0/24
 crate run -f aup.crate &           # spec: net: {mode: auto}

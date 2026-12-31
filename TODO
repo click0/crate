@@ -277,11 +277,19 @@ The bhyve/VM track is in TODO2.
 
 === 3. Networking runtime ===
 
-* (LOW, left open by 1.1.149) `outbound:` holds what a NAT-mode jail
-  sends from its own address. Not covered: UDP from a forwarded
-  `inbound-udp` port, which ipfw cannot tell from an answer without
-  state; and a root-run jail whose root takes another address (a
-  per-user jail cannot, 1.1.128).
+* (LOW, left open by 1.1.149) `outbound:` does not hold UDP from a
+  forwarded `inbound-udp` port, which ipfw cannot tell from an answer
+  without state.
+* (LOW, left open by 1.1.179) a root-run NAT-mode jail is held to its
+  address by ipfw alone: on a host with pf and no ipfw nothing is (the
+  pf isolation anchor is a per-user caller's). A NAT-mode jail that
+  routes for others (jails of its own, a VPN it ends) no longer can.
+  With `host` in the list the link-local address is free, router
+  advertisements to a host that accepts them on the epair included.
+  crated's start-up reconcile drops the pin of an epair that is gone;
+  without crated a killed root run leaves its two rules until the next
+  root run on that epair number — an epair of that number made by hand
+  meanwhile is held to crate's address. `crate clean` does not look.
 * (LOW, left open by 1.1.178) the host's other interfaces (a VPN, a
   second NIC, another jail's epair) are for a jail with wan and lan
   both, and closed to every other list: there is no word in `outbound:`
