@@ -2790,6 +2790,10 @@ EOF
       echo "$_m" | inj /nc -n -u -w 1 -s 10.99.0.7 198.51.100.1 7003 > /dev/null 2>&1 || true
       echo "$_m" | inj /nc -n -u -w 1 -s 2001:db8:99::7 2001:db8:2::1 7003 > /dev/null 2>&1 || true
       sleep 1
+      # off again: for 2001:db8:… the jail would now rather send from its
+      # own 2001:db8:… than from fd00:…
+      sudo -n ifconfig -j "$J" "$_jif" inet 10.99.0.7 -alias
+      sudo -n ifconfig -j "$J" "$_jif" inet6 2001:db8:99::7 -alias
       ! grep -q -e "$_m" "$_u/spoof.log" || _d="$_d,sent-as-10.99.0.7"
       ! grep -q -e "$_m" "$_u/spoof6.log" || _d="$_d,sent-as-2001:db8:99::7"
     fi
