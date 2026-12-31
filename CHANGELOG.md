@@ -41,6 +41,17 @@ link-local IPv6 address (TODO §3 LOW from 1.1.149).**
   second IPv4 and IPv6 address and sends a datagram from each to the
   uplink, and connects to the host from the link-local address.
 
+Checked in CI (FreeBSD 14.5, ipfw, with and without pf; root's runs
+there go through crated). On 1.1.178 the datagrams from `10.99.0.7`
+and `2001:db8:99::7` arrived at the uplink in all ten of root's runs,
+`none` among them, and in none of the five through crated as a
+per-user caller; the host's port was reached from the link-local
+address in all fourteen runs without `host`. On 1.1.179 no datagram
+arrives and the port is reached in the run with `host` alone. Not run:
+root's run without crated (the rules are the same; the removal of a
+killed run's rules was compiled, not run), a jail without `ipv6:`, a
+caller of an unsplit socket that is not root.
+
 ## [1.1.178] — 2026-12-30
 
 **`outbound:` holds on every interface of the host's, not on the
