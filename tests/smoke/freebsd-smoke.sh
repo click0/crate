@@ -75,7 +75,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
 # thrpolicy, thrstale, thrload, thrmove, thrdoctor, statsuser,
-# jailiface, repin, exitwhy, macrules, out6, outoth)
+# jailiface, repin, exitwhy, macrules, out6, outoth, outaddr)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -2611,8 +2611,17 @@ EOF
 # to the uplink jail with addresses of its own at both ends; the uplink
 # has a route back to the jails, so what leaves untranslated is answered.
 # Only a jail with both wan and lan in its list is let out there.
+#
+# outaddr: 1.1.179 — and from an address the rules do not name. They are
+# written for the address crate gave the jail; its root can give it
+# another (here the host does, in the jail's vnet, as that root could)
+# and send from it: nothing held a root-run jail to its own address
+# (crated has held a per-user caller's since 1.1.128). The datagram is
+# for the uplink's port 7003. And the jail's link-local IPv6 address,
+# which it always has, reached the host with no `host` in the list.
 outbound() {
   _u=$D/user/ob _otook= _obad= _o6= _o6bad= _pf= _ooth= _oothbad= _oothseen=
+  _oaddr= _oaddrbad=
   say "outbound: of NAT-mode jails, root's and $(id -un)'s"
   sudo -n true 2> /dev/null || fail "the outbound check needs sudo -n for the host side"
   kldstat -q -m ipfw || fail "the outbound check needs ipfw (dataplane loads it)"
@@ -2697,6 +2706,8 @@ EOF
   up nc -6 -d -u -l -k 53 > "$_u/dns6.log" 2> /dev/null &          # 1.1.177: no resolver
   : > "$_u/peers.log"
   up nc -6 -n -v -d -l -k 7002 > /dev/null 2>> "$_u/peers.log" &   # 1.1.177: who connects
+  up nc -4 -d -u -l -k 7003 > "$_u/spoof.log" 2> /dev/null &       # 1.1.179
+  up nc -6 -d -u -l -k 7003 > "$_u/spoof6.log" 2> /dev/null &
   nc -4 -d -l -k 7001 > /dev/null 2>&1 & _h4p=$!
   nc -6 -d -l -k 7001 > /dev/null 2>&1 & _h6p=$!
   # 1.1.178: the tunnel carries (the host itself gets through it)
@@ -2705,6 +2716,12 @@ EOF
     nc -n -z -w 2 "$_t" 7001 > /dev/null 2>&1 || nc -n -z -w 2 "$_t" 7001 ||
       { ifconfig smokeoth0; up ifconfig "$_gu"; fail "the host does not reach $_t through the tunnel"; }
   done
+  # 1.1.179: port 7003 takes datagrams
+  echo ctl-7003 | nc -n -u -w 1 198.51.100.1 7003 > /dev/null 2>&1 || true
+  echo ctl-7003 | nc -n -u -w 1 2001:db8:2::1 7003 > /dev/null 2>&1 || true
+  sleep 1
+  grep -q ctl-7003 "$_u/spoof.log" && grep -q ctl-7003 "$_u/spoof6.log" ||
+    fail "the uplink's port 7003 does not take the host's own datagrams"
 
   # reach <what> <command...>: the connection is made, in up to 3 tries
   reach() {
@@ -2751,6 +2768,10 @@ EOF
     reach in-wan up nc -n -z -w 1 -s 198.51.100.1 192.0.2.2 8081 & _ps="$_ps $!"
     reach from-host nc -n -z -w 1 "$_j4" 8080 & _ps="$_ps $!"
     reach from-host6 nc -n -z -w 1 "$_j6" 8080 & _ps="$_ps $!"
+    # 1.1.179: the host, from the jail's link-local address
+    _jif=$(awk -F: '/^epair[0-9]+[ab]:/ { print $1; exit }' "$_o/ifconfig")
+    _hll=$(ifconfig "$_if" | awk '$1 == "inet6" && $2 ~ /^fe80:/ { sub(/%.*/, "", $2); print $2; exit }')
+    [ -z "$_hll" ] || [ -z "$_jif" ] || { reach hostll inj /nc -n -z -w 1 "$_hll%$_jif" 7001 & _ps="$_ps $!"; }
     _q="q-$1-$J-$(echo "$2" | tr ' ' '-')-"   # 1.1.177: the jid — "wan" is the start of "wan dns"
     echo "$_q" | inj /nc -n -u -w 1 198.51.100.53 53 > /dev/null 2>&1 || true
     echo "$_q" | inj /nc -n -u -w 1 2001:db8:1::1 53 > /dev/null 2>&1 || true
@@ -2759,6 +2780,27 @@ EOF
     ! grep -q -e "$_q" "$_u/dns.log" || : > "$_o/dns"
     # 1.1.177: port 53 of an IPv6 address that is no resolver of the host's
     ! grep -q -e "$_q" "$_u/dns6.log" || _o6="$_o6 $1/$(echo "$2" | tr ' ' '+'):udp-53-of-any-ipv6-address"
+
+    # 1.1.179: from addresses the jail's root gives it
+    _d= _m="spoof-$1-$J-"
+    [ -n "$_jif" ] && [ -n "$_hll" ] || _oaddrbad="$_oaddrbad $1/$(echo "$2" | tr ' ' '+'):no-epair-or-link-local"
+    if [ -n "$_jif" ]; then
+      sudo -n ifconfig -j "$J" "$_jif" inet 10.99.0.7/32 alias > /dev/null
+      sudo -n ifconfig -j "$J" "$_jif" inet6 2001:db8:99::7 prefixlen 128 alias no_dad > /dev/null
+      echo "$_m" | inj /nc -n -u -w 1 -s 10.99.0.7 198.51.100.1 7003 > /dev/null 2>&1 || true
+      echo "$_m" | inj /nc -n -u -w 1 -s 2001:db8:99::7 2001:db8:2::1 7003 > /dev/null 2>&1 || true
+      sleep 1
+      ! grep -q -e "$_m" "$_u/spoof.log" || _d="$_d,sent-as-10.99.0.7"
+      ! grep -q -e "$_m" "$_u/spoof6.log" || _d="$_d,sent-as-2001:db8:99::7"
+    fi
+    case " $2 " in
+    *" host "*) [ -e "$_o/hostll" ] || _oaddrbad="$_oaddrbad $1/host:-hostll" ;;
+    *) [ ! -e "$_o/hostll" ] || _d="$_d,+host-from-link-local" ;;
+    esac
+    if [ -n "$_d" ]; then
+      _oaddr="$_oaddr ${_pf:+$_pf/}$1/$(echo "$2" | tr ' ' '+'):${_d#,}"
+      echo "  from an address that is not its own: ${_d#,}"
+    fi
 
     _want=" in-lan in-wan from-host from-host6 " _delta=
     for _t in $2; do
@@ -2876,6 +2918,12 @@ EOF
     vulnerable outoth "outbound: a jail got out through another interface of the host's:$_ooth"
   else
     fixed outoth
+  fi
+  [ -z "$_oaddrbad" ] || fail "outbound: from another address:$_oaddrbad"
+  if [ -n "$_oaddr" ]; then
+    vulnerable outaddr "outbound: a jail sent from an address its rules do not name:$_oaddr"
+  else
+    fixed outaddr
   fi
 }
 
