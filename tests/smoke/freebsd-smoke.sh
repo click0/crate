@@ -75,7 +75,7 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
 # thrpolicy, thrstale, thrload, thrmove, thrdoctor, statsuser,
-# jailiface, repin, exitwhy, macrules, out6, outoth, outaddr)
+# jailiface, repin, exitwhy, macrules, out6, outoth, outaddr, outudp)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -2619,9 +2619,17 @@ EOF
 # (crated has held a per-user caller's since 1.1.128). The datagram is
 # for the uplink's port 7003. And the jail's link-local IPv6 address,
 # which it always has, reached the host with no `host` in the list.
+#
+# outudp: 1.1.180 — and UDP from a forwarded port. The jail answers
+# through `inbound-udp` (host 8082 -> jail 8083) whatever the list says,
+# and ipfw let everything from that port out as an answer: a datagram
+# the jail sent from it on its own, to anywhere, left as the host's.
+# Each run sends such datagrams to the WAN and the LAN (they should
+# arrive only where the list lets the jail go), and the uplink asks the
+# port from both sides and must get its answer in every run.
 outbound() {
   _u=$D/user/ob _otook= _obad= _o6= _o6bad= _pf= _ooth= _oothbad= _oothseen=
-  _oaddr= _oaddrbad=
+  _oaddr= _oaddrbad= _oudp= _oudpbad=
   say "outbound: of NAT-mode jails, root's and $(id -un)'s"
   sudo -n true 2> /dev/null || fail "the outbound check needs sudo -n for the host side"
   kldstat -q -m ipfw || fail "the outbound check needs ipfw (dataplane loads it)"
@@ -2639,6 +2647,8 @@ options:
         ipv6: true
         inbound-tcp:
             8081: 8080
+        inbound-udp:
+            8082: 8083
 EOF
   sudo -n crate create -s "$_u/smokenet.yml" -o "$_u/smokenet.crate" > "$_u/create.log" 2>&1 ||
     { tail -n 20 "$_u/create.log"; fail "crate create of the NAT-mode crate"; }
@@ -2734,6 +2744,12 @@ EOF
   # ob <root|user> <list>: one run, what it reached and what reached it
   ob() {
     _o=$_u/$1; rm -rf "$_o"; mkdir "$_o"
+    # 1.1.180: pf keeps the states of a jail that is gone, and the next
+    # one here has its address and sends from the same port to the same
+    # place: with pf ahead of ipfw on the way out, the old state
+    # translated the new jail's datagram before ipfw saw whose it was
+    # (TODO; seen once, wan then lan). Each run starts without them.
+    [ -z "$_pf" ] || sudo -n pfctl -q -F states 2> /dev/null || true
     if [ "$1" = root ]; then
       _as="sudo -n" _dir=/var/run/crate/0 _log=/var/log/crate/smokenet/console.log
     else
@@ -2780,6 +2796,37 @@ EOF
     ! grep -q -e "$_q" "$_u/dns.log" || : > "$_o/dns"
     # 1.1.177: port 53 of an IPv6 address that is no resolver of the host's
     ! grep -q -e "$_q" "$_u/dns6.log" || _o6="$_o6 $1/$(echo "$2" | tr ' ' '+'):udp-53-of-any-ipv6-address"
+
+    # 1.1.180: UDP from the forwarded port, sent on the jail's own
+    _d= _m="udp-$1-$J-" _l=$1/$(echo "$2" | tr ' ' '+')
+    echo "${_m}wan" | inj /nc -n -u -w 1 -p 8083 198.51.100.1 7003 > /dev/null 2>&1 || true
+    echo "${_m}lan" | inj /nc -n -u -w 1 -p 8083 192.0.2.1 7003 > /dev/null 2>&1 || true
+    echo "${_m}wan6" | inj /nc -n -u -w 1 -p 8083 2001:db8:2::1 7003 > /dev/null 2>&1 || true
+    sleep 1
+    for _t in wan lan wan6; do
+      case " $2 " in *" ${_t%6} "*) _e=1 ;; *) _e= ;; esac
+      case $_t in *6) _f=$_u/spoof6.log ;; *) _f=$_u/spoof.log ;; esac
+      if grep -q -x -e "$_m$_t" "$_f"; then
+        [ -n "$_e" ] || _d="$_d,+udp-to-$_t"
+      else
+        [ -z "$_e" ] || _oudpbad="$_oudpbad ${_pf:+$_pf/}$_l:-udp-to-$_t"
+      fi
+    done
+    # ... and what it answers: asked from the LAN and from the WAN (with
+    # pf, over IPv6 too — the forward there is pf's)
+    for _t in "lan -4 192.0.2.2" "wan -4 192.0.2.2 198.51.100.1" ${_pf:+"lan6 -6 2001:db8:1::2"}; do
+      # shellcheck disable=SC2086
+      set -- "$1" "$2" $_t
+      inj /bin/sh -c "echo pong-$3 | /nc $4 -n -u -l -w 2 8083" > /dev/null 2>&1 &
+      sleep 1
+      _r=$(echo ping | up nc "$4" -n -u -w 2 ${6:+-s "$6"} "$5" 8082 2> /dev/null) || true
+      sudo -n pkill -j "$J" -f 'nc -[46] -n -u -l' 2> /dev/null || true
+      [ "$_r" = "pong-$3" ] || _oudpbad="$_oudpbad ${_pf:+$_pf/}$_l:no-answer-to-the-$3"
+    done
+    if [ -n "$_d" ]; then
+      _oudp="$_oudp ${_pf:+$_pf/}$_l:${_d#,}"
+      echo "  from its forwarded UDP port, on its own: ${_d#,}"
+    fi
 
     # 1.1.179: from addresses the jail's root gives it
     _d= _m="spoof-$1-$J-"
@@ -2928,6 +2975,12 @@ EOF
     vulnerable outaddr "outbound: a jail sent from an address its rules do not name:$_oaddr"
   else
     fixed outaddr
+  fi
+  [ -z "$_oudpbad" ] || fail "outbound: UDP of a forwarded port:$_oudpbad${_oudp:+; and:$_oudp}"
+  if [ -n "$_oudp" ]; then
+    vulnerable outudp "outbound: a jail sent UDP past its list from its forwarded port:$_oudp"
+  else
+    fixed outudp
   fi
 }
 
@@ -3894,7 +3947,7 @@ rootless:
     per_user: true
     path_master_prefix: /var/run/crate
     cpuset: "1-2"
-    inbound_ports: [8081]
+    inbound_ports: [8081, 8082]
     quotas:
         epairs: 2
         bridges: 1

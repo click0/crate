@@ -277,9 +277,24 @@ The bhyve/VM track is in TODO2.
 
 === 3. Networking runtime ===
 
-* (LOW, left open by 1.1.149) `outbound:` does not hold UDP from a
-  forwarded `inbound-udp` port, which ipfw cannot tell from an answer
-  without state.
+* (LOW, found by the smoke of 1.1.180, not fixed) pf keeps the states
+  of a jail that is gone: flushing its anchor removes the rules, not the
+  states. The next jail on that epair number has the same addresses,
+  and what it sends with the ports of one of those states pf still
+  translates (NAT66) — and where pf comes before ipfw on the way out,
+  ipfw's bans of the new jail's list then do not see the jail's
+  address. Seen once: `outbound: [lan]` right after `[wan]`, a datagram
+  from the same port to the same WAN address arrived. The states need
+  killing with the anchor (pfctl -k; by the address before
+  translation). The smoke flushes pf's states between its runs.
+* (LOW, left open by 1.1.180) the answers of a forwarded UDP port are
+  told by an ipfw state, and its lifetime is the host's one sysctl
+  (net.inet.ip.fw.dyn_udp_lifetime, 10 s): a jail without wan / lan
+  whose service speaks to a peer silent for longer is not heard. The
+  host gets no UDP answer from a jail's IPv4 address without `host`
+  (TCP it does). On a host whose net.inet.ip.fw.one_pass is 0 the rules
+  were not run. A jail with wan and lan both keeps the rule of before
+  (any datagram from the port leaves as the host's).
 * (LOW, left open by 1.1.179) a root-run NAT-mode jail is held to its
   address by ipfw alone: on a host with pf and no ipfw nothing is (the
   pf isolation anchor is a per-user caller's). A NAT-mode jail that

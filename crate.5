@@ -2561,6 +2561,25 @@ IPv6, whatever the list.
 .Pq NAT mode only
 Port forwarding rules.
 Map of external port/range to internal port/range.
+What the jail answers from a forwarded port passes whatever
+.Sy outbound
+says.
+For UDP, since 1.1.180, an answer is a datagram to a peer that has sent
+to the port: ipfw keeps a state for it,
+.Li net.inet.ip.fw.dyn_udp_lifetime
+seconds
+.Pq 10 by default
+past the last datagram either way.
+Anything else the jail sends from the port goes where
+.Sy outbound
+lets the jail go, and nowhere else; a service that speaks first to a
+peer that has been silent for longer needs
+.Cm wan
+or
+.Cm lan
+there, or a longer lifetime.
+Up to 1.1.179 every datagram from a forwarded UDP port left as the
+host's, to anywhere.
 Since 1.1.121
 .Xr crated 8
 composes the ipfw rules of a jail that runs through it, and a per-user

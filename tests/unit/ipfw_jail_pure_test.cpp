@@ -352,6 +352,120 @@ ATF_TEST_CASE_BODY(nat_mode_holds_the_jail_to_its_address)
   ATF_REQUIRE_EQ(natMode(Layout(), h, bad, p), std::string());
 }
 
+// 1.1.180: what a forwarded UDP port sends is an answer (a state says
+// so) or goes where the list lets the jail go
+ATF_TEST_CASE_WITHOUT_HEAD(forwarded_udp_answers);
+ATF_TEST_CASE_BODY(forwarded_udp_answers)
+{
+  NatJail j;
+  j.slot = 3;
+  j.ip = "10.0.0.107";
+  j.inbound = {{"tcp", 8080, 8080, 80, 80}, {"udp", 5000, 5010, 6000, 6010}, {"udp", 53, 53, 5353, 5353}};
+  j.outbound = true;
+  j.hostHalf = "epair3a";
+  Plan p;
+  ATF_REQUIRE_EQ(natMode(Layout(), host(), j, p), std::string());
+  auto x = lines(p);
+  const std::vector<std::string> in = {
+    "nat 10031 config redirect_port tcp 10.0.0.107:80 192.168.1.10:8080 "
+      "redirect_port udp 10.0.0.107:6000-6010 192.168.1.10:5000-5010 "
+      "redirect_port udp 10.0.0.107:5353 192.168.1.10:53",
+    "add 10031 nat 10031 tcp from any to 192.168.1.10 8080 in recv em0",
+    "add 10031 nat 10031 tcp from 10.0.0.107 80 to any out xmit em0 established",
+    "add 10031 nat 10031 udp from any to 192.168.1.10 5000-5010 in recv em0",
+    // the datagram that reaches the port, behind the NAT, leaves the state
+    "add 10031 skipto 10033 udp from any to 10.0.0.107 6000-6010 out xmit epair3a keep-state :crate-inbound",
+    "add 10031 nat 10031 udp from any to 192.168.1.10 53 in recv em0",
+    "add 10031 skipto 10033 udp from any to 10.0.0.107 5353 out xmit epair3a keep-state :crate-inbound",
+    // no list: what is no answer goes past the NAT rule, to the bans
+    "add 10032 skipto 10034 udp from 10.0.0.107 6000-6010 to any",
+    "add 10032 skipto 10034 udp from 10.0.0.107 5353 to any",
+    "add 10033 nat 10031 udp from 10.0.0.107 6000-6010 to any out xmit em0",
+    "add 10033 nat 10031 udp from 10.0.0.107 5353 to any out xmit em0",
+  };
+  ATF_REQUIRE(x.size() > in.size());
+  ATF_REQUIRE(std::vector<std::string>(x.begin(), x.begin() + in.size()) == in);
+  ATF_REQUIRE_EQ(x[in.size()], std::string("add 50031 deny udp from 10.0.0.107 to any 53"));
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({10031, 10032, 10033, 50031, 50032}));
+  ATF_REQUIRE(p.nats == std::vector<unsigned>({10031}));
+  // no stateless rule lets the port's datagrams to the NAT
+  for (const auto &line : x)
+    ATF_REQUIRE(line.find("nat 10031 udp from 10.0.0.107") == std::string::npos || line.find("add 10033 ") == 0);
+
+  auto own = [&](NatJail v) {
+    Plan q;
+    ATF_REQUIRE_EQ(natMode(Layout(), host(), v, q), std::string());
+    std::vector<std::string> r;
+    for (const auto &line : lines(q))
+      if (line.find("add 10032 ") == 0 || line.find("add 10033 ") == 0) r.push_back(line);
+    return r;
+  };
+  j.inbound = {{"udp", 5000, 5000, 6000, 6000}};
+  // wan: the port's own datagrams keep the host's port to the WAN, not to the LAN
+  auto w = j;
+  w.outWan = true;
+  ATF_REQUIRE(own(w) == std::vector<std::string>({
+    "add 10032 skipto 10033 udp from 10.0.0.107 6000 to not 192.168.1.0/24 out xmit em0",
+    "add 10032 skipto 10034 udp from 10.0.0.107 6000 to any",
+    "add 10033 nat 10031 udp from 10.0.0.107 6000 to any out xmit em0",
+  }));
+  // lan: to the LAN alone
+  auto la = j;
+  la.outLan = true;
+  ATF_REQUIRE(own(la) == std::vector<std::string>({
+    "add 10032 skipto 10033 udp from 10.0.0.107 6000 to 192.168.1.0/24 out xmit em0",
+    "add 10032 skipto 10034 udp from 10.0.0.107 6000 to any",
+    "add 10033 nat 10031 udp from 10.0.0.107 6000 to any out xmit em0",
+  }));
+  // host and dns open nothing for the port
+  auto hd = j;
+  hd.outHost = hd.outDns = true;
+  ATF_REQUIRE(own(hd) == std::vector<std::string>({
+    "add 10032 skipto 10034 udp from 10.0.0.107 6000 to any",
+    "add 10033 nat 10031 udp from 10.0.0.107 6000 to any out xmit em0",
+  }));
+
+  // wan and lan both: nowhere the jail may not send — the rule of before
+  auto all = j;
+  all.outWan = all.outLan = true;
+  ATF_REQUIRE_EQ(natMode(Layout(), host(), all, p), std::string());
+  ATF_REQUIRE(lines(p)[2] == "add 10031 nat 10031 udp from 10.0.0.107 6000 to any out xmit em0");
+  ATF_REQUIRE(p.rules == std::vector<unsigned>({10031, 50031, 50032}));   // 50032: the link-local rules
+  for (const auto &line : lines(p)) ATF_REQUIRE(line.find("keep-state") == std::string::npos);
+  // and without the epair's name
+  auto anon = j;
+  anon.hostHalf = "";
+  ATF_REQUIRE_EQ(natMode(Layout(), host(), anon, p), std::string());
+  ATF_REQUIRE(lines(p)[2] == "add 10031 nat 10031 udp from 10.0.0.107 6000 to any out xmit em0");
+  for (const auto &line : lines(p)) ATF_REQUIRE(line.find("keep-state") == std::string::npos);
+
+  // IPv6 (pf forwards, no NAT here): the answers by state whatever the
+  // list, TCP as before
+  auto v6 = all;
+  v6.ip6 = "fd00:c7a7:e::10e";
+  v6.inbound = {{"tcp", 8080, 8080, 80, 80}, {"udp", 5000, 5010, 6000, 6010}};
+  ATF_REQUIRE_EQ(natMode(Layout(), host(), v6, p), std::string());
+  x = lines(p);
+  auto at = std::find(x.begin(), x.end(), "add 50032 allow tcp from fd00:c7a7:e::10e 80 to any established");
+  ATF_REQUIRE(at != x.end());
+  ATF_REQUIRE_EQ(*(at + 1), std::string("add 50032 allow udp from any to fd00:c7a7:e::10e 6000-6010 out xmit epair3a keep-state :crate-inbound"));
+  for (const auto &line : x)
+    ATF_REQUIRE(line.find("allow udp from fd00:c7a7:e::10e 6000-6010 to any") == std::string::npos);
+  v6.hostHalf = "";
+  ATF_REQUIRE_EQ(natMode(Layout(), host(), v6, p), std::string());
+  x = lines(p);
+  ATF_REQUIRE(std::find(x.begin(), x.end(), "add 50032 allow udp from fd00:c7a7:e::10e 6000-6010 to any") != x.end());
+
+  // the last slot's three IN rules stay below the OUT range
+  Layout tight;
+  tight.inBase = 49000;
+  NatJail last = j;
+  last.slot = 99;   // 49991 .. 49993
+  ATF_REQUIRE_EQ(natMode(tight, host(), last, p), std::string());
+  last.slot = 100;  // 50001: the OUT range
+  ATF_REQUIRE(!natMode(tight, host(), last, p).empty());
+}
+
 // what crated refuses to compose: the request's own fields are checked,
 // and the host side too (it is never the caller's)
 ATF_TEST_CASE_WITHOUT_HEAD(nat_mode_refusals);
@@ -597,6 +711,7 @@ ATF_INIT_TEST_CASES(tcs)
   ATF_ADD_TEST_CASE(tcs, nat_mode_rules);
   ATF_ADD_TEST_CASE(tcs, nat_mode_ipv6_and_flags);
   ATF_ADD_TEST_CASE(tcs, nat_mode_holds_the_jail_to_its_address);
+  ATF_ADD_TEST_CASE(tcs, forwarded_udp_answers);
   ATF_ADD_TEST_CASE(tcs, nat_mode_refusals);
   ATF_ADD_TEST_CASE(tcs, bridge_and_shared);
   ATF_ADD_TEST_CASE(tcs, port_maps);

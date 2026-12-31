@@ -1807,6 +1807,14 @@ ifconfig -j <D> <epairNb> inet 10.99.0.7/32 alias
 jexec <D> ping -c 2 -S 10.99.0.7 <a host of the LAN>    # not answered, and tcpdump on <ext> sees nothing from 10.99.0.7
 jexec <D> nc -6 -z -w 2 fe80::<the host's on epairNa>%<epairNb> 22   # refused by the list (no `host`); with host: connects
 #   root without crated, after kill -9 of a run: the next run on that epair number replaces the two rules
+# 1.1.180: a forwarded UDP port answers, and sends nothing else past the list
+#   spec F: net: {outbound: none, inbound-udp: {5353: 5353}}; in F: a UDP service on 5353 (nc -u -l -k 5353)
+ipfw list | grep '<F's 10.0.0.x>'  # 1NNN1 skipto 1NNN3 udp from any to <F> 5353 out xmit epairNa keep-state :crate-inbound
+                                   # 1NNN2 skipto 1NNN4 udp from <F> 5353 to any      1NNN3 nat 1NNN1 udp from <F> 5353 to any out xmit <ext>
+nc -u <host> 5353                  # from a machine of the LAN: asked and answered; ipfw -d list | grep crate-inbound shows the state
+jexec <F> nc -u -p 5353 <that machine> 9   # on the jail's own, more than 10 s later: tcpdump on <ext> sees nothing (1.1.179: left as the host's)
+sysctl net.inet.ip.fw.dyn_udp_lifetime     # 10: how long after the last datagram the peer is still answered
+#   not run anywhere: a host with net.inet.ip.fw.one_pass=0; a peer answered after the state has gone
 
 # auto + pool through ipfw         pfctl -d; kldunload pf     crate.yml: network_pool: 10.66.0.0/24
 crate run -f aup.crate &           # spec: net: {mode: auto}

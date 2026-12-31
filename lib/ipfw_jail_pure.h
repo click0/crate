@@ -30,6 +30,8 @@ struct Layout {
   unsigned inBase = 10000;
   unsigned outBase = 50000;
   unsigned slotSize = 10;
+  // 1.1.180: the IN rules of a slot are inRule .. inRule + 2 (the last
+  // two for the answers of forwarded UDP ports)
   unsigned inRule(unsigned slot) const { return inBase + slot * slotSize + 1; }
   unsigned outRule(unsigned slot) const { return outBase + slot * slotSize + 1; }
   unsigned out6Rule(unsigned slot) const { return outBase + slot * slotSize + 2; }
@@ -96,6 +98,9 @@ struct NatJail {
   //     epairIsolation's first two, at that epair's isolation number —
   //     ahead of every slot's rules. Not for a per-user caller's jail:
   //     crated's EpairIsolation has put them there already.
+  //   - 1.1.180: and the answers of a forwarded UDP port are told from
+  //     what the jail sends from that port on its own, by a state the
+  //     asking datagram leaves on its way out through `hostHalf`.
   std::string hostHalf;
   bool pinAddress = false;
 };
@@ -180,6 +185,10 @@ unsigned poolIsolationRule(const Layout &l);
 // with any source, past the epair rules above); the bridges are the
 // entries of an ipfw table of type iface.
 extern const char *const kOwnBridgesTable;   // "crate_own_bridges"
+// 1.1.180: the name of the ipfw states that forwarded UDP ports leave
+// (`keep-state :crate-inbound`); one name for every jail — a state is of
+// its five addresses and ports, and goes with the rule that made it.
+extern const char *const kInboundState;      // "crate-inbound"
 // The table (created if missing) and its one rule.
 void ownBridgesUp(const Layout &l, Plan &out);
 
