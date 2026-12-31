@@ -64,7 +64,8 @@ std::string checkSlot(const Layout &l, unsigned slot) {
   // the IN range ends where the OUT range starts; both end at 65534.
   // kMaxSlots: FwLeasePure's (1500 slots fit 50000..64999)
   if (l.slotSize < 3) return "ipfw slot size must be at least 3";
-  if (slot >= kMaxSlots || l.inRule(slot) >= l.outBase || l.out6Rule(slot) > kMaxRule)
+  // 1.1.180: the IN rules take three numbers (inRule .. inRule + 2)
+  if (slot >= kMaxSlots || l.inRule(slot) + 2 >= l.outBase || l.out6Rule(slot) > kMaxRule)
     return "firewall slot " + std::to_string(slot) + " is outside the ipfw rule ranges";
   return "";
 }
@@ -160,6 +161,26 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
   const auto inS = std::to_string(l.inRule(j.slot));
   const auto outS = std::to_string(l.outRule(j.slot));
   const auto sharedS = std::to_string(l.sharedNat());
+  const bool dns = j.outbound && j.outDns, host = j.outbound && j.outHost;
+  const bool lan = j.outbound && j.outLan, wan = j.outbound && j.outWan;
+
+  // 1.1.180: an answer from a forwarded UDP port is what goes to a peer
+  // that has sent to it. The rule for the answers was `nat ... udp from
+  // <jail> <port> to any out xmit <iface>` — UDP has no `established` —
+  // so a datagram the jail sent from that port on its own, to anywhere,
+  // left as the host's, past the list. Now the datagram that reaches the
+  // jail's port leaves a state (on its way out through the jail's epair,
+  // behind the NAT), and what the jail sends back to that peer is taken
+  // to the NAT rule; the rest of what it sends from the port goes there
+  // only where the list lets the jail go, and to the list's own rules
+  // otherwise. A state lives net.inet.ip.fw.dyn_udp_lifetime seconds
+  // (10) past the last datagram either way. A jail with wan and lan both
+  // has nowhere it may not send: its rule is the old one. Needs the
+  // epair's name; without it, the old rule as well.
+  const bool udpState = !j.hostHalf.empty() && !(wan && lan);
+  const auto in2S = std::to_string(l.inRule(j.slot) + 1), in3S = std::to_string(l.inRule(j.slot) + 2);
+  const auto pastInS = std::to_string(l.inRule(j.slot) + 3);
+  bool udpRules = false;
 
   // IN: one NAT instance per jail with its redirect_port table, and the
   // rules that hand it what arrives for those host ports and what the
@@ -179,6 +200,12 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
         if (m.proto != proto) continue;
         add(out, {"add", inS, "nat", inS, m.proto, "from", "any", "to", h.ip,
                   rangeStr(m.hostLo, m.hostHi), "in", "recv", h.iface});
+        if (m.proto == "udp" && udpState) {   // 1.1.180
+          add(out, {"add", inS, "skipto", in3S, "udp", "from", "any", "to", j.ip, rangeStr(m.jailLo, m.jailHi),
+                    "out", "xmit", j.hostHalf, "keep-state", std::string(":") + kInboundState});
+          udpRules = true;
+          continue;
+        }
         std::vector<std::string> reply = {"add", inS, "nat", inS, m.proto, "from", j.ip,
                                           rangeStr(m.jailLo, m.jailHi), "to", "any", "out", "xmit", h.iface};
         // 1.1.149: answers only — from its forwarded port the jail could
@@ -187,6 +214,30 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
         add(out, reply);
       }
     noteRule(out, l.inRule(j.slot));
+    if (udpRules) {
+      // what is no answer: to the NAT rule where the list lets the jail
+      // go, past it otherwise
+      for (const auto &m : j.inbound) {
+        if (m.proto != "udp") continue;
+        std::vector<std::string> own = {"add", in2S, "skipto", in3S, "udp", "from", j.ip,
+                                        rangeStr(m.jailLo, m.jailHi), "to"};
+        if (wan) own.insert(own.end(), {"not", h.lan});
+        else if (lan) own.push_back(h.lan);
+        if (wan || lan) {
+          own.insert(own.end(), {"out", "xmit", h.iface});
+          add(out, own);
+        }
+      }
+      for (const auto &m : j.inbound)
+        if (m.proto == "udp")
+          add(out, {"add", in2S, "skipto", pastInS, "udp", "from", j.ip, rangeStr(m.jailLo, m.jailHi), "to", "any"});
+      noteRule(out, l.inRule(j.slot) + 1);
+      for (const auto &m : j.inbound)
+        if (m.proto == "udp")
+          add(out, {"add", in3S, "nat", inS, "udp", "from", j.ip, rangeStr(m.jailLo, m.jailHi),
+                    "to", "any", "out", "xmit", h.iface});
+      noteRule(out, l.inRule(j.slot) + 2);
+    }
   }
 
   // 1.1.149 (TODO §3 MED): `outbound:` is the list of what the jail may
@@ -196,8 +247,6 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
   // the ban of the LAN is on the way out, past the IN rules above (it was
   // also on the way in, and a forwarded port did not answer the LAN), and
   // the host gets the replies to the connections it opens.
-  const bool dns = j.outbound && j.outDns, host = j.outbound && j.outHost;
-  const bool lan = j.outbound && j.outLan, wan = j.outbound && j.outWan;
   auto toSharedNat = [&](std::vector<std::string> match) {
     std::vector<std::string> cmd = {"add", outS, "nat", sharedS};
     cmd.insert(cmd.end(), match.begin(), match.end());
@@ -253,6 +302,13 @@ std::string natMode(const Layout &l, const Host &h, const NatJail &j, Plan &out)
   if (!j.ip6.empty()) {
     const auto &if6 = h.iface6.empty() ? h.iface : h.iface6;
     for (const auto &m : j.inbound) {   // 1.1.149: the answers of pf's rdr6 ports
+      // 1.1.180: of a UDP port — to the peers that sent to it (no NAT
+      // here, so whatever the list: the rest is for the rules below)
+      if (m.proto == "udp" && !j.hostHalf.empty()) {
+        add(out, {"add", o6, "allow", "udp", "from", "any", "to", j.ip6, rangeStr(m.jailLo, m.jailHi),
+                  "out", "xmit", j.hostHalf, "keep-state", std::string(":") + kInboundState});
+        continue;
+      }
       std::vector<std::string> reply = {"add", o6, "allow", m.proto, "from", j.ip6,
                                         rangeStr(m.jailLo, m.jailHi), "to", "any"};
       if (m.proto == "tcp") reply.push_back("established");
@@ -304,6 +360,7 @@ std::string bridgeOutbound(const Layout &l, const Host &h, unsigned slot,
 // --- 1.1.128: the isolation of a per-user caller's epairs and bridges ---
 
 const char *const kOwnBridgesTable = "crate_own_bridges";
+const char *const kInboundState = "crate-inbound";   // 1.1.180
 
 namespace {
 // [base, end): the isolation range; both 0 when the layout leaves no room

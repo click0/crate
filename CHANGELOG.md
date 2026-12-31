@@ -6,6 +6,38 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.180] — 2026-12-31
+
+**What a NAT-mode jail sends from a forwarded UDP port is an answer or
+goes where `outbound:` lets the jail go (TODO §3 LOW from 1.1.149).**
+
+- A jail answers through `inbound-udp` whatever its list says. The
+  ipfw rule for those answers was `nat ... udp from <jail> <port> to
+  any out xmit <iface>` — UDP has no `established` — so a datagram the
+  jail sent from that port on its own left as the host's, to anywhere:
+  the WAN and the LAN of a jail with `outbound: none`.
+- Now the datagram that reaches the jail's port leaves an ipfw state
+  on its way out through the jail's epair (`keep-state
+  :crate-inbound`), and what the jail sends back to that peer is taken
+  to the NAT rule. The rest of what it sends from the port goes there
+  only where the list lets the jail go (`wan`: not the LAN; `lan`: the
+  LAN), and falls to the list's own bans otherwise. The IN rules of a
+  slot take three numbers now (10001, 10002, 10003 for slot 0).
+- Over IPv6 (pf forwards, ipfw has the bans) the rule `allow udp from
+  <jail6> <port> to any` is the same state: it let the port's
+  datagrams to the host and to port 53 of anywhere as well.
+- A state lives `net.inet.ip.fw.dyn_udp_lifetime` seconds (10) past
+  the last datagram either way. **Behaviour change**: a service in a
+  jail without `wan` / `lan` that speaks first to a peer silent for
+  longer is not heard; list where it speaks to, or raise the sysctl.
+- A jail with `wan` and `lan` both has nowhere it may not send and
+  keeps its IPv4 rule.
+- crate.5 (`inbound-udp`); unit tests for the rules of every list.
+- Smoke: `outudp`, inside `outbound` — the crate forwards UDP 8082 to
+  the jail's 8083; every run sends from that port to the WAN and the
+  LAN on the jail's own, and the uplink asks the port from both sides
+  (over IPv6 too, with pf) and waits for its answer.
+
 ## [1.1.179] — 2026-12-31
 
 **A NAT-mode jail is held to the address its `outbound:` rules name:
