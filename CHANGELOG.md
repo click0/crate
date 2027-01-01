@@ -36,6 +36,16 @@ of 1.1.180).**
   through its forwarded port right before it stops, and afterwards no
   pf state may name the jail's address. The smoke no longer flushes
   pf's states between its runs (1.1.180 had to).
+- Checked in CI (FreeBSD 14.5). On 1.1.180 the check reproduced: after
+  each of the seven runs with pf (root's and through crated, both hook
+  orders) four to seven states named the jail's address — the NAT66
+  ones of its TCP and UDP, and the rdr ones of its forwarded port.
+  With the change none is left after any of them, and without the
+  smoke's own flush no datagram of `outudp` gets past a list.
+- Not told apart: which of the kills removed which state (the by-id
+  pass would have taken what `-k` left). Not run: `crate clean` of a
+  stale anchor, with and without a running jail on its address; an
+  IPv4 pool address (`mode: auto` with pf); a large state table.
 
 ## [1.1.180] — 2026-12-31
 
