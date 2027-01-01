@@ -174,12 +174,10 @@ static void killStatesOf(const AutoFwPure::TranslatedHosts &hosts) {
       argv.insert(argv.end(), args.begin(), args.end());
       try { Util::execCommandQuietStatus(argv, "kill pf states"); } catch (...) {}
     }
-  // the states of an rdr are keyed by the host's address: by id, and
-  // only for an anchor that forwarded something (the whole table is read)
-  bool forwarded = false;
-  for (const auto &a : addrs)
-    for (const auto &t : hosts.targets) forwarded = forwarded || t == a;
-  if (!forwarded) return;
+  if (addrs.empty()) return;
+  // what -k cannot name — the states of an rdr are keyed by the host's
+  // address and the peer's — and whatever the three above left: by id.
+  // The whole table is read, once.
   try {
     const auto ids = AutoFwPure::stateIdsNaming(
       Util::execCommandCapture({CRATE_PATH_PFCTL, "-ss", "-vv"}, "list pf states").out, addrs);

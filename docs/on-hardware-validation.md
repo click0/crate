@@ -1815,6 +1815,13 @@ nc -u <host> 5353                  # from a machine of the LAN: asked and answer
 jexec <F> nc -u -p 5353 <that machine> 9   # on the jail's own, more than 10 s later: tcpdump on <ext> sees nothing (1.1.179: left as the host's)
 sysctl net.inet.ip.fw.dyn_udp_lifetime     # 10: how long after the last datagram the peer is still answered
 #   not run anywhere: a host with net.inet.ip.fw.one_pass=0; a peer answered after the state has gone
+# 1.1.181: pf's states of a jail go with its anchor — pf loaded, crate's three anchor lines in pf.conf
+#   spec G: net: {outbound: [wan], ipv6: true, inbound-tcp: {8081: 80}}; in G: a fetch over IPv6 and a connection to [host6]:8081 left open
+pfctl -ss | grep '<G's fd00:…>'    # both states, one with the address in parentheses
+crate stop <G>; pfctl -ss | grep '<G's fd00:…>'     # nothing (1.1.180: both stay until they expire; a TCP one for a day)
+#   a `mode: auto` jail on a network_pool with pf: the same for its 10.66.0.x address
+#   not run anywhere: a host with a large state table (the table is read once per flush), `crate clean` of a
+#   stale anchor while a running jail has its address (its states must stay)
 
 # auto + pool through ipfw         pfctl -d; kldunload pf     crate.yml: network_pool: 10.66.0.0/24
 crate run -f aup.crate &           # spec: net: {mode: auto}

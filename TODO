@@ -284,8 +284,8 @@ The bhyve/VM track is in TODO2.
   and so do those of a stale anchor whose address a running jail has
   taken by the time `crate clean` gets to it. pfctl(8) has no -k for a
   translated destination: the states of an rdr are found by reading the
-  whole table (`pfctl -ss -vv`, once per stop of a jail that forwarded
-  something) and killed by id, one pfctl each, 4096 at most. The
+  whole table (`pfctl -ss -vv`, once per flush of an anchor that
+  translated) and killed by id, one pfctl each, 4096 at most. The
   libalias entries of the shared ipfw NAT instance (50000) for a jail
   that is gone were not looked at: what arrives for one of them is
   delivered to the next jail with that address.
