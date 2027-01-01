@@ -75,7 +75,8 @@ logged()  { [ -f "$1" ] && grep -q "$2" "$1"; }
 # stackrules, outbound, killedrun, leftjail, rootname,
 # prune, snaplist, replicate, exitcodes, stopagain, retunedec, throttle, pipesleft,
 # thrpolicy, thrstale, thrload, thrmove, thrdoctor, statsuser,
-# jailiface, repin, exitwhy, macrules, out6, outoth, outaddr, outudp)
+# jailiface, repin, exitwhy, macrules, out6, outoth, outaddr, outudp,
+# pfstates)
 # runs those checks the other way
 # round: a check that sees the bug passes with "reproduced", one that sees
 # the fix fails. A check that cannot tell (it broke) fails either way. The
@@ -2627,9 +2628,18 @@ EOF
 # Each run sends such datagrams to the WAN and the LAN (they should
 # arrive only where the list lets the jail go), and the uplink asks the
 # port from both sides and must get its answer in every run.
+#
+# pfstates: 1.1.181 — and what pf remembers of a jail that is gone.
+# Flushing the jail's anchor removed its nat and rdr rules, and pf kept
+# the states they had made: the next jail on that epair number has the
+# same addresses, and a packet of its own with the ports of such a
+# state was translated by it — where pf comes before ipfw on the way
+# out, ahead of the bans of the new jail's list (seen by outudp in
+# 1.1.180). Each pf run is asked through its forwarded port right
+# before it stops, and no state may name the jail's address afterwards.
 outbound() {
   _u=$D/user/ob _otook= _obad= _o6= _o6bad= _pf= _ooth= _oothbad= _oothseen=
-  _oaddr= _oaddrbad= _oudp= _oudpbad=
+  _oaddr= _oaddrbad= _oudp= _oudpbad= _opfs=
   say "outbound: of NAT-mode jails, root's and $(id -un)'s"
   sudo -n true 2> /dev/null || fail "the outbound check needs sudo -n for the host side"
   kldstat -q -m ipfw || fail "the outbound check needs ipfw (dataplane loads it)"
@@ -2742,6 +2752,10 @@ EOF
     done
   }
   # ob <root|user> <list>: one run, what it reached and what reached it
+  # pfstates <address>: pf's states that name it, on either side of a
+  # translation (`addr[port]` for IPv6, `addr:port` for IPv4)
+  pfstates() { sudo -n pfctl -ss 2> /dev/null | grep -F -e " $1[" -e "($1[" -e " $1:" -e "($1:" || true; }
+  nopfstates() { [ -z "$(pfstates "$1")" ]; }
   ob() {
     _o=$_u/$1; rm -rf "$_o"; mkdir "$_o"
     # 1.1.180: pf keeps the states of a jail that is gone, and the next
@@ -2912,10 +2926,25 @@ EOF
       done
       if [ -n "$_delta" ] || [ "$_pf" != pf ]; then sudo -n ipfw -a list | grep -e "$_j6 " || true; fi
     fi
+    # 1.1.181: a state of pf's rdr that is young when the jail goes
+    if [ -n "$_pf" ]; then
+      echo "leaving-$J" | up nc -6 -n -u -w 1 2001:db8:1::2 8082 > /dev/null 2>&1 || true
+      sudo -n pfctl -ss -vv 2> /dev/null | grep -F -A 2 -e "$_j6[" | sed -n '1,6s/^/  pf state: /p'
+      [ -n "$(pfstates "$_j6")" ] || _o6bad="$_o6bad $_pf/$1/$(echo "$2" | tr ' ' '+'):no-pf-state-of-the-jail-before-it-stops"
+    fi
     # shellcheck disable=SC2086
     $_as crate stop "$J" > /dev/null
     waitfor 60 nojail "$J" || fail "jail $J still there 60 s after crate stop"
     waitfor 60 gone "$_pid" || fail "crate run ($_pid) still running 60 s after its jail went"
+    if [ -n "$_pf" ]; then
+      # crated drops a tenant's anchor with its lease, a moment later
+      waitfor 10 nopfstates "$_j6" || {
+        _n=$(pfstates "$_j6" | grep -c .) || true
+        _opfs="$_opfs $_pf/$1/$(echo "$2" | tr ' ' '+'):$_n"
+        echo "  pf still has $_n state(s) of $_j6 after the jail:"
+        pfstates "$_j6" | sed -n '1,4s/^/    /p'
+      }
+    fi
   }
   for _l in none dns host lan "wan dns"; do ob root "$_l"; done
   for _l in none dns "wan dns"; do ob user "$_l"; done
@@ -2977,6 +3006,11 @@ EOF
     fixed outaddr
   fi
   [ -z "$_oudpbad" ] || fail "outbound: UDP of a forwarded port:$_oudpbad${_oudp:+; and:$_oudp}"
+  if [ -n "$_opfs" ]; then
+    vulnerable pfstates "outbound: pf kept states of jails that were gone (run:states):$_opfs"
+  else
+    fixed pfstates
+  fi
   if [ -n "$_oudp" ]; then
     vulnerable outudp "outbound: a jail sent UDP past its list from its forwarded port:$_oudp"
   else
