@@ -6,6 +6,47 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.1.181] — 2027-01-01
+
+**The pf states of a jail go with its anchor (TODO, found by the smoke
+of 1.1.180).**
+
+- Flushing a jail's pf anchor removed its nat and rdr rules; pf kept
+  the states they had made (`pfctl -a <anchor> -F all` flushes states
+  only for the main ruleset). The next jail on that epair number has
+  the same addresses, and a packet of its own with the ports of such a
+  state was translated by it — where pf comes before ipfw on the way
+  out, ahead of the bans of the new jail's `outbound:` list; and what
+  a peer of the old jail sent to a forwarded port was delivered to the
+  new one.
+- `PfctlOps::flushRules` reads the anchor's translation rules first
+  and takes the single addresses its `nat` rules translate and its
+  `rdr` rules forward to; once the rules are gone it kills the states
+  of each: those the address starts, those that reach it, those
+  translated from it (`pfctl -k <a>`, `-k <any> -k <a>`, `-k nat -k
+  <a>`), and — pfctl(8) has no -k for a translated destination — the
+  states of an rdr by id, from `pfctl -ss -vv`. Every path that
+  flushes an anchor gets it: the run's teardown, crated with the
+  jail's firewall lease, `flush_pf_anchor`, `crate clean`.
+- An address that another crate anchor names by then is a running
+  jail's again (a stale anchor, swept late): its states are left.
+- crate.5; unit tests for the three parsers (only addresses ever reach
+  `pfctl -k`, whose argument is also a host name or a keyword).
+- Smoke: `pfstates`, inside `outbound` — each run with pf is asked
+  through its forwarded port right before it stops, and afterwards no
+  pf state may name the jail's address. The smoke no longer flushes
+  pf's states between its runs (1.1.180 had to).
+- Checked in CI (FreeBSD 14.5). On 1.1.180 the check reproduced: after
+  each of the seven runs with pf (root's and through crated, both hook
+  orders) four to seven states named the jail's address — the NAT66
+  ones of its TCP and UDP, and the rdr ones of its forwarded port.
+  With the change none is left after any of them, and without the
+  smoke's own flush no datagram of `outudp` gets past a list.
+- Not told apart: which of the kills removed which state (the by-id
+  pass would have taken what `-k` left). Not run: `crate clean` of a
+  stale anchor, with and without a running jail on its address; an
+  IPv4 pool address (`mode: auto` with pf); a large state table.
+
 ## [1.1.180] — 2026-12-31
 
 **What a NAT-mode jail sends from a forwarded UDP port is an answer or

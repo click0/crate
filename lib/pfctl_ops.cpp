@@ -119,8 +119,8 @@ void addRules(const std::string &anchor, const std::string &rulesText) {
     STR("load PF rules into anchor " << anchor));
 }
 
-void flushRules(const std::string &anchor) {
-  PfLock lock;
+// the rules of the anchor; false when they may still be there
+static bool flushAnchorRules(const std::string &anchor) {
 #ifdef HAVE_LIBPFCTL
   int fd = openPfDev();
   if (fd >= 0) {
@@ -129,18 +129,82 @@ void flushRules(const std::string &anchor) {
       pfctl_clear_rules(ph, anchor.c_str(), PF_RULESET_FILTER);
       pfctl_clear_rules(ph, anchor.c_str(), PF_RULESET_NAT);
       pfctl_close(ph);
-      return;
+      return true;
     }
   }
 #endif
   try {
     Util::execCommand({CRATE_PATH_PFCTL, "-a", anchor, "-F", "all"},
       STR("flush PF anchor " << anchor));
+    return true;
   } catch (const std::exception &e) {
     WARN("failed to flush pf anchor '" << anchor << "': " << e.what())
   } catch (...) {
     WARN("failed to flush pf anchor '" << anchor << "'")
   }
+  return false;
+}
+
+// 1.1.181: the states of the addresses the anchor's rules translated.
+// `-F all` on an anchor leaves them (pfctl(8) flushes states only with
+// the main ruleset), and the next jail on that epair number has the
+// same addresses. Best effort, and quiet: a state that stays is what
+// every state was before.
+static void killStatesOf(const AutoFwPure::TranslatedHosts &hosts) {
+  std::vector<std::string> addrs = hosts.all();
+  if (addrs.empty()) return;
+  // an address that another crate anchor names is a running jail's
+  // again (this anchor was a stale one, `crate clean` is at it): the
+  // states are that jail's now, as far as anybody can tell
+  try {
+    const auto live = AutoFwPure::parseTranslatedHosts(Util::execCommandCapture(
+      {CRATE_PATH_PFCTL, "-a", "crate/*", "-sn"}, "list crate's pf translation rules").out).all();
+    std::vector<std::string> mine;
+    for (const auto &a : addrs) {
+      bool taken = false;
+      for (const auto &l : live) taken = taken || l == a;
+      if (!taken) mine.push_back(a);
+    }
+    addrs.swap(mine);
+  } catch (...) {
+  }
+  for (const auto &a : addrs)
+    for (const auto &args : AutoFwPure::stateKillArgs(a)) {
+      std::vector<std::string> argv = {CRATE_PATH_PFCTL, "-q"};
+      argv.insert(argv.end(), args.begin(), args.end());
+      try { Util::execCommandQuietStatus(argv, "kill pf states"); } catch (...) {}
+    }
+  if (addrs.empty()) return;
+  // what -k cannot name — the states of an rdr are keyed by the host's
+  // address and the peer's — and whatever the three above left: by id.
+  // The whole table is read, once.
+  try {
+    const auto ids = AutoFwPure::stateIdsNaming(
+      Util::execCommandCapture({CRATE_PATH_PFCTL, "-ss", "-vv"}, "list pf states").out, addrs);
+    const size_t kMost = 4096;   // one pfctl each
+    size_t n = 0;
+    for (const auto &id : ids) {
+      if (n++ == kMost) {
+        WARN("pf keeps " << (ids.size() - kMost) << " more state(s) of a jail that is gone; they expire on their own")
+        break;
+      }
+      try { Util::execCommandQuietStatus({CRATE_PATH_PFCTL, "-q", "-k", "id", "-k", id}, "kill a pf state"); } catch (...) {}
+    }
+  } catch (...) {
+  }
+}
+
+void flushRules(const std::string &anchor) {
+  PfLock lock;
+  // 1.1.181: whose states — read before the rules are gone
+  AutoFwPure::TranslatedHosts hosts;
+  try {
+    hosts = AutoFwPure::parseTranslatedHosts(Util::execCommandCapture(
+      {CRATE_PATH_PFCTL, "-a", anchor, "-sn"}, STR("list the translation rules of PF anchor " << anchor)).out);
+  } catch (...) {
+  }
+  if (flushAnchorRules(anchor))
+    killStatesOf(hosts);
 }
 
 static bool g_anchorChecked = false;
