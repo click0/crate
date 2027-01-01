@@ -889,7 +889,87 @@ ATF_TEST_CASE_BODY(pool_isolation_anchors) {
   ATF_REQUIRE(!err.empty());
 }
 
+// 1.1.181: whose states go with an anchor, and how
+ATF_TEST_CASE_WITHOUT_HEAD(states_of_an_anchor);
+ATF_TEST_CASE_BODY(states_of_an_anchor) {
+  using V = std::vector<std::string>;
+  auto h = AutoFwPure::parseTranslatedHosts(
+    "nat on smokewan0 inet6 from fd00:c7a7:e::106 to ! 2001:db8:1::/64 -> 2001:db8:1::2\n"
+    "rdr inet6 proto tcp from any to 2001:db8:1::2 port = 8081 -> fd00:c7a7:e::106 port 8080\n"
+    "rdr inet6 proto udp from any to 2001:db8:1::2 port = 8082 -> fd00:c7a7:e::106 port 8083\n"
+    "nat on em0 inet from 10.66.0.5 to any -> (em0) round-robin\n"
+    "rdr on em0 inet proto tcp from any to (em0) port = 80 -> 10.66.0.6 port 80\n");
+  ATF_REQUIRE(h.sources == V({"fd00:c7a7:e::106", "10.66.0.5"}));
+  ATF_REQUIRE(h.targets == V({"fd00:c7a7:e::106", "10.66.0.6"}));
+  ATF_REQUIRE(h.all() == V({"fd00:c7a7:e::106", "10.66.0.5", "10.66.0.6"}));
+  // nothing is killed by a guess: networks, any, tables, interfaces,
+  // negations; and the address a nat translates TO is the host's
+  h = AutoFwPure::parseTranslatedHosts(
+    "nat on em0 inet from 10.66.0.0/24 to any -> 192.0.2.1\n"
+    "nat on em0 inet from any to any -> (em0)\n"
+    "nat on em0 inet from <jails> to any -> (em0)\n"
+    "nat on em0 inet from (epair0a:network) to any -> (em0)\n"
+    "nat on em0 inet from ! 10.66.0.5 to any -> (em0)\n"
+    "rdr on em0 inet proto tcp from any to any port = 80 -> <pool> port 80\n"
+    "rdr on em0 inet proto tcp from any to any port = 80 -> 10.66.0.0/24 port 80\n"
+    "rdr-anchor \"crate/*\" all\n"
+    "no nat on em0 inet from 10.66.0.9 to any\n"
+    "pass in quick on epair0a inet from 10.66.0.8 to any flags S/SA keep state\n"
+    "\n");
+  ATF_REQUIRE(h.all().empty());
+  ATF_REQUIRE(AutoFwPure::parseTranslatedHosts("").all().empty());
+  // as `pfctl -a 'crate/*' -sn` shows them: indented
+  h = AutoFwPure::parseTranslatedHosts("  nat on em0 inet from 10.66.0.5 to any -> (em0)\r\n");
+  ATF_REQUIRE(h.sources == V({"10.66.0.5"}));
+
+  using A = std::vector<std::vector<std::string>>;
+  ATF_REQUIRE(AutoFwPure::stateKillArgs("10.66.0.5") ==
+              A({{"-k", "10.66.0.5"}, {"-k", "0.0.0.0/0", "-k", "10.66.0.5"}, {"-k", "nat", "-k", "10.66.0.5"}}));
+  ATF_REQUIRE(AutoFwPure::stateKillArgs("fd00:c7a7:e::106") ==
+              A({{"-k", "fd00:c7a7:e::106"}, {"-k", "::/0", "-k", "fd00:c7a7:e::106"},
+                 {"-k", "nat", "-k", "fd00:c7a7:e::106"}}));
+  // an argument of pfctl -k is a host NAME too: only addresses get there
+  for (const char *bad : {"", "nat", "id", "label", "gateway", "10.66.0.0/24", "-F", "host.example", "any", "0.0.0.0/0"})
+    ATF_REQUIRE(AutoFwPure::stateKillArgs(bad).empty());
+
+  const std::string states =
+    "all udp 2001:db8:1::2[8082] (fd00:c7a7:e::106[8083]) <- 2001:db8:1::1[40000]       NO_TRAFFIC:SINGLE\n"
+    "   age 00:00:01, expires in 00:00:59, 1:0 pkts, 63:0 bytes, rule 0\n"
+    "   id: 000000006594d7a1 creatorid: 6f3c2a10\n"
+    "all tcp 2001:db8:1::2[51000] (fd00:c7a7:e::106[40001]) -> 2001:db8:2::1[7001]       FIN_WAIT_2:FIN_WAIT_2\n"
+    "   [1 + 65535] wscale 6  [1 + 65535] wscale 6\n"
+    "   age 00:00:09, expires in 00:01:21, 5:4 pkts, 300:200 bytes, rule 1\n"
+    "   id: 000000006594d7a2 creatorid: 6f3c2a10 gateway: ::\n"
+    "   origif: smokewan0\n"
+    // another jail's: the address is longer, or a prefix of it
+    "all udp 2001:db8:1::2[8082] (fd00:c7a7:e::1066[8083]) <- 2001:db8:1::1[40001]       NO_TRAFFIC:SINGLE\n"
+    "   id: 00000000000000b1 creatorid: 6f3c2a10\n"
+    "all udp fd00:c7a7:e::10[8083] -> fd00:c7a7:e::106a[53]       SINGLE:NO_TRAFFIC\n"
+    "   id: 00000000000000b2 creatorid: 6f3c2a10\n"
+    "all tcp 10.0.0.103:8080 <- 192.0.2.1:50000       ESTABLISHED:ESTABLISHED\n"
+    "   id: 00000000000000c1 creatorid: 6f3c2a10\n"
+    "all tcp 10.0.0.10:22 <- 10.0.0.1030:50000       ESTABLISHED:ESTABLISHED\n"
+    "   id: 00000000000000c2 creatorid: 6f3c2a10\n"
+    "all icmp 192.0.2.2:5 (10.0.0.103:5) -> 192.0.2.1:5       0:0\n"
+    "   id: 00000000000000c3 creatorid: 6f3c2a10\n"
+    // a state without an id line, one with a strange one
+    "all udp fd00:c7a7:e::106[1] -> 2001:db8:2::1[2]       SINGLE:NO_TRAFFIC\n"
+    "   age 00:00:01\n"
+    "all udp fd00:c7a7:e::106[3] -> 2001:db8:2::1[4]       SINGLE:NO_TRAFFIC\n"
+    "   id: -k creatorid: 6f3c2a10\n"
+    "all udp fd00:c7a7:e::106[5] -> 2001:db8:2::1[6]       SINGLE:NO_TRAFFIC\n"
+    "   id: 00000000000000000000000000d1 creatorid: 6f3c2a10\n";
+  ATF_REQUIRE(AutoFwPure::stateIdsNaming(states, {"fd00:c7a7:e::106"}) ==
+              V({"000000006594d7a1", "000000006594d7a2"}));
+  ATF_REQUIRE(AutoFwPure::stateIdsNaming(states, {"10.0.0.103"}) == V({"00000000000000c1", "00000000000000c3"}));
+  ATF_REQUIRE(AutoFwPure::stateIdsNaming(states, {"10.0.0.103", "fd00:c7a7:e::106"}).size() == 4);
+  ATF_REQUIRE(AutoFwPure::stateIdsNaming(states, {}).empty());
+  ATF_REQUIRE(AutoFwPure::stateIdsNaming(states, {"", "all", "udp", "fd00:c7a7:e::/64"}).empty());
+  ATF_REQUIRE(AutoFwPure::stateIdsNaming("", {"10.0.0.103"}).empty());
+}
+
 ATF_INIT_TEST_CASES(tcs) {
+  ATF_ADD_TEST_CASE(tcs, states_of_an_anchor);   // 1.1.181
   ATF_ADD_TEST_CASE(tcs, pool_isolation_anchors);   // 1.1.147
   ATF_ADD_TEST_CASE(tcs, isolation_anchors);   // 1.1.128
   ATF_ADD_TEST_CASE(tcs, jail_anchor_from_values);   // 1.1.122

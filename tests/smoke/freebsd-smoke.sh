@@ -2758,12 +2758,6 @@ EOF
   nopfstates() { [ -z "$(pfstates "$1")" ]; }
   ob() {
     _o=$_u/$1; rm -rf "$_o"; mkdir "$_o"
-    # 1.1.180: pf keeps the states of a jail that is gone, and the next
-    # one here has its address and sends from the same port to the same
-    # place: with pf ahead of ipfw on the way out, the old state
-    # translated the new jail's datagram before ipfw saw whose it was
-    # (TODO; seen once, wan then lan). Each run starts without them.
-    [ -z "$_pf" ] || sudo -n pfctl -q -F states 2> /dev/null || true
     if [ "$1" = root ]; then
       _as="sudo -n" _dir=/var/run/crate/0 _log=/var/log/crate/smokenet/console.log
     else
@@ -2929,7 +2923,7 @@ EOF
     # 1.1.181: a state of pf's rdr that is young when the jail goes
     if [ -n "$_pf" ]; then
       echo "leaving-$J" | up nc -6 -n -u -w 1 2001:db8:1::2 8082 > /dev/null 2>&1 || true
-      sudo -n pfctl -ss -vv 2> /dev/null | grep -F -A 2 -e "$_j6[" | sed -n '1,6s/^/  pf state: /p'
+      sudo -n pfctl -ss -vv 2> /dev/null | grep -F -A 3 -e "$_j6[" | sed -n '1,9s/^/  pf state: /p'
       [ -n "$(pfstates "$_j6")" ] || _o6bad="$_o6bad $_pf/$1/$(echo "$2" | tr ' ' '+'):no-pf-state-of-the-jail-before-it-stops"
     fi
     # shellcheck disable=SC2086

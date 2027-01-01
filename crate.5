@@ -1605,6 +1605,30 @@ jail with
 the third the policy.
 .Nm crate Cm run
 as root reads the main ruleset and names the lines that are missing.
+.Pp
+Since 1.1.181 the pf states of a jail go with its anchor.
+Flushing an anchor removes its rules and leaves the states they made,
+and the next jail on that epair number has the same addresses: a packet
+of its own with the ports of such a state was still translated by it.
+The states are found by the single addresses that the anchor's
+.Li nat
+rules translate and its
+.Li rdr
+rules forward to, and killed with
+.Xr pfctl 8
+.Fl k
+once the rules are gone \(em by whoever flushes the anchor: the run,
+.Xr crated 8
+with the jail's firewall lease, or
+.Cm clean
+for a stale one.
+An address that another crate anchor names by then belongs to a running
+jail, and its states are left alone.
+The states of a
+.Sy firewall
+policy alone
+.Pq no translation in the anchor
+are not found this way and expire on their own.
 .Ss GUI
 .Bl -tag -width "vnc_password"
 .It Sy gui/mode

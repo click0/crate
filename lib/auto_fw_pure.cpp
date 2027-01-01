@@ -448,6 +448,116 @@ std::vector<std::string> parseCrateAnchorJailNames(const std::string &pfctlAncho
   return names;
 }
 
+// 1.1.181
+namespace {
+
+bool isHostAddress(const std::string &s) {
+  return NetAddrPure::isV4(s) || NetAddrPure::isV6(s);
+}
+
+void addOnce(std::vector<std::string> &v, const std::string &s) {
+  for (const auto &x : v)
+    if (x == s) return;
+  v.push_back(s);
+}
+
+// `addr` as a whole address in a line of `pfctl -ss`: "10.0.0.5:22",
+// "fd00::5[22]", "(10.0.0.5:22)", or bare (ICMP's "10.0.0.5:1" is the
+// first shape too)
+bool lineNamesAddress(const std::string &line, const std::string &addr) {
+  const bool v6 = addr.find(':') != std::string::npos;
+  for (size_t at = line.find(addr); at != std::string::npos; at = line.find(addr, at + 1)) {
+    if (at > 0 && line[at - 1] != ' ' && line[at - 1] != '(' && line[at - 1] != '\t') continue;
+    const size_t end = at + addr.size();
+    if (end == line.size()) return true;
+    const char c = line[end];
+    if (c == ' ' || c == ')' || c == '[' || c == '\t') return true;
+    if (!v6 && c == ':') return true;
+  }
+  return false;
+}
+
+} // anon
+
+std::vector<std::string> TranslatedHosts::all() const {
+  std::vector<std::string> out = sources;
+  for (const auto &t : targets) addOnce(out, t);
+  return out;
+}
+
+TranslatedHosts parseTranslatedHosts(const std::string &pfctlNatOutput) {
+  // normalised by pfctl, e.g.
+  //   nat on em0 inet6 from fd00:c7a7:e::106 to ! 2001:db8:1::/64 -> 2001:db8:1::2
+  //   nat on em0 inet from 10.66.0.5 to any -> (em0) round-robin
+  //   rdr inet6 proto udp from any to 2001:db8:1::2 port = 8082 -> fd00:c7a7:e::106 port 8083
+  TranslatedHosts out;
+  std::istringstream is(pfctlNatOutput);
+  std::string line;
+  while (std::getline(is, line)) {
+    std::istringstream ls(line);
+    std::vector<std::string> w;
+    for (std::string t; ls >> t;) w.push_back(t);
+    if (w.empty()) continue;
+    if (w[0] == "nat") {
+      for (size_t i = 1; i + 1 < w.size(); i++)
+        if (w[i] == "from") {
+          if (isHostAddress(w[i + 1])) addOnce(out.sources, w[i + 1]);
+          break;
+        }
+    } else if (w[0] == "rdr") {
+      for (size_t i = 1; i + 1 < w.size(); i++)
+        if (w[i] == "->") {
+          if (isHostAddress(w[i + 1])) addOnce(out.targets, w[i + 1]);
+          break;
+        }
+    }
+  }
+  return out;
+}
+
+std::vector<std::vector<std::string>> stateKillArgs(const std::string &addr) {
+  if (!isHostAddress(addr)) return {};
+  const std::string any = NetAddrPure::isV4(addr) ? "0.0.0.0/0" : "::/0";
+  return {{"-k", addr}, {"-k", any, "-k", addr}, {"-k", "nat", "-k", addr}};
+}
+
+std::vector<std::string> stateIdsNaming(const std::string &pfctlStatesVerbose,
+                                        const std::vector<std::string> &addrs) {
+  // `pfctl -ss -vv`: a state's line starts in the first column, its
+  // details are indented —
+  //   all udp 2001:db8:1::2[8082] (fd00:c7a7:e::106[8083]) <- 2001:db8:1::1[40000]   NO_TRAFFIC:SINGLE
+  //      age 00:00:01, expires in 00:00:59, 1:0 pkts, 63:0 bytes, rule 0
+  //      id: 000000006594d7a1 creatorid: 6f3c2a10
+  std::vector<std::string> out;
+  std::istringstream is(pfctlStatesVerbose);
+  std::string line;
+  bool wanted = false;
+  while (std::getline(is, line)) {
+    if (line.empty()) continue;
+    if (line[0] != ' ' && line[0] != '\t') {
+      wanted = false;
+      for (const auto &a : addrs)
+        if (isHostAddress(a) && lineNamesAddress(line, a)) { wanted = true; break; }
+      continue;
+    }
+    if (!wanted) continue;
+    std::istringstream ls(line);
+    std::string t, prev;
+    while (ls >> t) {
+      if (prev == "id:") {
+        bool hex = !t.empty() && t.size() <= 16;
+        for (char c : t)
+          if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) hex = false;
+        if (hex) out.push_back(t);
+        wanted = false;   // one id a state
+        break;
+      }
+      prev = t;
+    }
+  }
+  return out;
+}
+
 std::vector<RdrHostPort> parseRdrHostPorts(const std::string &pfctlNatOutput) {
   // `pfctl -sn` prints translation rules normalised, e.g.
   //   rdr on em0 inet proto tcp from any to (em0) port = 80 -> 10.66.0.5 port 80

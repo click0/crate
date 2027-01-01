@@ -231,6 +231,38 @@ std::vector<RdrHostPort> parseRdrHostPorts(const std::string &pfctlNatOutput);
 bool rdrHostPortTaken(const std::vector<RdrHostPort> &taken, const std::string &proto,
                       unsigned lo, unsigned hi);
 
+// 1.1.181: what pf remembers of a jail. Flushing an anchor removes its
+// rules; the states they made stay, and the next jail on that epair
+// number has the same addresses — a packet of its own with the ports
+// of such a state was translated by it, ahead of whatever holds the new
+// jail (seen in the smoke of 1.1.180). So the anchor's states go with
+// it, found by the addresses its translation rules name.
+//
+// `pfctl -a <anchor> -sn` -> the single hosts that the nat rules
+// translate (`from <host>`) and the rdr rules forward to (`-> <host>`):
+// a jail's own addresses. Networks, tables, `any` and interface names
+// are not taken — nothing is killed by a guess.
+struct TranslatedHosts {
+  std::vector<std::string> sources;   // of nat rules
+  std::vector<std::string> targets;   // of rdr rules
+  std::vector<std::string> all() const;   // both, each once
+};
+TranslatedHosts parseTranslatedHosts(const std::string &pfctlNatOutput);
+
+// The pfctl(8) arguments (after the program's name) that kill the
+// states of one address: those it starts (`-k <a>`), those that reach
+// it (`-k <any> -k <a>`) and those a nat rule translated from it
+// (`-k nat -k <a>`: the address before translation). Empty when `addr`
+// is not an address.
+std::vector<std::vector<std::string>> stateKillArgs(const std::string &addr);
+
+// pfctl(8) has no -k for a state whose destination was translated (an
+// rdr's: it is keyed by the host's address and the peer's). Those are
+// found in `pfctl -ss -vv` by the address in their line and killed by
+// id (`-k id -k <id>`): the ids of the states that name one of `addrs`.
+std::vector<std::string> stateIdsNaming(const std::string &pfctlStatesVerbose,
+                                        const std::vector<std::string> &addrs);
+
 // Validate the NAT instance id range. Returns "" on success.
 // Caller passes the result of natIdForJail; this is a sanity belt.
 std::string validateIpfwNatId(unsigned id);

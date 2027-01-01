@@ -277,16 +277,18 @@ The bhyve/VM track is in TODO2.
 
 === 3. Networking runtime ===
 
-* (LOW, found by the smoke of 1.1.180, not fixed) pf keeps the states
-  of a jail that is gone: flushing its anchor removes the rules, not the
-  states. The next jail on that epair number has the same addresses,
-  and what it sends with the ports of one of those states pf still
-  translates (NAT66) — and where pf comes before ipfw on the way out,
-  ipfw's bans of the new jail's list then do not see the jail's
-  address. Seen once: `outbound: [lan]` right after `[wan]`, a datagram
-  from the same port to the same WAN address arrived. The states need
-  killing with the anchor (pfctl -k; by the address before
-  translation). The smoke flushes pf's states between its runs.
+* (LOW, left open by 1.1.181) a jail's pf states go with its anchor
+  only where the anchor's translation rules name the jail's address
+  (NAT66, rdr, the SNAT of a pool address). The states of a `firewall:`
+  policy alone — its rules name interfaces — stay until they expire,
+  and so do those of a stale anchor whose address a running jail has
+  taken by the time `crate clean` gets to it. pfctl(8) has no -k for a
+  translated destination: the states of an rdr are found by reading the
+  whole table (`pfctl -ss -vv`, once per stop of a jail that forwarded
+  something) and killed by id, one pfctl each, 4096 at most. The
+  libalias entries of the shared ipfw NAT instance (50000) for a jail
+  that is gone were not looked at: what arrives for one of them is
+  delivered to the next jail with that address.
 * (LOW, left open by 1.1.180) the answers of a forwarded UDP port are
   told by an ipfw state, and its lifetime is the host's one sysctl
   (net.inet.ip.fw.dyn_udp_lifetime, 10 s): a jail without wan / lan
